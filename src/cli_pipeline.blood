@@ -206,18 +206,12 @@ fn cli_compare_findings_order(a: Diagnostic, b: Diagnostic) -> Ordering {
             .Less
         } else if sa < sb {
             .Greater
-        } else if a.workflow < b.workflow {
-            .Less
-        } else if a.workflow > b.workflow {
-            .Greater
-        } else if a.rule_id < b.rule_id {
-            .Less
-        } else if a.rule_id > b.rule_id {
-            .Greater
-        } else if a.location.path < b.location.path {
-            .Less
-        } else if a.location.path > b.location.path {
-            .Greater
+        } else if a.workflow != b.workflow {
+            compare_utf16_strings(a.workflow, b.workflow)
+        } else if a.rule_id != b.rule_id {
+            compare_utf16_strings(a.rule_id, b.rule_id)
+        } else if a.location.path != b.location.path {
+            compare_utf16_strings(a.location.path, b.location.path)
         } else if a.location.line < b.location.line {
             .Less
         } else if a.location.line > b.location.line {
@@ -226,12 +220,8 @@ fn cli_compare_findings_order(a: Diagnostic, b: Diagnostic) -> Ordering {
             .Less
         } else if a.location.column > b.location.column {
             .Greater
-        } else if a.message < b.message {
-            .Less
-        } else if a.message > b.message {
-            .Greater
         } else {
-            .Equal
+            compare_utf16_strings(a.message, b.message)
         }
     }
 }
@@ -897,8 +887,9 @@ fn cli_order_compare(a: CliOrderedFinding, b: CliOrderedFinding) -> Ordering {
         if a.idx > b.idx { return .Greater }
         return .Equal
     }
-    if a.workflow_path < b.workflow_path { return .Less }
-    if a.workflow_path > b.workflow_path { return .Greater }
+    if a.workflow_path != b.workflow_path {
+        return compare_file_names(a.workflow_path, b.workflow_path)
+    }
     if a.rule_scope_rank < b.rule_scope_rank { return .Less }
     if a.rule_scope_rank > b.rule_scope_rank { return .Greater }
     if a.rule_id < b.rule_id { return .Less }

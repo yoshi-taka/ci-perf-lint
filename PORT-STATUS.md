@@ -6,11 +6,45 @@ below use the paths that existed at the time of the migration.
 
 ## Verification scope (Blood 0.0.26)
 
+### Tool detection and diagnostic accuracy
+
+Tool detection uses literal searches and shares ASCII folding across
+case-insensitive checks. For the timing comparison only this change was
+applied to a copy of the post-audit tree. Both binaries used Blood 0.0.26
+`build --release --lto full --strip-blame` on macOS 27.3.1 (Apple M1).
+Median CLI wall time in ms, one warm-up per binary then nine alternating
+pairs, `.` `--format json --mode exploratory`, using the archives in
+[`projects.txt`](scripts/parity/projects.txt):
+
+| Repository | Before | After |
+|---|---:|---:|
+| anomalyco/blood | 1382.2 | 1293.8 |
+| buildkite/agent | 67.6 | 65.7 |
+| psf/requests | 36.4 | 34.5 |
+| vitejs/vite-plugin-react | 180.6 | 182.0 |
+| yoshi-taka/fast-cache-action | 284.3 | 276.2 |
+
+All 25 projects matched in both modes on JSON (excluding scan time and
+warning order), stderr and exit status. These local timings do not predict
+hosted runner performance. Separate accuracy fixes exclude private JS/TS
+`#import()` calls from dynamic imports and ignore disabled Fast Cache Action
+steps when deciding whether a job already migrated.
+
+### Migration checks
+
 [BLOOD-PORT-AUDIT.md](BLOOD-PORT-AUDIT.md) records the follow-up comparison
 against temporary repositories created by the old tests. The fixed fixtures
 below missed differences in rule activation, source analysis, YAML inheritance,
 package versions, file ownership and CLI error handling. Compare diagnostic
 multiplicity, exit codes and full reports separately.
+
+The [CLI differential suites](scripts/parity/README.md) replay positive
+and negative examples for 358 shared rules and simulate GitHub activity
+for `prefer-inner-loop-checks`. They run outside the shipped CLI and use
+the old TypeScript checkout for its parser dependencies and byte mutator.
+The OSS comparison pins 25 public source archives. For that comparison,
+start a fresh TypeScript process per invocation: reusing a previously
+expanded composite action can change later strict-mode results.
 
 At `6ffb484`, all 6,535 captured invocations matched the TypeScript CLI on
 shared rule counts and exit codes. A second review added 1,976 workflow

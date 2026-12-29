@@ -168,44 +168,38 @@ fn br_collapse_spaces(text: str) -> str {
 }
 
 fn br_has_split_signal(text: str) -> bool {
-    let collapsed = br_collapse_spaces(text)
-    if collapsed.contains("buildkite_parallel_job") {
+    let lower = ascii_lower(text)
+    if lower.contains("buildkite_parallel_job") || lower.contains("knapsack")
+        || lower.contains("parallel_tests") || lower.contains("--shard=")
+        || lower.contains("--shard ")
+    {
         return true
     }
-    if collapsed.contains("knapsack") || collapsed.contains("parallel_tests") {
-        return true
-    }
-    if collapsed.contains("bktec") {
-        return true
-    }
-    if collapsed.contains("--shard=") || collapsed.contains("--shard ") {
-        return true
+    let at: u64 = 0
+    while at < lower.len() {
+        let offset = lower[at..].find("bktec") ?? { break }
+        let start = at + offset
+        let end = start + 5
+        if (start == 0 || !br_is_word_byte(lower.byte(start - 1)))
+            && (end == lower.len() || !br_is_word_byte(lower.byte(end)))
+        {
+            return true
+        }
+        at = end
     }
     let from: u64 = 0
-    while from < collapsed.len() {
-        let idx = collapsed[from..].find("--split") ?? collapsed.len()
-        if idx >= collapsed.len() {
-            break
+    while from < lower.len() {
+        let offset = lower[from..].find("--split") ?? { break }
+        let end = from + offset + 7
+        if end < lower.len() && lower.byte(end) == 115 {
+            end += 1
         }
-        let abs = from + idx
-        let after = abs + 7
-        if after < collapsed.len() && slice_equals_at(collapsed, abs, after, "--split") {
-            let next = if after < collapsed.len() {
-                collapsed.byte(after)
-            } else {
-                0
-            }
-            if next == 0 || !br_is_word_byte(next) {
-                // --split or --splits requires s for --splits; accept both.
-                return true
-            }
+        if end == lower.len() || !br_is_word_byte(lower.byte(end)) {
+            return true
         }
-        from = abs + 7
+        from = end
     }
-    if collapsed.contains("circleci tests split") {
-        return true
-    }
-    false
+    br_collapse_spaces(text).contains("circleci tests split")
 }
 
 fn br_plugin_may_split(step: BuildkiteStep) -> bool {
@@ -220,7 +214,41 @@ fn br_plugin_may_split(step: BuildkiteStep) -> bool {
     false
 }
 
-pub fn collect_buildkite_parallelism_without_test_splitting(pipelines: Vec<BuildkitePipeline>) -> Vec<Diagnostic> {
+fn br_has_backslash_script_reference(command: str) -> bool {
+    if !command.contains("\\") {
+        return false
+    }
+    crt_script_references(command).any { reference => reference.contains("\\") }
+}
+
+fn br_trace_parallelism_command(
+    command: str,
+    scan: Option<RepositoryScanContext>,
+) -> CommandReferenceTrace {
+    if !br_has_backslash_script_reference(command) {
+        return trace_command_references(command, scan)
+    }
+    // Cache keys normalize backslashes. Keep those delegates opaque on a
+    // POSIX scan while still following other commands on the same line.
+    let trace = CommandReferenceTrace { text: "", delegates: false, unresolved: false }
+    for segment in shell_command_segments(command) {
+        let part = if br_has_backslash_script_reference(segment) {
+            trace_command_references(segment, .None)
+        } else {
+            trace_command_references(segment, scan)
+        }
+        trace.text.push("\n")
+        trace.text.push(part.text)
+        trace.delegates = trace.delegates || part.delegates
+        trace.unresolved = trace.unresolved || part.unresolved
+    }
+    trace
+}
+
+pub fn collect_buildkite_parallelism_without_test_splitting_with_scan(
+    pipelines: Vec<BuildkitePipeline>,
+    scan: Option<RepositoryScanContext>,
+) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
     for pipeline in pipelines {
         for step in pipeline.steps.clone() {
@@ -249,9 +277,10 @@ pub fn collect_buildkite_parallelism_without_test_splitting(pipelines: Vec<Build
                 list
             }
             for command in command_list {
+                let trace = br_trace_parallelism_command(command, scan)
                 traced.push("\n")
-                traced.push(command)
-                if text_has_opaque_repository_execution(command) {
+                traced.push(trace.text)
+                if trace.delegates || trace.unresolved {
                     mut_opaque = true
                 }
             }

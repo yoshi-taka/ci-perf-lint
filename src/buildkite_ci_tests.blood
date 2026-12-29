@@ -83,7 +83,7 @@ test "Buildkite parallelism without test splitting diagnostic" {
     assert doc.steps[0].parallelism == 3
     let docs = Vec.new()
     docs.push(doc)
-    let findings = collect_buildkite_parallelism_without_test_splitting(docs)
+    let findings = collect_buildkite_parallelism_without_test_splitting_with_scan(docs, .None)
     assert findings.len() == 1
     assert findings[0].rule_id == "buildkite-parallelism-without-test-splitting"
     assert findings[0].severity == .Warning
@@ -98,7 +98,7 @@ test "Buildkite parallelism without test splitting diagnostic" {
     let dsplit = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", split)?
     let dss = Vec.new()
     dss.push(dsplit)
-    assert collect_buildkite_parallelism_without_test_splitting(dss).len() == 0
+    assert collect_buildkite_parallelism_without_test_splitting_with_scan(dss, .None).len() == 0
 }
 
 test "Buildkite missing dependency cache diagnostic" {

@@ -118,10 +118,32 @@ test "root lockfile npm and Bun require JSON with only Bun's comment and comma a
     assert rlf_test_read_name(invalid_bun, "bun.lock", manifest, "widget").is_none()
 }
 
+test "root lockfile JSON duplicate keys use the final occurrence" {
+    let manifest = "{\"dependencies\":{\"widget\":\"^1.0.0\"}}"
+    let npm = "{\"lockfileVersion\":4,\"lockfileVersion\":3,\"packages\":{\"\":$manifest,\"node_modules/widget\":{\"version\":\"1.1.0\",\"version\":\"1.2.3\"}}}"
+    assert rlf_test_read_name(npm, "package-lock.json", manifest, "widget") == .Some("1.2.3")
+    let bun = "{\"lockfileVersion\":1,\"workspaces\":{\"\":$manifest},\"packages\":{\"widget\":[\"widget@1.2.3\"],\"widget\":[\"other@1.2.3\"]}}"
+    assert rlf_test_read_name(bun, "bun.lock", manifest, "widget").is_none()
+}
+
 test "root lockfile Yarn Berry does not trim spaces before selector separators" {
     let manifest = "{\"dependencies\":{\"widget\":\"^1.0.0\"}}"
     let berry = "\"widget@npm:^1.0.0 , widget@npm:^1.0.1\":\n  version: 1.2.3\n  resolution: \"widget@npm:1.2.3\"\n"
     assert rlf_test_read_name(berry, "yarn.lock", manifest, "widget").is_none()
+}
+
+test "root lockfile Yarn Berry accepts normalized YAML and ECMAScript separator whitespace" {
+    let manifest = "{\"dependencies\":{\"widget\":\"^1.0.0\"}}"
+    let berry = "\"widget@npm:^0.1.0,\u{00a0}widget@npm:^1.0.0\":\n\tversion: 1.2.3\n\tresolution: \"widget@npm:1.2.3\"\n"
+    assert rlf_test_read_name(berry, "yarn.lock", manifest, "widget") == .Some("1.2.3")
+}
+
+test "root lockfile pnpm rejects ECMAScript whitespace inside peer suffixes" {
+    let manifest = "{\"dependencies\":{\"widget\":\"^1.0.0\"}}"
+    let good = "dependencies: {widget: '1.2.3(peer@2.3.4)'}\n"
+    let bad = "dependencies: {widget: '1.2.3(peer@\u{00a0}2.3.4)'}\n"
+    assert rlf_test_read_name(good, "pnpm-lock.yaml", manifest, "widget") == .Some("1.2.3")
+    assert rlf_test_read_name(bad, "pnpm-lock.yaml", manifest, "widget").is_none()
 }
 
 test "JS repository signals select Storybook versions before resolving and require Oxlint usage evidence" {
@@ -141,6 +163,63 @@ test "JS repository signals select Storybook versions before resolving and requi
         assert ctx.eslint.uses_oxlint
         assert ctx.frameworks.uses_nextjs
     }
+}
+
+test "JS repository signals trim version declarations and prefer complete comparator versions" {
+    let scan = RepositoryScanContext.new(".")
+    let pkg = rlf_test_manifest("{\"dependencies\":{\"next\":\"\\ufeff\\u200312.2.9\\u2028\",\"storybook\":\">=7.5 <7.6.0\"}}")
+    assert rsc_locked_spec(scan, pkg, ["next"]) == .Some("12.2.9")
+    scan.lock_versions_ready = true
+    assert rsc_locked_spec(scan, pkg, ["next"]) == .Some("12.2.9")
+    assert rsc_parse_spec3(">=7.5 <7.6.0") == (.Some(7u64), .Some(6u64), .Some(0u64))
+    assert rsc_parse_spec3(">=7.5 <7.6") == (.Some(7u64), .Some(5u64), .None)
+    assert rsc_parse_spec3("7.x") == (.Some(7u64), .None, .None)
+}
+
+test "JS repository signals gate Tailwind analysis on workflow or repository evidence" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-tailwind-gate")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let scan = RepositoryScanContext.new(root)
+        let manifest = "{\"devDependencies\":{\"tailwindcss\":\"3.4.19\"}}"
+        let pkg = rlf_test_manifest(manifest)
+        let without_evidence = rsc_collect_tailwind(scan, pkg, manifest, [])
+        assert without_evidence.version_spec.is_none()
+        let workflow = parse_workflow(
+            ".github/workflows/ci.yml",
+            "",
+            "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npx postcss src.css\n",
+        )?
+        let with_workflow = rsc_collect_tailwind(scan, pkg, manifest, [workflow])
+        assert check_tailwind_v4_upgrade_candidate(with_workflow) == .Some("3.4.19")
+        let with_browser_list = rsc_collect_tailwind(
+            scan,
+            pkg,
+            "{\"devDependencies\":{\"tailwindcss\":\"3.4.19\"},\"browserslist\":[\"chrome 120\"]}",
+            [],
+        )
+        assert check_tailwind_v4_upgrade_candidate(with_browser_list) == .Some("3.4.19")
+    }
+}
+
+test "webpack latest patch uses the version supported by the manifest and lockfile" {
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert("package.json", "{\"devDependencies\":{\"webpack\":\"^5.0.0\"}}")
+    ctx.scan_context = .Some(scan.clone())
+    assert collect_recommend_webpack_5_latest_patch(ctx).is_empty()
+    let _ = scan.text_cache.insert("package-lock.json", "{\"lockfileVersion\":3,\"packages\":{\"\":{\"devDependencies\":{\"webpack\":\"^5.0.0\"}},\"node_modules/webpack\":{\"version\":\"5.52.0\"}}}")
+    ctx.scan_context = .Some(scan.clone())
+    let old_lock = collect_recommend_webpack_5_latest_patch(ctx)
+    assert old_lock.len() == 1
+    assert old_lock[0].message == "webpack 5.52.0 is declared below 5.53."
+    let _ = scan.text_cache.insert("package.json", "{\"devDependencies\":{\"webpack\":\"5.53.0\"}}")
+    ctx.scan_context = .Some(scan.clone())
+    assert collect_recommend_webpack_5_latest_patch(ctx).is_empty()
+    let _ = scan.text_cache.insert("package.json", "{\"peerDependencies\":{\"webpack\":\"5.52.0\"}}")
+    ctx.scan_context = .Some(scan)
+    assert collect_recommend_webpack_5_latest_patch(ctx).is_empty()
 }
 
 test "JS repository signals read Tailwind browser targets from browser lists rather than config comments" {

@@ -43,6 +43,14 @@ test "tool-presence keeps case sensitivity where the regex had none" {
     assert !tp_present_key("ESLint .", "hasNpmEcosystem")
 }
 
+test "tool-presence resumes after embedded keywords and preserves ASCII boundaries" {
+    assert !tp_present_key("mycargo cargo_2 cargo2", "hasRustSignal")
+    assert tp_present_key("mycargo cargo_2 🚀CaRgO日本", "hasRustSignal")
+    assert tp_present_key("xvite build 🚀VITE BUILD", "hasWebpackOrRspackOrBabel")
+    assert !tp_present_key("VITE BUILD", "hasNpmEcosystem")
+    assert !tp_present_key("docker compose up\nbuild", "hasDockerBuild")
+}
+
 test "tool-presence detects sparse checkout and stays quiet on plain text" {
     assert tp_present_key("sparse-checkout: true", "hasSparseCheckout")
     assert !tp_present_key("echo hello", "hasNpmEcosystem")

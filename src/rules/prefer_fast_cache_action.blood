@@ -60,7 +60,9 @@ pub fn check_prefer_fast_cache_action(workflow: WorkflowDocument) -> Vec<Diagnos
         }
         let uses_fast = false
         for step in job.steps {
-            if fca_is_fast_cache_action_step(step.uses ?? "") {
+            if fca_is_fast_cache_action_step(step.uses ?? "")
+                && !step_is_statically_disabled(workflow.doc, step)
+            {
                 uses_fast = true
             }
         }

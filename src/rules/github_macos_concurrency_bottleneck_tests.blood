@@ -25,6 +25,14 @@ test "github-macos-concurrency flags more than five macOS matrix legs" {
     assert findings[0].message.contains("6 macOS jobs")
 }
 
+test "macOS matrix references ignore case but the resolved hosted label is case sensitive" {
+    let source = mac_matrix_workflow("[macOS-latest]", "[1,2,3,4,5,6]", "")
+    assert check_github_macos_concurrency_bottleneck(mac_workflow(source)?).is_empty()
+    let lower = source.replace("macOS-latest", "macos-latest")
+    assert check_github_macos_concurrency_bottleneck(mac_workflow(lower.replace("matrix.", "MATRIX."))?).len() == 1
+    assert check_github_macos_concurrency_bottleneck(mac_workflow(lower.replace("matrix.", "matrix. "))?).is_empty()
+}
+
 test "github-macos-concurrency respects max-parallel" {
     let capped = mac_workflow(mac_matrix_workflow("[macos-13, macos-14, macos-15]", "[20, 22]", "5"))?
     assert check_github_macos_concurrency_bottleneck(capped).len() == 0

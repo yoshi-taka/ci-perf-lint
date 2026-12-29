@@ -58,6 +58,36 @@ test "tailwind v4 upgrade tool scores lower without Vite" {
     assert !findings[0].why.contains("@tailwindcss/vite")
 }
 
+test "tailwind v4 upgrade tool checks huge Node major strings without overflow" {
+    let w = parse_workflow(
+        "ci.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version: '18446744073709551616'\n      - run: npm run build\n",
+    )?
+    let findings = check_prefer_tailwind_v4_upgrade_tool(
+        w,
+        tw_test_ctx(.Some("3.4.19"), .Some(3), false, false, false),
+    )
+    assert findings.len() == 1
+    assert findings[0].message.contains("Node 18446744073709551616")
+}
+
+test "tailwind v4 upgrade tool renders numeric Node versions like JavaScript" {
+    for (raw, display) in [("20.5", "20.5"), ("1e19", "10000000000000000000"), ("1e25", "1e+25"), (".inf", "Infinity")] {
+        let w = parse_workflow(
+            "ci.yml",
+            "",
+            "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version: $raw\n      - run: npm run build\n",
+        )?
+        let findings = check_prefer_tailwind_v4_upgrade_tool(
+            w,
+            tw_test_ctx(.Some("3.4.19"), .Some(3), false, false, false),
+        )
+        assert findings.len() == 1
+        assert findings[0].message.contains("Node $display while")
+    }
+}
+
 test "tailwind v4 upgrade tool requires Node 20 or newer" {
     let node18 = parse_workflow(
         "ci.yml",

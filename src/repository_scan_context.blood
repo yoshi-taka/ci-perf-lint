@@ -233,14 +233,23 @@ fn rsc_yaml_from_json(value: std.json.Value) -> YamlValue {
         }
         .Object { keys, values } => {
             let out: Vec<YamlPair> = Vec.new()
+            // JSON.parse keeps the first insertion position and the last value.
+            let positions: Map<str, u64> = Map.new()
             let ks = std.buf.view_of(keys)
             let vs = std.buf.view_of(values)
             let i: u64 = 0
             while i < ks.len() && i < vs.len() {
-                out.push(YamlPair {
+                let pair = YamlPair {
                     key: ks[i].clone(),
                     value: rsc_yaml_from_json(vs[i].clone()),
-                })
+                }
+                let index = positions.get(ks[i]) ?? out.len()
+                if index == out.len() {
+                    let _ = positions.insert(ks[i].clone(), index)
+                    out.push(pair)
+                } else {
+                    out[index] = pair
+                }
                 i += 1
             }
             .Map(out)

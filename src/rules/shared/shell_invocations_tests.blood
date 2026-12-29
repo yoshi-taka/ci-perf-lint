@@ -43,3 +43,12 @@ test "input documents yield no invocations" {
     let inv = shell_invocations("cat <<EOF\nnpm test\nEOF", true)
     assert inv.len() == 0
 }
+
+test "shell working directories trim ECMAScript whitespace" {
+    let invocations = shell_invocations_with_working_directory(
+        "cd '\u{00a0}sub\u{202f}'; npm run testsuite",
+        "",
+    )
+    assert invocations.len() == 2
+    assert invocations[1].working_directory == .Some("sub")
+}

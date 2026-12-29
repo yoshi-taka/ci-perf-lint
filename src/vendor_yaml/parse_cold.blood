@@ -327,6 +327,9 @@ priv fn parse_single_tag(src: [u8], mut p: Parser) -> (u32, u32) fails { Error }
         k += 1u64
     }
     if is_named {
+        if p.opts.ci_compat {
+            return (start.to_u32(), (suf_end - start).to_u32())
+        }
         fail make_err(src, .InvalidDirective, start, "undefined tag handle")
     }
     if is_secondary {
@@ -376,7 +379,9 @@ priv fn parse_inline_props(src: [u8], mut p: Parser) -> PendingProp fails { Erro
             if pp.has_tag {
                 fail make_err(src, .Syntax, p.pos, "duplicate tag on node")
             }
+            pp.source_tag_start = p.pos.to_u32()
             let (ts, tl): (u32, u32) = parse_single_tag(src, mut p)?
+            pp.source_tag_end = p.pos.to_u32()
             pp.has_tag = true
             pp.tag_start = ts
             pp.tag_len = tl
@@ -421,7 +426,9 @@ priv fn parse_flow_props(src: [u8], mut p: Parser, block_indent: i32) -> Pending
             if pp.has_tag {
                 fail make_err(src, .Syntax, p.pos, "duplicate tag on node")
             }
+            pp.source_tag_start = p.pos.to_u32()
             let (ts, tl): (u32, u32) = parse_single_tag(src, mut p)?
+            pp.source_tag_end = p.pos.to_u32()
             pp.has_tag = true
             pp.tag_start = ts
             pp.tag_len = tl
@@ -531,6 +538,8 @@ priv fn transfer_anchor_to_wrapper(mut p: Parser, map_idx: u32) {
                     anchor_len: pr.anchor_len,
                     tag_start: 0u32,
                     tag_len: 0u32,
+                    source_tag_start: 0u32,
+                    source_tag_end: 0u32,
                 }
                 pr.anchor_start = 0u32
                 pr.anchor_len = 0u32

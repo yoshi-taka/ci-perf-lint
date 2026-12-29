@@ -63,6 +63,12 @@ struct SaaRef {
     wildcard: bool
 }
 
+@derive(Copy)
+struct SalSyntax {
+    jsx: bool
+    typescript: bool
+}
+
 fn sal_is_lf_at(source: str, i: u64) -> u64 {
     if i >= source.len() {
         return 0
@@ -158,6 +164,54 @@ fn sal_is_ident_start(b: u8) -> bool {
 
 fn sal_is_ident_continue(b: u8) -> bool {
     sal_is_ident_start(b) || (b >= 48 && b <= 57)
+}
+
+fn sal_ident_escape(source: str, start: u64, first: bool) -> Option<(u64, u32)> {
+    if start + 2 >= source.len() || source.byte(start + 1) != 117 {
+        return .None
+    }
+    let braced = source.byte(start + 2) == 123
+    let begin = if braced { start + 3 } else { start + 2 }
+    let end = begin
+    let cp: u32 = 0
+    while end < source.len() && (braced || end < begin + 4) {
+        let value = sal_hex_value(source.byte(end))
+        if value < 0 { break }
+        cp = cp * 16 + value.to_u32()
+        if cp > 1114111 { return .None }
+        end += 1
+    }
+    if braced {
+        if end == begin || end >= source.len() || source.byte(end) != 125 {
+            return .None
+        }
+        end += 1
+    } else if end < begin + 4 {
+        return .None
+    }
+    if cp < 128 && !(if first { sal_is_ident_start(cp.to_u8()) } else { sal_is_ident_continue(cp.to_u8()) }) {
+        return .None
+    }
+    .Some((end, cp))
+}
+
+fn sal_identifier_name(source: str, tok: SalToken) -> str {
+    let raw = source[tok.start..tok.end].clone()
+    if !raw.contains("\\") { return raw }
+    let name = ""
+    let i = tok.start
+    while i < tok.end {
+        if source.byte(i) == 92 {
+            let (end, cp) = sal_ident_escape(source, i, i == tok.start) ?? return raw
+            sal_push_cp(mut name, cp)
+            i = end
+        } else {
+            let end = utf8_char_end(source, i)
+            name.push(source[i..end].clone())
+            i = end
+        }
+    }
+    name
 }
 
 fn sal_number_end(source: str, start: u64) -> u64 {
@@ -730,37 +784,40 @@ fn sal_jsx_start(source: str, i: u64) -> bool {
         || (sal_is_ident_start(source.byte(i + 1)) && sal_unicode_space(source, i + 1) == 0))
 }
 
-// TSX also allows generic arrow and function-type parameters at an
-// expression boundary. A failed tag parse only falls back to tokens when
-// the tokens actually have that signature shape.
-fn sal_is_tsx_signature(source: str, tokens: Vec<SalToken>, start: u64) -> bool {
+fn sal_angle_group(source: str, tokens: Vec<SalToken>, start: u64) -> Option<(u64, bool)> {
     let depth: u64 = 1
     let disambiguated = false
     let i = start + 1
     while i < tokens.len() {
         if sal_tok_is_punct(source, tokens, i, 123) {
-            i = ssa_find_close(source, tokens, i, 123, 125) ?? return false
+            i = ssa_find_close(source, tokens, i, 123, 125) ?? return .None
         } else if sal_tok_is_punct(source, tokens, i, 91) {
-            i = ssa_find_close(source, tokens, i, 91, 93) ?? return false
+            i = ssa_find_close(source, tokens, i, 91, 93) ?? return .None
         } else if sal_tok_is_punct(source, tokens, i, 40) {
-            i = ssa_find_close(source, tokens, i, 40, 41) ?? return false
+            i = ssa_find_close(source, tokens, i, 40, 41) ?? return .None
         } else if sal_tok_is_punct(source, tokens, i, 60) {
             depth += 1
         } else if sal_tok_is_punct(source, tokens, i, 62)
             && !sal_tok_is_punct(source, tokens, i - 1, 61)
         {
             depth -= 1
-            if depth == 0 { break }
+            if depth == 0 { return .Some((i, disambiguated)) }
         } else if depth == 1 && (sal_tok_is_punct(source, tokens, i, 44)
             || sal_tok_is_ident(source, tokens, i, "extends")
             || sal_tok_is_ident(source, tokens, i, "const"))
         {
             disambiguated = true
         } else if sal_tok_is_punct(source, tokens, i, 59) {
-            return false
+            return .None
         }
         i += 1
     }
+    .None
+}
+
+// At an expression boundary, a failed JSX tag may be a generic signature.
+fn sal_is_tsx_signature(source: str, tokens: Vec<SalToken>, start: u64) -> bool {
+    let (i, disambiguated) = sal_angle_group(source, tokens, start) ?? return false
     if i <= start + 1 || !sal_tok_is_punct(source, tokens, i + 1, 40) {
         return false
     }
@@ -810,6 +867,10 @@ pub fn sal_lex(source: str, jsx: bool) -> SalLexResult {
         if lf > 0 {
             i += lf
             continue
+        }
+        if b < 32 || b == 127 {
+            error = true
+            break
         }
         if b >= 128 {
             let space = sal_unicode_space(source, i)
@@ -960,15 +1021,25 @@ pub fn sal_lex(source: str, jsx: bool) -> SalLexResult {
                 .None => failed_tags.push(tokens.len())
             }
         }
-        if sal_is_ident_start(b) {
-            let t_end = utf8_char_end(source, i)
-            let mut_j = t_end
-            while mut_j < source.len() && sal_is_lf_at(source, mut_j) == 0
-                && sal_is_ident_continue(source.byte(mut_j))
-                && (source.byte(mut_j) < 128 || sal_unicode_space(source, mut_j) == 0)
-            {
-                mut_j = utf8_char_end(source, mut_j)
+        if sal_is_ident_start(b) || b == 92 {
+            let mut_j = i
+            while mut_j < source.len() {
+                let ch = source.byte(mut_j)
+                if ch == 92 {
+                    let .Some(escape) = sal_ident_escape(source, mut_j, mut_j == i) else {
+                        error = true
+                        break
+                    }
+                    mut_j = escape.0
+                } else if sal_is_ident_continue(ch) && sal_is_lf_at(source, mut_j) == 0
+                    && (ch < 128 || sal_unicode_space(source, mut_j) == 0)
+                {
+                    mut_j = utf8_char_end(source, mut_j)
+                } else {
+                    break
+                }
             }
+            if error { break }
             tokens.push(SalToken {
                 kind: .Ident,
                 start: i,
@@ -1264,21 +1335,46 @@ fn sal_import_attributes_end(source: str, tokens: Vec<SalToken>, start: u64) -> 
     .None
 }
 
-fn sal_parse_import_ref(source: str, tokens: Vec<SalToken>, start_idx: u64) -> (u64, Option<SaaRef>) {
+fn sal_type_named_specifier(source: str, tokens: Vec<SalToken>, idx: u64) -> bool {
+    if !sal_tok_is_ident(source, tokens, idx, "type") || idx + 1 >= tokens.len() {
+        return false
+    }
+    let next = tokens[idx + 1]
+    if sal_tok_is_ident(source, tokens, idx + 1, "as") {
+        // `type as}` imports the type named `as`. `type as as}` instead
+        // imports the value named `type` under the local name `as`.
+        return sal_tok_is_punct(source, tokens, idx + 2, 125)
+            || sal_tok_is_punct(source, tokens, idx + 2, 44)
+            || (sal_tok_is_ident(source, tokens, idx + 2, "as") && idx + 3 < tokens.len()
+                && (tokens[idx + 3].kind == .Ident || tokens[idx + 3].kind == .String))
+    }
+    next.kind == .Ident || next.kind == .String
+}
+
+fn sal_parse_import_ref(source: str, tokens: Vec<SalToken>, start_idx: u64, typescript: bool) -> (u64, Option<SaaRef>) {
     let n = tokens.len()
     let mut_i = start_idx + 1
     if mut_i >= n {
         return (0, .None)
     }
     let start_offset = tokens[start_idx].start
+    let name_start = mut_i + 1
+    if (sal_tok_is_ident(source, tokens, mut_i, "source")
+        && name_start + 1 < n && tokens[name_start].kind == .Ident
+        && sal_tok_is_ident(source, tokens, name_start + 1, "from"))
+        || (sal_tok_is_ident(source, tokens, mut_i, "defer")
+            && sal_tok_is_punct(source, tokens, name_start, 42))
+    {
+        mut_i += 1
+    }
     let decl_type = false
-    if sal_tok_is_ident(source, tokens, mut_i, "type") {
+    if typescript && sal_tok_is_ident(source, tokens, mut_i, "type") {
         let next = mut_i + 1
         if next < n {
             let nt = tokens[next]
             if nt.kind == .Ident {
                 let w = source[nt.start..nt.end].clone()
-                if w != "from" {
+                if w != "from" || sal_tok_is_ident(source, tokens, next + 1, "from") {
                     decl_type = true
                     mut_i = next
                 }
@@ -1313,7 +1409,7 @@ fn sal_parse_import_ref(source: str, tokens: Vec<SalToken>, start_idx: u64) -> (
     }
     if mut_i < n && tokens[mut_i].kind == .Ident {
         let tok = tokens[mut_i]
-        let local = source[tok.start..tok.end].clone()
+        let local = sal_identifier_name(source, tok)
         spec_total += 1
         if !decl_type {
             names.push("default")
@@ -1323,6 +1419,11 @@ fn sal_parse_import_ref(source: str, tokens: Vec<SalToken>, start_idx: u64) -> (
         mut_i += 1
         if mut_i < n && sal_tok_is_punct(source, tokens, mut_i, 44) {
             mut_i += 1
+            if !sal_tok_is_punct(source, tokens, mut_i, 42)
+                && !sal_tok_is_punct(source, tokens, mut_i, 123)
+            {
+                return (0, .None)
+            }
         }
     }
     if mut_i < n && sal_tok_is_punct(source, tokens, mut_i, 42) {
@@ -1331,7 +1432,7 @@ fn sal_parse_import_ref(source: str, tokens: Vec<SalToken>, start_idx: u64) -> (
             return (0, .None)
         }
         let local_tok = tokens[mut_i + 1]
-        let local = source[local_tok.start..local_tok.end].clone()
+        let local = sal_identifier_name(source, local_tok)
         spec_total += 1
         if !decl_type {
             is_namespace = true
@@ -1339,38 +1440,21 @@ fn sal_parse_import_ref(source: str, tokens: Vec<SalToken>, start_idx: u64) -> (
             value_count += 1
         }
         mut_i += 2
-        if mut_i < n && sal_tok_is_punct(source, tokens, mut_i, 44) {
-            mut_i += 1
-        }
     } else if mut_i < n && sal_tok_is_punct(source, tokens, mut_i, 123) {
         mut_i += 1
-        let done = false
-        while mut_i < n && !done {
+        while mut_i < n {
             if sal_tok_is_punct(source, tokens, mut_i, 125) {
                 mut_i += 1
                 break
             }
-            if sal_tok_is_punct(source, tokens, mut_i, 44) {
-                mut_i += 1
-                continue
-            }
-            let spec_type = false
-            if sal_tok_is_ident(source, tokens, mut_i, "type") && mut_i + 1 < n {
-                let nt = tokens[mut_i + 1]
-                if nt.kind == .Ident && !(sal_tok_is_ident(source, tokens, mut_i + 1, "as")) {
-                    spec_type = true
-                    mut_i += 1
-                } else if nt.kind == .String {
-                    spec_type = true
-                    mut_i += 1
-                }
-            }
+            let spec_type = typescript && sal_type_named_specifier(source, tokens, mut_i)
+            if spec_type { mut_i += 1 }
             if mut_i >= n {
                 return (0, .None)
             }
             let itok = tokens[mut_i]
             let imported = if itok.kind == .Ident {
-                source[itok.start..itok.end].clone()
+                sal_identifier_name(source, itok)
             } else if itok.kind == .String {
                 sal_token_string_value(source, itok) ?? return (0, .None)
             } else {
@@ -1380,8 +1464,10 @@ fn sal_parse_import_ref(source: str, tokens: Vec<SalToken>, start_idx: u64) -> (
             let local = imported.clone()
             if sal_tok_is_ident(source, tokens, mut_i, "as") && mut_i + 1 < n && tokens[mut_i + 1].kind == .Ident {
                 let lt = tokens[mut_i + 1]
-                local = source[lt.start..lt.end].clone()
+                local = sal_identifier_name(source, lt)
                 mut_i += 2
+            } else if itok.kind == .String {
+                return (0, .None)
             }
             spec_total += 1
             if !decl_type && !spec_type {
@@ -1391,8 +1477,12 @@ fn sal_parse_import_ref(source: str, tokens: Vec<SalToken>, start_idx: u64) -> (
             }
             if sal_tok_is_punct(source, tokens, mut_i, 44) {
                 mut_i += 1
+            } else if !sal_tok_is_punct(source, tokens, mut_i, 125) {
+                return (0, .None)
             }
         }
+    } else if spec_total == 0 {
+        return (0, .None)
     }
     if !sal_tok_is_ident(source, tokens, mut_i, "from") {
         return (0, .None)
@@ -1416,7 +1506,7 @@ fn sal_parse_import_ref(source: str, tokens: Vec<SalToken>, start_idx: u64) -> (
     (mut_i - start_idx, .Some(ref))
 }
 
-fn sal_parse_export_ref(source: str, tokens: Vec<SalToken>, start_idx: u64) -> (u64, Option<SaaRef>) {
+fn sal_parse_export_ref(source: str, tokens: Vec<SalToken>, start_idx: u64, typescript: bool) -> (u64, Option<SaaRef>) {
     let n = tokens.len()
     let mut_i = start_idx + 1
     if mut_i >= n {
@@ -1424,7 +1514,7 @@ fn sal_parse_export_ref(source: str, tokens: Vec<SalToken>, start_idx: u64) -> (
     }
     let start_offset = tokens[start_idx].start
     let decl_type = false
-    if sal_tok_is_ident(source, tokens, mut_i, "type") && mut_i + 1 < n {
+    if typescript && sal_tok_is_ident(source, tokens, mut_i, "type") && mut_i + 1 < n {
         if sal_tok_is_punct(source, tokens, mut_i + 1, 123) || sal_tok_is_punct(source, tokens, mut_i + 1, 42) {
             decl_type = true
             mut_i += 1
@@ -1469,27 +1559,14 @@ fn sal_parse_export_ref(source: str, tokens: Vec<SalToken>, start_idx: u64) -> (
             mut_i += 1
             break
         }
-        if sal_tok_is_punct(source, tokens, mut_i, 44) {
-            mut_i += 1
-            continue
-        }
-        let spec_type = false
-        if sal_tok_is_ident(source, tokens, mut_i, "type") && mut_i + 1 < n {
-            let nt = tokens[mut_i + 1]
-            if nt.kind == .Ident && !(sal_tok_is_ident(source, tokens, mut_i + 1, "as")) {
-                spec_type = true
-                mut_i += 1
-            } else if nt.kind == .String {
-                spec_type = true
-                mut_i += 1
-            }
-        }
+        let spec_type = typescript && sal_type_named_specifier(source, tokens, mut_i)
+        if spec_type { mut_i += 1 }
         if mut_i >= n {
             return (0, .None)
         }
         let lt = tokens[mut_i]
         let local_name = if lt.kind == .Ident {
-            source[lt.start..lt.end].clone()
+            sal_identifier_name(source, lt)
         } else if lt.kind == .String {
             sal_token_string_value(source, lt) ?? return (0, .None)
         } else {
@@ -1507,10 +1584,12 @@ fn sal_parse_export_ref(source: str, tokens: Vec<SalToken>, start_idx: u64) -> (
         }
         if sal_tok_is_punct(source, tokens, mut_i, 44) {
             mut_i += 1
+        } else if !sal_tok_is_punct(source, tokens, mut_i, 125) {
+            return (0, .None)
         }
     }
     if mut_i >= n || !sal_tok_is_ident(source, tokens, mut_i, "from") {
-        return (0, .None)
+        return (mut_i - start_idx, .None)
     }
     mut_i += 1
     if mut_i >= n || tokens[mut_i].kind != .String {
@@ -1917,14 +1996,54 @@ fn sal_update_enclosures(source: str, tok: SalToken, idx: u64, mut opens: Vec<u6
     }
 }
 
+fn sal_function_type_arrow(source: str, tokens: Vec<SalToken>, equals: u64) -> bool {
+    if equals == 0 || !sal_tok_is_punct(source, tokens, equals - 1, 41) {
+        return false
+    }
+    let open = ssa_find_open(source, tokens, equals - 1, 40, 41) ?? return false
+    if open == 0 { return false }
+    let before = tokens[open - 1]
+    before.kind == .Punct && ":<,|&([?".contains(source[before.start..before.end])
+}
+
+fn sal_angle_import_type(source: str, tokens: Vec<SalToken>, start: u64, idx: u64) -> bool {
+    if start == 0 || !sal_tok_is_ident(source, tokens, idx, "import") {
+        return false
+    }
+    let before = tokens[start - 1]
+    if before.kind == .Punct && "<,:|&([?".contains(source[before.start..before.end]) {
+        let end = ssa_find_close(source, tokens, idx + 1, 40, 41) ?? return false
+        while sal_tok_is_punct(source, tokens, end + 1, 46)
+            && end + 2 < tokens.len() && tokens[end + 2].kind == .Ident
+        {
+            end += 2
+        }
+        let next = end + 1
+        if sal_tok_is_ident(source, tokens, next, "extends") { return true }
+        if next >= tokens.len() { return false }
+        let after = tokens[next]
+        // An import type can be qualified or composed with other types;
+        // calls and arithmetic inside a comparison are runtime expressions.
+        return after.kind == .Punct && "<>,|&[?:)]}".contains(source[after.start..after.end])
+            && !(sal_tok_is_punct(source, tokens, next, 124) && sal_tok_is_punct(source, tokens, next + 1, 124))
+            && !(sal_tok_is_punct(source, tokens, next, 38) && sal_tok_is_punct(source, tokens, next + 1, 38))
+    }
+    false
+}
+
 fn sal_is_type_import(source: str, tokens: Vec<SalToken>, idx: u64, opens: Vec<u64>) -> bool {
     let start = idx
-    while start > 0 && sal_tok_is_ident(source, tokens, start - 1, "typeof") {
+    while start > 0 && (sal_tok_is_ident(source, tokens, start - 1, "typeof")
+        || sal_tok_is_ident(source, tokens, start - 1, "keyof")
+        || sal_tok_is_ident(source, tokens, start - 1, "readonly")
+        || sal_tok_is_ident(source, tokens, start - 1, "extends"))
+    {
         start -= 1
     }
     let k = start
     let remaining_opens = opens.len()
     let allow_type_operator = true
+    let crossed_body = false
     while k > 0 {
         k -= 1
         let prev = tokens[k]
@@ -1936,6 +2055,7 @@ fn sal_is_type_import(source: str, tokens: Vec<SalToken>, idx: u64, opens: Vec<u
             return true
         }
         if allow_type_operator && ch == 58 && k >= 2
+            && !(crossed_body && sal_tok_is_punct(source, tokens, k - 1, 41))
             && sal_annotation_type(source, tokens, k)
         {
             return true
@@ -1975,8 +2095,52 @@ fn sal_is_type_import(source: str, tokens: Vec<SalToken>, idx: u64, opens: Vec<u
         if ch == 125 || ch == 41 || ch == 93 {
             let open: u8 = if ch == 125 { 123 } else if ch == 41 { 40 } else { 91 }
             k = ssa_find_open(source, tokens, k, open, ch) ?? return false
+        } else if ch == 60 {
+            if sal_angle_import_type(source, tokens, start, idx)
+                && sal_angle_group(source, tokens, k) is .Some(group)
+            {
+                if group.0 > idx {
+                    // A call or instantiation can have type arguments
+                    // without an enclosing type declaration or annotation.
+                    if k > 0 && (tokens[k - 1].kind == .Ident
+                        || sal_tok_is_punct(source, tokens, k - 1, 41)
+                        || sal_tok_is_punct(source, tokens, k - 1, 93)
+                        || (k >= 2 && sal_tok_is_punct(source, tokens, k - 1, 46)
+                            && sal_tok_is_punct(source, tokens, k - 2, 63)))
+                        && (group.0 + 1 == tokens.len()
+                            || sal_tok_is_punct(source, tokens, group.0 + 1, 40)
+                            || sal_tok_is_punct(source, tokens, group.0 + 1, 59))
+                    {
+                        return true
+                    }
+                    allow_type_operator = true
+                }
+            }
         } else if ch == 123 || ch == 40 || ch == 91 {
             allow_type_operator = true
+            if ch == 123 && k > 0 {
+                // A brace after a complete return type opens the body, not
+                // the return annotation. An object type can follow `:` or
+                // another type operator directly.
+                let before = tokens[k - 1]
+                if before.kind == .Ident || sal_tok_is_punct(source, tokens, k - 1, 41)
+                    || (sal_tok_is_punct(source, tokens, k - 1, 62)
+                        && !(k >= 2 && sal_tok_is_punct(source, tokens, k - 2, 61)
+                            && sal_function_type_arrow(source, tokens, k - 2)))
+                    || sal_tok_is_punct(source, tokens, k - 1, 93)
+                    || sal_tok_is_punct(source, tokens, k - 1, 125)
+                {
+                    crossed_body = true
+                }
+            }
+        } else if ch == 61 && sal_tok_is_punct(source, tokens, k + 1, 62)
+            && prev.end == next.start
+        {
+            // A function type's arrow can be part of a variable annotation;
+            // a return annotation before an arrow does not cover its body.
+            if !sal_function_type_arrow(source, tokens, k) {
+                crossed_body = true
+            }
         } else if ch == 61 || ch == 44 || ch == 43 || ch == 45 || ch == 59
             || ((ch == 124 || ch == 38 || ch == 63)
                 && sal_tok_is_punct(source, tokens, k + 1, ch))
@@ -1987,12 +2151,14 @@ fn sal_is_type_import(source: str, tokens: Vec<SalToken>, idx: u64, opens: Vec<u
     false
 }
 
-fn sal_dynamic_reference(source: str, tokens: Vec<SalToken>, i: u64, opens: Vec<u64>) -> Option<SaaRef> {
+fn sal_dynamic_reference(source: str, tokens: Vec<SalToken>, i: u64, opens: Vec<u64>, typescript: bool) -> Option<SaaRef> {
     let member_access = i > 0 && sal_tok_is_punct(source, tokens, i - 1, 46)
         && !(i >= 3 && sal_tok_is_punct(source, tokens, i - 2, 46)
             && sal_tok_is_punct(source, tokens, i - 3, 46))
+    let private_name = i > 0 && sal_tok_is_punct(source, tokens, i - 1, 35)
+        && tokens[i - 1].end == tokens[i].start
     if i + 3 >= tokens.len() || !sal_tok_is_punct(source, tokens, i + 1, 40)
-        || member_access
+        || member_access || private_name
         || !(sal_tok_is_punct(source, tokens, i + 3, 41)
             || sal_tok_is_punct(source, tokens, i + 3, 44))
     {
@@ -2000,7 +2166,7 @@ fn sal_dynamic_reference(source: str, tokens: Vec<SalToken>, i: u64, opens: Vec<
     }
     let arg = tokens[i + 2]
     if !((arg.kind == .String || (arg.kind == .Template && !arg.has_expr)) && arg.closed)
-        || sal_is_type_import(source, tokens, i, opens)
+        || (typescript && sal_is_type_import(source, tokens, i, opens))
     {
         return .None
     }
@@ -2016,48 +2182,75 @@ fn sal_dynamic_reference(source: str, tokens: Vec<SalToken>, i: u64, opens: Vec<
     })
 }
 
-// Two bare names cannot form an expression statement on the same line.
-// Limit this check to simple statements; declarations and TS operators can
-// legitimately place identifiers next to one another.
-fn sal_invalid_name_pair(source: str, tokens: Vec<SalToken>, i: u64) -> bool {
-    if i + 1 >= tokens.len() || tokens[i + 1].kind != .Ident { return false }
-    if i > 0 && !sal_tok_is_punct(source, tokens, i - 1, 59)
-        && !(i >= 2 && sal_tok_is_ident(source, tokens, i - 2, "export")
-            && sal_tok_is_ident(source, tokens, i - 1, "default")) { return false }
-    let end = i + 2
-    if sal_tok_is_punct(source, tokens, end, 33) { end += 1 }
-    if end < tokens.len() && !sal_tok_is_punct(source, tokens, end, 59) { return false }
-    for offset in tokens[i].end..tokens[i + 1].start {
-        if sal_is_lf_at(source, offset) > 0 { return false }
+fn sal_simple_statement_start(source: str, tokens: Vec<SalToken>, i: u64) -> bool {
+    i == 0 || sal_tok_is_punct(source, tokens, i - 1, 59)
+}
+
+// Look only at unambiguous statement starts. Identifiers within declarations,
+// types and control headers may be adjacent to a name, string or opening brace.
+fn sal_invalid_statement_prefix(source: str, tokens: Vec<SalToken>, i: u64) -> bool {
+    if i + 1 >= tokens.len() { return false }
+    let next = tokens[i + 1]
+    let brace = sal_tok_is_punct(source, tokens, i + 1, 123)
+    if next.kind != .Ident && next.kind != .String && !brace { return false }
+    let statement_start = sal_simple_statement_start(source, tokens, i)
+        || (i >= 2 && sal_tok_is_ident(source, tokens, i - 2, "export")
+            && sal_tok_is_ident(source, tokens, i - 1, "default"))
+        || (i >= 2 && tokens[i - 2].kind == .Ident
+            && sal_simple_statement_start(source, tokens, i - 2)
+            && (sal_tok_is_punct(source, tokens, i - 1, 58)
+                || (brace && sal_tok_is_punct(source, tokens, i - 1, 62))))
+    if !statement_start || sj_newline_between(source, tokens[i].end, next.start) {
+        return false
     }
     let first = sal_tok_ident_text(source, tokens, i) ?? return false
+    if first == "for" && sal_tok_is_ident(source, tokens, i + 1, "await") {
+        return false
+    }
     for keyword in ["let", "var", "const", "class", "function", "async", "await", "yield",
         "return", "throw", "break", "continue", "void", "typeof", "delete", "new", "debugger",
-        "import", "export", "declare", "using", "namespace", "module", "interface", "type", "enum"] {
+        "import", "export", "declare", "using", "namespace", "module", "interface", "type", "enum",
+        "abstract", "global", "do", "else", "try", "finally", "accessor"] {
         if first == keyword { return false }
+    }
+    for operator in ["in", "instanceof", "as", "satisfies"] {
+        if sal_tok_is_ident(source, tokens, i + 1, operator) { return false }
     }
     true
 }
 
-fn sal_tokens_plausible(source: str, tokens: Vec<SalToken>) -> bool {
-    let opens: Vec<u8> = Vec.new()
+@derive(Copy)
+struct SalDelimiter {
+    punct: u8
+    question: bool
+}
+
+fn sal_tokens_plausible(source: str, tokens: Vec<SalToken>, typescript: bool) -> bool {
+    let opens: Vec<SalDelimiter> = Vec.new()
     let mut_i: u64 = 0
     while mut_i < tokens.len() {
         let tok = tokens[mut_i]
-        if opens.is_empty() && tok.kind == .Ident && sal_invalid_name_pair(source, tokens, mut_i) {
+        if opens.is_empty() && tok.kind == .Ident && sal_invalid_statement_prefix(source, tokens, mut_i) {
             return false
         }
         if tok.kind == .Punct && tok.end - tok.start == 1 {
             let b = source.byte(tok.start)
             if b == 123 || b == 91 || b == 40 {
-                opens.push(b)
+                opens.push(SalDelimiter { punct: b, question: false })
             } else if b == 125 || b == 93 || b == 41 {
                 let want: u8 = if b == 125 { 123 } else if b == 93 { 91 } else { 40 }
-                if opens.len() == 0 {
+                let popped = opens.pop() ?? return false
+                if popped.punct != want {
                     return false
                 }
-                let popped = opens.pop() ?? { 0u8 }
-                if popped != want {
+            }
+            if !typescript && !opens.is_empty() && opens[opens.len() - 1].punct == 91 {
+                let top = opens.len() - 1
+                if b == 63 {
+                    opens[top].question = true
+                } else if b == 58 && !opens[top].question {
+                    // JavaScript brackets cannot contain a bare colon.
+                    // TS tuple types can name their elements.
                     return false
                 }
             }
@@ -2069,9 +2262,16 @@ fn sal_tokens_plausible(source: str, tokens: Vec<SalToken>) -> bool {
                     return false
                 }
             }
-            // An initializer cannot end immediately after a single `=`.
-            if b == 61 && sal_tok_is_punct(source, tokens, mut_i + 1, 59) {
-                return false
+            if b == 61 {
+                let next = mut_i + 1
+                if next == tokens.len() || sal_tok_is_punct(source, tokens, next, 59)
+                    || sal_tok_is_punct(source, tokens, next, 44)
+                    || sal_tok_is_punct(source, tokens, next, 41)
+                    || sal_tok_is_punct(source, tokens, next, 93)
+                    || sal_tok_is_punct(source, tokens, next, 125)
+                {
+                    return false
+                }
             }
         }
         mut_i += 1
@@ -2079,12 +2279,36 @@ fn sal_tokens_plausible(source: str, tokens: Vec<SalToken>) -> bool {
     opens.len() == 0
 }
 
+fn sal_module_statement_ends(source: str, tokens: Vec<SalToken>, next: u64) -> bool {
+    next >= tokens.len() || sal_tok_is_punct(source, tokens, next, 59)
+        || sj_newline_between(source, tokens[next - 1].end, tokens[next].start)
+}
+
+fn sal_uncollected_export(source: str, tokens: Vec<SalToken>, next: u64, typescript: bool) -> bool {
+    if sal_tok_is_punct(source, tokens, next, 64) {
+        return true
+    }
+    if typescript && sal_tok_is_punct(source, tokens, next, 61) {
+        return true
+    }
+    let word = sal_tok_ident_text(source, tokens, next) ?? return false
+    for keyword in ["default", "async", "function", "class", "const", "let", "var"] {
+        if word == keyword { return true }
+    }
+    if typescript {
+        for keyword in ["abstract", "declare", "namespace", "module", "interface", "type", "enum", "import", "as"] {
+            if word == keyword { return true }
+        }
+    }
+    false
+}
+
 fn sal_collect_template_token_imports(
     source: str,
     start: u64,
     end: u64,
     depth: u64,
-    jsx: bool,
+    syntax: SalSyntax,
     mut refs: Vec<SaaRef>,
 ) -> bool {
     if depth > 64 {
@@ -2103,7 +2327,7 @@ fn sal_collect_template_token_imports(
             continue
         }
         if b == 36 && p + 1 < stop && source.byte(p + 1) == 123 {
-            let br = sal_skip_braced(source, p + 2, depth + 1, jsx)
+            let br = sal_skip_braced(source, p + 2, depth + 1, syntax.jsx)
             if !br.1 {
                 return false
             }
@@ -2113,7 +2337,7 @@ fn sal_collect_template_token_imports(
                 p + 2,
                 expr_end,
                 depth + 1,
-                jsx,
+                syntax,
                 mut refs,
             ) {
                 return false
@@ -2131,14 +2355,14 @@ fn sal_collect_template_expr_imports(
     start: u64,
     end: u64,
     depth: u64,
-    jsx: bool,
+    syntax: SalSyntax,
     mut refs: Vec<SaaRef>,
 ) -> bool {
     if depth > 64 || start >= end || end > source.len() {
         return true
     }
     let sub = source[start..end].clone()
-    let lex = sal_lex(sub, jsx)
+    let lex = sal_lex(sub, syntax.jsx)
     if lex.error {
         return false
     }
@@ -2149,7 +2373,7 @@ fn sal_collect_template_expr_imports(
         let tok = tokens[i]
         sal_update_enclosures(sub, tok, i, mut opens)
         if tok.kind == .Ident && sub[tok.start..tok.end] == "import" {
-            if sal_dynamic_reference(sub, tokens, i, opens) is .Some(ref) {
+            if sal_dynamic_reference(sub, tokens, i, opens, syntax.typescript) is .Some(ref) {
                 let adjusted = ref.clone()
                 adjusted.start += start
                 refs.push(move adjusted)
@@ -2161,7 +2385,7 @@ fn sal_collect_template_expr_imports(
                 start + tok.start + 1,
                 start + tok.end - 1,
                 depth + 1,
-                jsx,
+                syntax,
                 mut refs,
             ) {
                 return false
@@ -2171,7 +2395,7 @@ fn sal_collect_template_expr_imports(
     }
     for span in lex.jsx_expressions {
         if !sal_collect_template_expr_imports(
-            source, start + span.0, start + span.1, depth + 1, jsx, mut refs,
+            source, start + span.0, start + span.1, depth + 1, syntax, mut refs,
         ) {
             return false
         }
@@ -2212,8 +2436,13 @@ fn sal_parse_unit_core(
     position_source: str,
     position_offset: u64,
     position_line_starts: Vec<u64>,
-    jsx: bool,
+    syntax_filename: str,
 ) -> SourceFileAudit {
+    let syntax = SalSyntax {
+        jsx: syntax_filename.ends_with(".tsx") || syntax_filename.ends_with(".jsx"),
+        typescript: syntax_filename.ends_with(".ts") || syntax_filename.ends_with(".tsx")
+            || syntax_filename.ends_with(".mts") || syntax_filename.ends_with(".cts"),
+    }
     let audit = SourceFileAudit {
         imports: Vec.new(),
         wildcard_exports: Vec.new(),
@@ -2222,11 +2451,11 @@ fn sal_parse_unit_core(
         valid: true,
         notes: Vec.new(),
     }
-    let lex = sal_lex(parse_content, jsx)
-    if lex.error || !sal_tokens_plausible(parse_content, lex.tokens) {
+    let lex = sal_lex(parse_content, syntax.jsx)
+    if lex.error || !sal_tokens_plausible(parse_content, lex.tokens, syntax.typescript) {
         return sal_failed_unit()
     }
-    if !jsx && sal_has_jsx_syntax(parse_content) {
+    if !syntax.jsx && sal_has_jsx_syntax(parse_content) {
         return sal_failed_unit()
     }
     let line_starts = position_line_starts.clone()
@@ -2254,29 +2483,21 @@ fn sal_parse_unit_core(
     let tokens = lex.tokens
     let n = tokens.len()
     let i = 0
-    let depth: u64 = 0
     let opens: Vec<u64> = Vec.new()
     while i < n {
         let tok = tokens[i]
         sal_update_enclosures(parse_content, tok, i, mut opens)
-        if tok.kind == .Punct && tok.end - tok.start == 1 {
-            let ch = parse_content.byte(tok.start)
-            if ch == 123 {
-                depth += 1
-            } else if ch == 125 && depth > 0 {
-                depth -= 1
-            }
-        }
         if tok.kind != .Ident {
             i += 1
             continue
         }
         let word = parse_content[tok.start..tok.end].clone()
+        let member = i > 0 && (sal_tok_is_punct(parse_content, tokens, i - 1, 46)
+            || sal_tok_is_punct(parse_content, tokens, i - 1, 35))
         if word == "import" {
             let next_is_dynamic = i + 1 < n && sal_tok_is_punct(parse_content, tokens, i + 1, 40)
-            let prev_is_dot = i > 0 && sal_tok_is_punct(parse_content, tokens, i - 1, 46)
             if next_is_dynamic {
-                if sal_dynamic_reference(parse_content, tokens, i, opens) is .Some(ref) {
+                if sal_dynamic_reference(parse_content, tokens, i, opens, syntax.typescript) is .Some(ref) {
                     audit.imports.push(sal_make_import(
                         filename, position_source, line_starts, directives, files,
                         ref.clone(), true, position_offset,
@@ -2285,10 +2506,15 @@ fn sal_parse_unit_core(
                 i += 1
                 continue
             }
-            if depth == 0 && !prev_is_dot {
-                let parsed = sal_parse_import_ref(parse_content, tokens, i)
+            if opens.is_empty() && !member
+                && !sal_tok_is_punct(parse_content, tokens, i + 1, 46)
+            {
+                let parsed = sal_parse_import_ref(parse_content, tokens, i, syntax.typescript)
                 if parsed.0 > 0 {
                     let .Some(end) = sal_import_attributes_end(parse_content, tokens, i + parsed.0) else {
+                        return sal_failed_unit()
+                    }
+                    if !sal_module_statement_ends(parse_content, tokens, end) {
                         return sal_failed_unit()
                     }
                     match parsed.1 {
@@ -2309,11 +2535,27 @@ fn sal_parse_unit_core(
                     i = end
                     continue
                 }
+                // TS import assignments do not participate in the static
+                // import audit but are a valid kind of declaration.
+                let binding = if sal_tok_is_ident(parse_content, tokens, i + 1, "type")
+                    && i + 2 < n && tokens[i + 2].kind == .Ident
+                { i + 2 } else { i + 1 }
+                if !syntax.typescript || binding >= n || tokens[binding].kind != .Ident
+                    || !sal_tok_is_punct(parse_content, tokens, binding + 1, 61)
+                {
+                    return sal_failed_unit()
+                }
             }
         }
-        if word == "export" && depth == 0 {
-            let parsed = sal_parse_export_ref(parse_content, tokens, i)
+        if word == "export" && opens.is_empty() && !member {
+            let parsed = sal_parse_export_ref(parse_content, tokens, i, syntax.typescript)
             if parsed.0 > 0 {
+                let .Some(end) = sal_import_attributes_end(parse_content, tokens, i + parsed.0) else {
+                    return sal_failed_unit()
+                }
+                if !sal_module_statement_ends(parse_content, tokens, end) {
+                    return sal_failed_unit()
+                }
                 match parsed.1 {
                     .Some(ref) => {
                         let start = ref.start
@@ -2357,8 +2599,15 @@ fn sal_parse_unit_core(
                     }
                     .None => {}
                 }
-                i += parsed.0
+                i = end
                 continue
+            }
+            let clause = if sal_tok_is_ident(parse_content, tokens, i + 1, "type") { i + 2 } else { i + 1 }
+            if sal_tok_is_punct(parse_content, tokens, clause, 123)
+                || sal_tok_is_punct(parse_content, tokens, clause, 42)
+                || !sal_uncollected_export(parse_content, tokens, i + 1, syntax.typescript)
+            {
+                return sal_failed_unit()
             }
         }
         i += 1
@@ -2371,7 +2620,7 @@ fn sal_parse_unit_core(
                 tok.start + 1,
                 tok.end - 1,
                 0,
-                jsx,
+                syntax,
                 mut template_refs,
             ) {
                 return sal_failed_unit()
@@ -2380,7 +2629,7 @@ fn sal_parse_unit_core(
     }
     for span in lex.jsx_expressions {
         if !sal_collect_template_expr_imports(
-            parse_content, span.0, span.1, 0, jsx, mut template_refs,
+            parse_content, span.0, span.1, 0, syntax, mut template_refs,
         ) {
             return sal_failed_unit()
         }
@@ -2574,7 +2823,9 @@ fn sal_component_shared_snapshots(
             let prev_dot = mut_j > 0
                 && sal_tok_is_punct(inst_source, inst_tokens, mut_j - 1, 46)
             if !prev_dot {
-                let parsed = sal_parse_import_ref(inst_source, inst_tokens, mut_j)
+                let typescript = instance_unit.extension == ".ts" || instance_unit.extension == ".tsx"
+                    || instance_unit.extension == ".mts" || instance_unit.extension == ".cts"
+                let parsed = sal_parse_import_ref(inst_source, inst_tokens, mut_j, typescript)
                 if parsed.0 > 0 {
                     let mut_end = mut_j + parsed.0
                     if mut_end < inst_tokens.len()
@@ -2684,7 +2935,6 @@ fn sal_parse_component_audit(
     let mut_script_failure = false
     let units = scripts.units.clone()
     for unit in scripts.units.clone() {
-        let jsx = unit.extension == ".tsx" || unit.extension == ".jsx"
         let parsed = sal_parse_unit_core(
             filename,
             unit.source,
@@ -2692,7 +2942,7 @@ fn sal_parse_component_audit(
             source_text,
             unit.position_offset,
             source_line_starts,
-            jsx,
+            unit.extension,
         )
         if parsed.failed {
             if unit.role != "template" {
@@ -2794,7 +3044,6 @@ pub fn source_audit_parse_with_file_set(
         return sal_parse_component_audit(filename, source_text, files)
     }
     let line_starts = sal_build_line_starts(source_text)
-    let jsx = lower.ends_with(".tsx") || lower.ends_with(".jsx")
     sal_parse_unit_core(
         filename,
         source_text,
@@ -2802,7 +3051,7 @@ pub fn source_audit_parse_with_file_set(
         source_text,
         0,
         line_starts,
-        jsx,
+        lower,
     )
 }
 
@@ -2838,7 +3087,7 @@ fn sal_external_snapshots_checked(
 ) -> Option<Vec<SourceExternalSnapshot>> {
     let out: Vec<SourceExternalSnapshot> = Vec.new()
     let lex = sal_lex(text, false)
-    if lex.error || !sal_tokens_plausible(text, lex.tokens) {
+    if lex.error || !sal_tokens_plausible(text, lex.tokens, false) {
         return .None
     }
     let tokens = lex.tokens

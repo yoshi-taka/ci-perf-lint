@@ -22,7 +22,7 @@ struct IlCandidate {
 struct IlRun {
     id: i64,
     path: str,
-    created_at: str,
+    day: str,
     created_ns: i64,
     status: str,
 }
@@ -89,7 +89,9 @@ fn il_strip_html_comments(text: str) -> str {
 
 fn il_has_timing(text: str) -> bool {
     let lower = ascii_lower(text)
-    if lower.contains("コミット前") || lower.contains("提出前") {
+    if lower.contains("コミット前") || lower.contains("提出前")
+        || lower.contains("commit前") || lower.contains("push前") || lower.contains("pr前")
+    {
         return true
     }
     for line in lower.split("\n") {
@@ -167,7 +169,8 @@ fn il_hook_runs_validation(text: str) -> bool {
 }
 
 fn il_settings_has_hook(text: str) -> bool {
-    let .Some(root) = parse_package_json_object_text(text) else { return false }
+    let (parsed, _) = parse_package_json_strict_object(text)
+    let .Some(root) = parsed else { return false }
     let .Some(hooks) = root.get("hooks") else { return false }
     match hooks {
         .Map(groups) => {
@@ -311,11 +314,10 @@ fn il_install_line(line: str) -> bool {
 }
 
 fn il_direct_check(text: str) -> bool {
-    let t = text.trim()
-    let mut_rest = t.clone()
-    for prefix in ["npx ", "bunx ", "pnpm exec ", "yarn exec ", "uv run "] {
-        if rest_starts_prefix(prefix, mut_rest) {
-            let ws = skip_spaces(mut_rest, prefix.trim().len())
+    let mut_rest = text.clone()
+    for prefix in ["npx", "bunx", "pnpm exec", "yarn exec", "uv run"] {
+        if il_followed_space(mut_rest, prefix) {
+            let ws = skip_spaces(mut_rest, prefix.len())
             mut_rest = mut_rest[ws..].clone()
             break
         }
@@ -343,10 +345,6 @@ fn il_direct_check(text: str) -> bool {
     il_followed_sub(rest, "golangci-lint", "run")
 }
 
-fn rest_starts_prefix(prefix: str, text: str) -> bool {
-    text.starts_with(prefix)
-}
-
 fn il_followed_space(text: str, cmd: str) -> bool {
     if !text.starts_with(cmd) {
         return false
@@ -356,37 +354,23 @@ fn il_followed_space(text: str, cmd: str) -> bool {
 }
 
 fn il_followed_sub(text: str, tool: str, sub: str) -> bool {
-    if !text.starts_with(tool) {
-        return false
-    }
-    let mut_i = tool.len()
-    if mut_i >= text.len() || !il_is_ws(text.byte(mut_i)) {
-        return false
-    }
-    while mut_i < text.len() && il_is_ws(text.byte(mut_i)) {
-        mut_i += 1
-    }
-    if !starts_with_at(text, mut_i, sub) {
-        return false
-    }
-    let end = mut_i + sub.len()
-    end == text.len() || il_is_ws(text.byte(end))
+    let command = "${tool} ${sub}".clone()
+    text == command || il_followed_space(text, command)
 }
 
 fn il_script_call_name(text: str) -> Option<str> {
-    let t = text.trim()
-    let rest_opt: Option<str> = if t.starts_with("npm run") {
-        .Some(t[7..].clone())
-    } else if t.starts_with("pnpm run") {
-        .Some(t[8..].clone())
-    } else if t.starts_with("pnpm") {
-        .Some(t[4..].clone())
-    } else if t.starts_with("yarn run") {
-        .Some(t[8..].clone())
-    } else if t.starts_with("yarn") {
-        .Some(t[4..].clone())
-    } else if t.starts_with("bun run") {
-        .Some(t[7..].clone())
+    let rest_opt: Option<str> = if text.starts_with("npm run") {
+        .Some(text[7..].clone())
+    } else if text.starts_with("pnpm run") {
+        .Some(text[8..].clone())
+    } else if text.starts_with("pnpm") {
+        .Some(text[4..].clone())
+    } else if text.starts_with("yarn run") {
+        .Some(text[8..].clone())
+    } else if text.starts_with("yarn") {
+        .Some(text[4..].clone())
+    } else if text.starts_with("bun run") {
+        .Some(text[7..].clone())
     } else {
         .None
     }
@@ -427,7 +411,7 @@ fn il_has_help_option(text: str) -> bool {
     false
 }
 
-fn il_is_check(text: str, scripts: Map<str, str>, seen: Vec<str>) -> bool {
+fn il_is_check(text: str, scripts: YamlValue, seen: Vec<str>) -> bool {
     let i: u64 = 0
     while i < text.len() {
         let b = text.byte(i)
@@ -446,10 +430,12 @@ fn il_is_check(text: str, scripts: Map<str, str>, seen: Vec<str>) -> bool {
     if seen.contains(name.clone()) {
         return false
     }
-    let script_opt: Option<str> = scripts.lookup(name.clone())
-    let .Some(body) = script_opt else { return false }
-    if scripts.contains("pre${name}".clone()) || scripts.contains("post${name}".clone()) {
-        return false
+    let .Some(.Str(body)) = scripts.get(name) else { return false }
+    for lifecycle_name in ["pre${name}".clone(), "post${name}".clone()] {
+        let lifecycle = scripts.get(lifecycle_name) ?? .Null
+        if lifecycle is .Map(_) || lifecycle is .Seq(_) || value_truthy(lifecycle) {
+            return false
+        }
     }
     let next_seen = seen.clone()
     next_seen.push(name)
@@ -459,7 +445,7 @@ fn il_is_check(text: str, scripts: Map<str, str>, seen: Vec<str>) -> bool {
 fn il_check_only_job(
     workflow: WorkflowDocument,
     job: WorkflowJob,
-    scripts: Map<str, str>,
+    scripts: YamlValue,
 ) -> bool {
     if job.uses_reusable_workflow || job.has_if || job.steps.len() == 0 {
         return false
@@ -504,46 +490,50 @@ fn il_workflow_has_top_defaults(workflow: WorkflowDocument) -> bool {
     workflow.doc.get(workflow.root, "defaults") is .Some(_)
 }
 
-fn il_package_scripts(scan: RepositoryScanContext) -> Map<str, str> {
-    let .Some(text) = scan.cached_text("package.json") else { return Map.new() }
-    let .Some(value) = parse_package_json_object_text(text) else { return Map.new() }
-    package_script_map(value)
+fn il_package_scripts(scan: RepositoryScanContext) -> YamlValue {
+    let .Some(text) = scan.cached_text("package.json") else { return .Null }
+    let (parsed, _) = parse_package_json_strict_object(text)
+    let .Some(value) = parsed else { return .Null }
+    let scripts = value.get("scripts") ?? .Null
+    if scripts is .Map(_) { scripts } else { .Null }
 }
 
 // ── Git/HTTP activity telemetry ─────────────────────────────────────────────
 
-fn il_process_out(argv: Vec<str>) -> Option<str> needs { std.sys.Process } {
+fn il_process_out(argv: Vec<str>, timeout_ns: u64) -> Option<str> needs { std.sys.Process } {
     let cmd = std.sys.argv_command(argv)
+    cmd.stdout = .Capture
+    std.sys.timeout(mut cmd, timeout_ns)
     let out = std.sys.Process.run(cmd) ?? { return .None }
     .Some(out.stdout)
 }
 
-fn il_curl_json(token: str, url: str) -> Option<YamlValue> needs { std.sys.Process } {
+fn il_curl_json(token: str, url: str, timer: std.time.Timer) -> Option<YamlValue> needs { std.sys.Process, std.sys.Clock } {
     let header = "Authorization: Bearer ${token}"
-    let cmd = std.sys.argv_command([
+    let budget: u64 = 10_000_000_000
+    let elapsed = timer.elapsed_ns()
+    if elapsed >= budget {
+        return .None
+    }
+    let .Some(response) = il_process_out([
         "curl",
+        "--disable",
         "--silent",
-        "--show-error",
         "--fail",
-        "--max-time",
-        "10",
+        "--write-out",
+        "\\n%{http_code}",
         "--header",
         header,
         "--header",
         "Accept: application/vnd.github+json",
         url.clone(),
-    ])
-    let out = std.sys.Process.run(cmd) ?? { return .None }
-    parse_package_json_object_text(out.stdout)
-}
-
-fn il_trim_trailing_slash(text: str) -> str {
-    let end = text.len()
-    let mut_end = end
-    while mut_end > 0 && text.byte(mut_end - 1) == 47 {
-        mut_end -= 1
+    ], budget - elapsed) else { return .None }
+    let end = response.len()
+    if end < 4 || !response[end - 4..].starts_with("\n2") {
+        return .None
     }
-    text[..mut_end].clone()
+    let (parsed, _) = parse_package_json_strict_object(response[..end - 4].clone())
+    parsed
 }
 
 fn il_env_nonempty(name: str) -> Option<str> needs { std.sys.Env } {
@@ -562,62 +552,18 @@ fn il_env_str(name: str) -> str needs { std.sys.Env } {
     }
 }
 
-fn il_url_origin_and_host(url: str) -> Option<(str, str)> {
-    if !url.starts_with("https://") {
-        return .None
-    }
-    let rest = url[8..].clone()
-    let slash = rest.find("/") ?? rest.len()
-    let authority = rest[..slash].clone()
-    if authority.len() == 0 {
-        return .None
-    }
-    let host = if authority.contains(":") {
-        authority[..(authority.find(":") ?? authority.len())].clone()
-    } else if authority.contains("@") {
-        let at = authority.rfind("@") ?? 0
-        let tail = authority[at + 1..].clone()
-        if tail.contains(":") {
-            tail[..(tail.find(":") ?? tail.len())].clone()
-        } else {
-            tail
-        }
-    } else {
-        authority.clone()
-    }
-    .Some(("https://${authority}".clone(), host))
-}
-
 fn il_remote_matches(remote: str, server_host: str, repository: str) -> bool {
-    let host: str = ""
-    let path: str = ""
-    if remote.starts_with("git@") {
-        let rest = remote[4..].clone()
-        let colon = rest.find(":") ?? rest.len()
-        host = rest[..colon].clone()
-        let raw_path = if colon < rest.len() { rest[colon + 1..].clone() } else { "" }
-        path = if raw_path.starts_with("/") { raw_path } else { "/${raw_path}".clone() }
-    } else if remote.starts_with("https://") || remote.starts_with("http://") || remote.starts_with("ssh://") {
-        let scheme_end = remote.find("://") ?? 0
-        let rest = remote[scheme_end + 3..].clone()
-        let slash = rest.find("/") ?? rest.len()
-        let mut_authority = rest[..slash].clone()
-        if mut_authority.contains("@") {
-            let at = mut_authority.rfind("@") ?? 0
-            mut_authority = mut_authority[at + 1..].clone()
-        }
-        if mut_authority.contains(":") {
-            host = mut_authority[..(mut_authority.find(":") ?? mut_authority.len())].clone()
-        } else {
-            host = mut_authority.clone()
-        }
-        path = if slash < rest.len() { rest[slash..].clone() } else { "/" }
+    let url_text = if remote.starts_with("git@") {
+        let colon = remote.find(":") ?? return false
+        "ssh://${remote[..colon]}/${remote[colon + 1..]}".clone()
     } else {
+        remote.clone()
+    }
+    let url = std.url.parse(url_text) ?? return false
+    if url.host != server_host {
         return false
     }
-    if ascii_lower(host) != ascii_lower(server_host) {
-        return false
-    }
+    let path = url.path
     let mut_path = if path.starts_with("/") { path[1..].clone() } else { path }
     if mut_path.ends_with(".git") {
         mut_path = mut_path[..mut_path.len() - 4].clone()
@@ -625,25 +571,47 @@ fn il_remote_matches(remote: str, server_host: str, repository: str) -> bool {
     ascii_lower(mut_path) == ascii_lower(repository)
 }
 
-fn il_same_repository<S: Show>(root: str, workspace: str, repository_src: S, server_origin: str, server_host: str) -> bool needs { std.sys.Process } {
-    let repository: str = std.text.show(repository_src)
-    let top_opt = il_process_out(["git", "-C", root.clone(), "rev-parse", "--show-toplevel"])
-    let .Some(top_raw) = top_opt else { return false }
-    let top = top_raw.trim()
-    if il_trim_trailing_slash(top) != il_trim_trailing_slash(workspace) {
+fn il_same_repository(root: str, repository: str, server_host: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let workspace = il_env_nonempty("GITHUB_WORKSPACE") ?? return false
+    let resolved_root = std.sys.Fs.resolve(root) ?? return false
+    let resolved_workspace = std.sys.Fs.resolve(workspace) ?? return false
+    if resolved_root != resolved_workspace {
         return false
     }
-    let remote_opt = il_process_out(["git", "-C", root.clone(), "config", "--get", "remote.origin.url"])
+    let remote_opt = il_process_out(["git", "-C", root.clone(), "config", "--get", "remote.origin.url"], 1_000_000_000)
     let .Some(remote_raw) = remote_opt else { return false }
-    let _ = server_origin
     il_remote_matches(remote_raw.trim(), server_host, repository)
 }
 
-fn il_current_utc_date() -> str needs { std.sys.Clock } {
-    let ns = std.time.wall_ns()
-    let ts = std.time.Timestamp { ns }
-    let formatted = std.time.format_rfc3339(ts)
-    formatted[..10].clone()
+fn il_timezone_valid(timezone: str) -> bool needs { std.sys.Fs } {
+    if in_strs(["UTC", "Etc/UTC", "GMT", "Etc/GMT"], timezone) {
+        return true
+    }
+    // The host clock uses TZ on POSIX; require a zoneinfo entry rather than
+    // letting an invalid name silently fall back to UTC or a POSIX rule.
+    if std.os.target() is .Windows {
+        return false
+    }
+    for part in timezone.split("/") {
+        if part.is_empty() || part == "." || part == ".." {
+            return false
+        }
+    }
+    let mut_index: u64 = 0
+    while mut_index < timezone.len() {
+        let byte = timezone.byte(mut_index)
+        if !il_is_word_byte(byte) && byte != 45 && byte != 43 && byte != 47 {
+            return false
+        }
+        mut_index += 1
+    }
+    let path = std.sys.Fs.resolve("/usr/share/zoneinfo/${timezone}") ?? return false
+    let stat = std.sys.Fs.stat(path) ?? return false
+    if stat.kind != .File {
+        return false
+    }
+    let bytes = std.sys.Fs.read(path) ?? return false
+    bytes.len() >= 4 && bytes[0] == 84 && bytes[1] == 90 && bytes[2] == 105 && bytes[3] == 102
 }
 
 fn il_completed_weekdays(now_date: str) -> Vec<str> {
@@ -668,13 +636,13 @@ fn il_completed_weekdays(now_date: str) -> Vec<str> {
     out
 }
 
-fn il_date_key_from_rfc3339(text: str) -> Option<str> {
-    let ts = std.time.parse_rfc3339(text.trim().clone()) ?? { return .None }
-    let formatted = std.time.format_rfc3339(ts)
-    if formatted.len() < 10 {
-        return .None
+fn il_local_date(ts: std.time.Timestamp, timezone: str) -> Option<str> needs { std.sys.Clock } {
+    let offset = if in_strs(["UTC", "Etc/UTC", "GMT", "Etc/GMT"], timezone) {
+        0
+    } else {
+        std.sys.Clock.zone_offset(ts) ?? return .None
     }
-    .Some(formatted[..10].clone())
+    .Some(std.time.format_date(std.time.at_offset(ts, offset).date))
 }
 
 fn il_timestamp_ns(text: str) -> Option<i64> {
@@ -685,7 +653,10 @@ fn il_timestamp_ns(text: str) -> Option<i64> {
 fn il_value_int(value: YamlValue) -> Option<i64> {
     match value {
         .Int(v) => .Some(v),
-        .Float(f) => .Some(f.to_i64()),
+        .Float(f) => {
+            let integer = f.to_i64()
+            if integer.to_f64() == f { .Some(integer) } else { .None }
+        }
         _ => .None
     }
 }
@@ -721,7 +692,7 @@ fn il_setup_duration(api_job: YamlValue, job_steps: Vec<WorkflowStep>) -> Option
     }
     let .Some(api_steps_val) = api_job.get("steps") else { return .None }
     let .Seq(api_steps) = api_steps_val else { return .None }
-    let total_ns: i64 = 0
+    let total_ms: i64 = 0
     for step in job_steps {
         let is_setup = match step.uses {
             .Some(u) => !u.is_empty(),
@@ -787,12 +758,17 @@ fn il_setup_duration(api_job: YamlValue, job_steps: Vec<WorkflowStep>) -> Option
         }
         let started_ns = il_timestamp_ns(started) ?? return .None
         let completed_ns = il_timestamp_ns(completed) ?? return .None
-        if completed_ns < started_ns {
+        let started_ms = std.i64.div_floor(started_ns, 1_000_000)
+        let completed_ms = std.i64.div_floor(completed_ns, 1_000_000)
+        if completed_ms < started_ms {
             return .None
         }
-        total_ns += completed_ns - started_ns
+        total_ms += completed_ms - started_ms
     }
-    let seconds = (total_ns + 500_000_000) / 1_000_000_000
+    if total_ms < 60_000 {
+        return .None
+    }
+    let seconds = (total_ms + 500) / 1000
     .Some(seconds.to_u64())
 }
 
@@ -800,7 +776,7 @@ fn il_fetch_activity(
     root: str,
     candidates: Vec<IlCandidate>,
     visibility: Option<str>,
-) -> Map<str, IlActivity> needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+) -> Map<str, IlActivity> needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
     let out: Map<str, IlActivity> = Map.new()
     if visibility == .Some("public") {
         return out
@@ -819,47 +795,63 @@ fn il_fetch_activity(
             .None => return out
         }
     }
-    let workspace = il_env_str("GITHUB_WORKSPACE")
     let repository = il_env_str("GITHUB_REPOSITORY")
     let server = il_env_str("GITHUB_SERVER_URL")
-    if workspace.len() == 0 || repository.len() == 0 || server.len() == 0 {
+    if repository.len() == 0 || server.len() == 0 {
         return out
     }
-    let .Some(origin_pair) = il_url_origin_and_host(server) else { return out }
-    let server_origin = origin_pair.0
-    let server_host = origin_pair.1
-    if !il_same_repository(root, workspace, repository, server_origin, server_host) {
+    let server_url = std.url.parse(server) ?? return out
+    if server_url.scheme != "https" || !il_same_repository(root, repository, server_url.host) {
         return out
     }
-    let expected = if server_host == "github.com" {
+    let expected = if server_url.host == "github.com" {
         "https://api.github.com"
     } else {
-        "${server_origin}/api/v3".clone()
+        "${server_url.origin()}/api/v3".clone()
     }
     let api_raw = match std.sys.Env.var("GITHUB_API_URL") {
         .Some(v) => v,
         .None => "https://api.github.com"
     }
-    if il_trim_trailing_slash(api_raw) != il_trim_trailing_slash(expected) {
+    let api_url = std.url.parse(api_raw) ?? return out
+    let api_href = api_url.href()
+    let normalized_api = if api_href.ends_with("/") {
+        api_href[..api_href.len() - 1].clone()
+    } else {
+        api_href
+    }
+    if normalized_api != expected {
         return out
     }
     let timezone = match std.sys.Env.var("TZ") {
         .Some(v) => v,
         .None => "UTC"
     }
-    let today = il_current_utc_date()
+    if !il_timezone_valid(timezone) {
+        return out
+    }
+    let .Some(today) = il_local_date(std.sys.Clock.wall(), timezone) else { return out }
     let days = il_completed_weekdays(today)
     if days.len() != 5 {
         return out
     }
     let first_day = std.time.parse_date(days[0].clone()) ?? { return out }
     let previous = std.time.add_days(first_day, -1)
-    let since = "${std.time.format_date(previous)}T00:00:00.000Z"
-    let repo_path = "/repos/${repository}"
+    let since = ""
+    std.url.encode_component(mut since, ">=${std.time.format_date(previous)}T00:00:00.000Z")
+    let repo_parts = repository.split("/")
+    if repo_parts.len() != 2 {
+        return out
+    }
+    let repo_path = "/repos/"
+    std.url.encode_component(mut repo_path, repo_parts[0])
+    repo_path.push("/")
+    std.url.encode_component(mut repo_path, repo_parts[1])
     let mut_requests: u64 = 0
+    let timer = std.time.Timer.start()
 
     mut_requests += 1
-    let repo_opt = il_curl_json(token, "${expected}${repo_path}")
+    let repo_opt = il_curl_json(token, "${expected}${repo_path}", timer)
     let .Some(repo_val) = repo_opt else { return out }
     match repo_val.get("private") {
         .Some(.Bool(true)) => {}
@@ -884,7 +876,7 @@ fn il_fetch_activity(
         }
         mut_requests += 1
         let url = "${expected}${repo_path}/actions/runs?created=${since}&per_page=100&page=${page}"
-        let page_opt = il_curl_json(token, url)
+        let page_opt = il_curl_json(token, url, timer)
         let .Some(page_val) = page_opt else { return out }
         let .Some(.Seq(runs_seq)) = page_val.get("workflow_runs") else { return out }
         let total_count = match page_val.get("total_count") {
@@ -897,7 +889,12 @@ fn il_fetch_activity(
         for entry in runs_seq.clone() {
             let id_val = match entry.get("id") {
                 .Some(v) => match il_value_int(v) {
-                    .Some(n) => n,
+                    .Some(n) => {
+                        if n < -9_007_199_254_740_991 || n > 9_007_199_254_740_991 {
+                            return out
+                        }
+                        n
+                    }
                     .None => return out
                 },
                 .None => return out
@@ -919,15 +916,15 @@ fn il_fetch_activity(
                 .Some(.Str(s)) => s.clone(),
                 _ => ""
             }
-            let day_opt = il_date_key_from_rfc3339(created_at)
+            let day_opt = il_local_date(std.time.Timestamp { ns: created_ns }, timezone)
             let .Some(day) = day_opt else { return out }
             if (event == "push" || event == "pull_request" || event == "merge_group")
-                && days.contains(day)
+                && days.contains(day.clone())
             {
                 let _ = seen_runs.insert(id_val, IlRun {
                     id: id_val,
                     path: run_path,
-                    created_at: created_at,
+                    day,
                     created_ns,
                     status,
                 })
@@ -940,17 +937,11 @@ fn il_fetch_activity(
         seen_runs.for_each { _, run =>
             mut_unique_count += 1
             mut_runs.push(run.clone())
-            let day_opt = il_date_key_from_rfc3339(run.created_at)
-            match day_opt {
-                .Some(day) => {
-                    if !active_days.contains(day.clone()) {
-                        active_days.push(day)
-                    }
-                }
-                .None => {}
+            if !active_days.contains(run.day.clone()) {
+                active_days.push(run.day.clone())
             }
         }
-        mut_complete = mut_retrieved >= total_count.to_u64()
+        mut_complete = total_count <= mut_retrieved.to_i64()
         let same_path = false
         for c in candidates {
             for run in mut_runs {
@@ -973,14 +964,8 @@ fn il_fetch_activity(
     seen_runs.for_each { _, run =>
         mut_unique_count += 1
         mut_runs.push(run.clone())
-        let day_opt = il_date_key_from_rfc3339(run.created_at)
-        match day_opt {
-            .Some(day) => {
-                if !active_days.contains(day.clone()) {
-                    active_days.push(day)
-                }
-            }
-            .None => {}
+        if !active_days.contains(run.day.clone()) {
+            active_days.push(run.day.clone())
         }
     }
     if mut_unique_count < 100 || active_days.len() < 3 {
@@ -1017,7 +1002,7 @@ fn il_fetch_activity(
     }
     mut_requests += 1
     let jobs_url = "${expected}${repo_path}/actions/runs/${run.id}/jobs?per_page=100&filter=latest"
-    let jobs_opt = il_curl_json(token, jobs_url)
+    let jobs_opt = il_curl_json(token, jobs_url, timer)
     let .Some(jobs_val) = jobs_opt else { return out }
     let .Some(.Seq(jobs_seq)) = jobs_val.get("jobs") else { return out }
     let total_jobs = match jobs_val.get("total_count") {
@@ -1050,9 +1035,6 @@ fn il_fetch_activity(
         }
         let duration_opt = il_setup_duration(matching_jobs[0].clone(), c.steps)
         let .Some(duration) = duration_opt else { continue }
-        if duration < 60 {
-            continue
-        }
         let _ = out.insert(c.key.clone(), IlActivity {
             runs_tenths: mut_unique_count * 2,
             active_days: active_days.len(),
@@ -1109,7 +1091,7 @@ fn il_collect_candidates(
 pub fn collect_prefer_inner_loop_activity(
     context: RuleContext,
     workflows: Vec<WorkflowDocument>,
-) -> Map<str, IlActivity> needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+) -> Map<str, IlActivity> needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
     if context.repository_visibility == .Some("public") {
         return Map.new()
     }

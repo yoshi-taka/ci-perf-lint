@@ -108,6 +108,16 @@ test "cache action version ignores non-matching SHA comments" {
     assert !cache_action_version_is_below(upper.jobs[0].steps[0], "Swatinem/rust-cache", (2, 9, 2))
 }
 
+test "cache action SHA annotations accept ECMAScript whitespace" {
+    let sha = "0123456789abcdef0123456789abcdef01234567"
+    let workflow = cav_test_uses(
+        "      - uses: actions/setup-java@${sha} # pin\u{00a0}v5.7\n      - uses: actions/setup-java@${sha} # pin\u{202f}v5.7\n      - uses: actions/setup-java@${sha} # \u{00a0}v5.7\u{00a0}\n",
+    )?
+    for step in workflow.jobs[0].steps {
+        assert cache_action_version_is_below(step, "actions/setup-java", (6, 0, 0))
+    }
+}
+
 test "cache action version handles quoted, multiline, and flow uses comments" {
     let sha = "0123456789abcdef0123456789abcdef01234567"
     let quoted = cav_test_uses(

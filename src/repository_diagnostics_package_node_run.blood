@@ -478,28 +478,16 @@ fn pnr_npm_compat_evidence(scan: RepositoryScanContext, manifest_path: str, scri
             match scan.cached_text(file) {
                 .Some(content) => {
                     for line in content.split("\n") {
-                    let trimmed = line.trim().clone()
-                    if trimmed.len() == 0 || trimmed.starts_with("#") {
-                        continue
-                    }
-                    let eq = trimmed.find("=") ?? trimmed.len()
-                    if eq < trimmed.len() {
-                        let key = trimmed[..eq].trim().clone()
-                        if key == "node-options" || key == "registry" || key == "script-shell"
-                            || key == "ignore-scripts" || key.starts_with("//")
-                            || (key.starts_with("@") && key.ends_with(":registry"))
-                        {
-                            if !settings.contains(key.clone()) {
-                                settings.push(key)
-                            }
+                        let key = cx_npmrc_relevant_key(line) ?? continue
+                        if !settings.contains(key.clone()) {
+                            settings.push(key)
                         }
                     }
-                }
                 }
                 .None => {}
             }
         }
-        settings.sort()
+        settings.sort_by { a, b => compare_file_names(a, b) }
         if settings.len() > 0 {
             let mut_list = ""
             let si: u64 = 0

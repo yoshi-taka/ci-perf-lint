@@ -63,6 +63,35 @@ priv fn push_block_map_plain_key(
     at_line_start = false
 }
 
+/// A bare CR may put the tail of a scalar at column one. If another key
+/// follows it, the CI reader reports a multiline implicit key.
+@cold
+priv fn missing_plain_key_colon(src: [u8], p: Parser, start: u64, end: u64) -> Error {
+    if p.opts.ci_compat && p.line_start > 0u64 && src[p.line_start - 1u64] == '\r'
+        && end < src.len && is_break(src[end])
+    {
+        let next = consume_break(src, end)
+        while next < src.len {
+            next = skip_hws(src, next)
+            if next >= src.len || src[next] == '#' { break }
+            if is_break(src[next]) {
+                next = consume_break(src, next)
+                continue
+            }
+            let colon = scan_plain_fast(src, next, false)
+            if colon > next && colon < src.len && src[colon] == ':'
+                && is_ws_or_eof_at(src, colon + 1u64)
+            {
+                return make_err(src, .Syntax, start, "Implicit keys need to be on a single line")
+            }
+            break
+        }
+    }
+    let err = make_err(src, .Syntax, start, "Implicit map keys need to be followed by map values")
+    err.end_offset = trim_hws_end(src, start, end)
+    err
+}
+
 priv struct Parser {
     priv nodes: buf<RawNode>,
     priv arena: std.bytes.Bytes,
@@ -107,7 +136,7 @@ priv fn parse_block_nonplain(
                 len: (hit - cs).to_u32(),
             }, start)?
         } else {
-            let (a_s, a_l): (u32, u32) = parse_double_cold(src, mut p, start, cs, hit, parent_ind)?
+            let (a_s, a_l): (u32, u32) = parse_double_cold(src, mut p, cs, hit, parent_ind)?
             push_node(src, mut p, RawNode {
                 hdr: KIND_SCALAR | (STYLE_DOUBLE << STYLE_SHIFT) | FLAG_IN_ARENA,
                 aux: start.to_u32(),
@@ -130,7 +159,7 @@ priv fn parse_block_nonplain(
                 len: (hit - cs).to_u32(),
             }, start)?
         } else {
-            let (a_s, a_l): (u32, u32) = parse_single_cold(src, mut p, start, cs, hit, parent_ind)?
+            let (a_s, a_l): (u32, u32) = parse_single_cold(src, mut p, cs, hit, parent_ind)?
             push_node(src, mut p, RawNode {
                 hdr: KIND_SCALAR | (STYLE_SINGLE << STYLE_SHIFT) | FLAG_IN_ARENA,
                 aux: start.to_u32(),
@@ -655,7 +684,7 @@ priv fn parse_doc_body(src: [u8], mut p: Parser, explicit_start: bool) -> bool f
             {
                 let raw_end: u64 = scan_plain_fast(src, nw, false)
                 if raw_end >= n || src[raw_end] != ':' || !is_ws_or_eof_at(src, raw_end + 1u64) {
-                    fail make_err(src, .Syntax, nw, "expected ':' after mapping key")
+                    fail missing_plain_key_colon(src, p, nw, raw_end)
                 }
                 check_implicit_key_len(src, nw, raw_end)?
                 push_block_map_plain_key(
@@ -704,7 +733,9 @@ priv fn parse_doc_body(src: [u8], mut p: Parser, explicit_start: bool) -> bool f
                 }
                 let after: u64 = skip_hws(src, p.pos)
                 if after >= n || src[after] != ':' || !is_ws_or_eof_at(src, after + 1u64) {
-                    fail make_err(src, .Syntax, after, "expected ':' after mapping key")
+                    let err = make_err(src, .Syntax, nw, "Implicit map keys need to be followed by map values")
+                    err.end_offset = p.pos
+                    fail err
                 }
                 check_implicit_key_len(src, nw, after)?
                 fr.count += 1u32
@@ -719,7 +750,7 @@ priv fn parse_doc_body(src: [u8], mut p: Parser, explicit_start: bool) -> bool f
             }
             if !block_is_plain_start(src, p.pos) {
                 if kc == '%' && p.pos == p.line_start {
-                    fail make_err(src, .InvalidDirective, p.pos, "directive must follow '...' document end marker")
+                    fail make_err(src, .InvalidDirective, p.pos, "Plain value cannot start with directive indicator character %")
                 }
                 if kc == '-' && is_ws_or_eof_at(src, p.pos + 1u64) {
                     fail make_err(src, .Syntax, p.pos, "Unexpected seq-item-ind at node end")
@@ -729,7 +760,7 @@ priv fn parse_doc_body(src: [u8], mut p: Parser, explicit_start: bool) -> bool f
             let ps: u64 = p.pos
             let raw_end: u64 = scan_plain_fast(src, ps, false)
             if raw_end >= n || src[raw_end] != ':' || !is_ws_or_eof_at(src, raw_end + 1u64) {
-                fail make_err(src, .Syntax, ps, "expected ':' after mapping key")
+                fail missing_plain_key_colon(src, p, ps, raw_end)
             }
             check_implicit_key_len(src, nw, raw_end)?
             push_block_map_plain_key(

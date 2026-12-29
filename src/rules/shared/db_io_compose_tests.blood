@@ -111,10 +111,10 @@ test "compose service parsing preserves profile names and splits tmpfs whitespac
     let scan = RepositoryScanContext.new(".")
     let _ = scan.text_cache.insert(
         "compose.yml",
-        "services:\n  db:\n    image: postgres:17\n    profiles: ['literal,name']\n    tmpfs: \"/tmp\\t/var/lib/postgresql/data\"\n",
+        "services:\n  db:\n    image: postgres:17\n    profiles: ['literal,name']\n    tmpfs: [\"/tmp\\t/scratch\", \"/var/lib/postgresql/data\\u00a0/backup\"]\n",
     )
     let services = dbio_compose_read_services(scan, ["compose.yml"]) ?? Vec.new()
     assert services.len() == 1
     assert services[0].profiles == ["literal,name"]
-    assert services[0].tmpfs_paths == ["/tmp", "/var/lib/postgresql/data"]
+    assert services[0].tmpfs_paths == ["/tmp", "/scratch", "/var/lib/postgresql/data", "/backup"]
 }

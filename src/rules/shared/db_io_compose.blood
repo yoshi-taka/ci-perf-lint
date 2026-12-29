@@ -211,8 +211,21 @@ pub struct DbioComposeService {
 }
 
 fn dbio_compose_words(text: str) -> Vec<str> {
-    let normalized = text.replace("\t", " ").replace("\n", " ").replace("\r", " ")
-    normalized.split(" ").filter { word => !word.is_empty() }
+    let words: Vec<str> = Vec.new()
+    let start: u64 = 0
+    let index: u64 = 0
+    while index < text.len() {
+        let space = docker_text_space_width(text, index)
+        if space == 0 {
+            index += utf8_width_at(text, index)
+            continue
+        }
+        if start < index { words.push(text[start..index].clone()) }
+        index += space
+        start = index
+    }
+    if start < index { words.push(text[start..index].clone()) }
+    words
 }
 
 fn dbio_compose_value_strings(value: YamlValue) -> Vec<str> {
@@ -335,7 +348,7 @@ fn dbio_compose_read_services(
             .None => continue
         }
         readable += 1
-        let doc = YamlDoc.parse(text) ?? { return .None }
+        let doc = YamlDoc.parse_schema_defaults(text) ?? { return .None }
         let root = match doc.root() {
             .Some(r) => r,
             .None => return .None

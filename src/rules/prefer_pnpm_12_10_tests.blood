@@ -9,6 +9,10 @@ test "pnpm version comparison" {
     assert !pnpm_version_is_below_1210(.Some(.Str("12.x")))
     assert pnpm_version_is_below_1210(.Some(.Str("12.9+sha256.abc123")))
     assert !pnpm_version_is_below_1210(.Some(.Str("latest")))
+    assert !pnpm_version_is_below_1210(.Some(.Str("11.28.L5")))
+    assert !pnpm_version_is_below_1210(.Some(.Str("11.28.x5")))
+    assert !pnpm_version_is_below_1210(.Some(.Str("11.1x")))
+    assert pnpm_version_is_below_1210(.Some(.Str("11.28.*+SHA256.abc")))
     assert pnpm_version_is_below_1210(.Some(.Int(11)))
     assert !pnpm_version_is_below_1210(.None)
 }

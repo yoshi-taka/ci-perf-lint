@@ -1,5 +1,11 @@
 namespace actions_performance_lint
 
+test "YAML timestamps are not string timeout values" {
+    let w = parse_workflow("ci.yml", "", "%YAML 1.1\n---\n'on': push\njobs:\n  a:\n    timeout-minutes: 2025-12-15\n  b:\n    timeout-minutes: '2025-12-15'\n")?
+    assert !job_has_timeout(w, w.jobs[0])
+    assert job_has_timeout(w, w.jobs[1])
+}
+
 test "step conditions that are statically disabled" {
     assert step_condition_is_statically_disabled(false, .Some("false"))
     assert step_condition_is_statically_disabled(false, .Some("$${{ false }}"))

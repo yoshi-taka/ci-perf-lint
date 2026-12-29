@@ -36,8 +36,24 @@ struct RdrtEvidence {
     artifact_line: u64
 }
 
-fn rdrt_is_ws(b: u8) -> bool {
-    b == 32 || b == 9 || b == 10 || b == 13
+// Dockerfile and Compose evidence in the TS CLI use JavaScript's \s.
+fn docker_text_space_width(text: str, index: u64) -> u64 {
+    let byte = text.byte(index)
+    if byte < 128 {
+        return if byte == 32 || (byte >= 9 && byte <= 13) { 1 } else { 0 }
+    }
+    let end = utf8_char_end(text, index)
+    let ch = text[index..end]
+    if ch == "\u{00a0}" || ch == "\u{1680}" || ch == "\u{2028}" || ch == "\u{2029}"
+        || ch == "\u{202f}" || ch == "\u{205f}" || ch == "\u{3000}" || ch == "\u{feff}"
+    {
+        return end - index
+    }
+    if ch.len() == 3 && byte == 226 && text.byte(index + 1) == 128 {
+        let tail = text.byte(index + 2)
+        if tail >= 128 && tail <= 138 { return 3 }
+    }
+    0
 }
 
 fn rdrt_split_lines(text: str) -> Vec<str> {
@@ -49,133 +65,87 @@ fn rdrt_split_lines(text: str) -> Vec<str> {
 }
 
 fn rdrt_parse_json_string_array(raw: str) -> Option<Vec<str>> {
-    let trimmed = raw.trim().clone()
-    if !trimmed.starts_with("[") || !trimmed.ends_with("]") {
-        return .None
-    }
-    let inner = trimmed[1..trimmed.len() - 1].clone()
+    let parsed = std.json.Value.parse(raw) ?? { return .None }
+    let .List { items } = parsed else { return .None }
     let out: Vec<str> = Vec.new()
-    let i: u64 = 0
-    let n = inner.len()
-    while i < n {
-        while i < n && (inner.byte(i) == 32 || inner.byte(i) == 9 || inner.byte(i) == 10 || inner.byte(i) == 13 || inner.byte(i) == 44) {
-            i += 1
-        }
-        if i >= n {
-            break
-        }
-        if inner.byte(i) != 34 {
-            return .None
-        }
-        i += 1
-        let value = ""
-        let closed = false
-        while i < n {
-            let b = inner.byte(i)
-            if b == 92 {
-                if i + 1 >= n {
-                    return .None
-                }
-                push_char_at(mut value, inner, i + 1)
-                i += 1 + utf8_width(inner.byte(i + 1))
-                continue
-            }
-            if b == 34 {
-                closed = true
-                i += 1
-                break
-            }
-            push_char_at(mut value, inner, i)
-            i += 1
-        }
-        if !closed {
-            return .None
-        }
+    for item in std.buf.view_of(items) {
+        let .Str { value } = item else { return .None }
         out.push(value.clone())
-        while i < n && (inner.byte(i) == 32 || inner.byte(i) == 9 || inner.byte(i) == 10 || inner.byte(i) == 13) {
-            i += 1
-        }
-        if i < n {
-            if inner.byte(i) != 44 {
-                return .None
-            }
-            i += 1
-        }
     }
     .Some(out)
+}
+
+fn rdrt_skip_space(text: str, start: u64) -> u64 {
+    let index = start
+    while index < text.len() {
+        let width = docker_text_space_width(text, index)
+        if width == 0 { break }
+        index += width
+    }
+    index
+}
+
+fn rdrt_word_end(text: str) -> u64 {
+    let index: u64 = 0
+    while index < text.len() && docker_text_space_width(text, index) == 0 {
+        index += utf8_width_at(text, index)
+    }
+    index
 }
 
 fn rdrt_heredoc_markers(header: str) -> Option<Vec<(str, bool)>> {
     let out: Vec<(str, bool)> = Vec.new()
     let i: u64 = 0
     let quote: u8 = 0
+    let fd_only = true
     while i < header.len() {
         let b = header.byte(i)
         if b == 92 && quote != 39 {
-            i += 2
+            fd_only = false
+            i += 1 + utf8_width_at(header, i + 1)
             continue
         }
         if quote != 0 {
             if b == quote {
                 quote = 0
             }
-            i += 1
+            i += utf8_width_at(header, i)
             continue
         }
         if b == 34 || b == 39 {
+            fd_only = false
             quote = b
             i += 1
             continue
         }
-        if b == 60 && i + 1 < header.len() && header.byte(i + 1) == 60 {
-            if i + 2 < header.len() && header.byte(i + 2) == 60 {
-                i += 3
-                continue
-            }
-            let mut_j = i + 2
-            let strip_tabs = mut_j < header.len() && header.byte(mut_j) == 45
-            if strip_tabs {
-                mut_j += 1
-            }
-            while mut_j < header.len() && (header.byte(mut_j) == 32 || header.byte(mut_j) == 9) {
-                mut_j += 1
-            }
-            let start = mut_j
-            let mut_delim = ""
-            let mut_quote: u8 = 0
-            while mut_j < header.len() {
-                let c = header.byte(mut_j)
-                if mut_quote != 0 {
-                    if c == mut_quote {
-                        break
-                    }
-                    push_char_at(mut mut_delim, header, mut_j)
-                    mut_j += 1
-                    continue
-                }
-                if c == 34 || c == 39 {
-                    mut_quote = c
-                    mut_j += 1
-                    continue
-                }
-                if c == 32 || c == 9 || c == 10 || c == 13 || c == 59 || c == 38 || c == 124 {
-                    break
-                }
-                push_char_at(mut mut_delim, header, mut_j)
-                mut_j += 1
-            }
-            if mut_delim.len() == 0 {
-                return .None
-            }
-            if !mut_delim.contains("<") {
-                out.push((mut_delim, strip_tabs))
-            }
-            i = if mut_j > start { mut_j } else { i + 2 }
+        let space = docker_text_space_width(header, i)
+        if space > 0 {
+            fd_only = true
+            i += space
             continue
         }
-        i += 1
+        if !starts_with_at(header, i, "<<") {
+            if b < 48 || b > 57 { fd_only = false }
+            i += utf8_width_at(header, i)
+            continue
+        }
+        if !fd_only {
+            i += 2
+            continue
+        }
+        let here_string = starts_with_at(header, i, "<<<")
+        fd_only = false
+        i += if here_string { 3 } else { 2 }
+        if here_string { continue }
+        let strip_tabs = i < header.len() && header.byte(i) == 45
+        if strip_tabs { i += 1 }
+        while i < header.len() && (header.byte(i) == 32 || header.byte(i) == 9) { i += 1 }
+        let (delimiter, width) = rdrt_quoted_word(header[i..], 92, true)?
+        if width == 0 { return .None }
+        if !delimiter.contains("<") { out.push((delimiter, strip_tabs)) }
+        i += width
     }
-    .Some(out)
+    if quote != 0 { .None } else { .Some(out) }
 }
 
 fn rdrt_strip_cr(line: str) -> str {
@@ -186,14 +156,22 @@ fn rdrt_strip_cr(line: str) -> str {
     }
 }
 
-fn rdrt_builder_word(text: str, escape: u8) -> Option<(str, u64)> {
+fn rdrt_quoted_word(text: str, escape: u8, shell_heredoc: bool) -> Option<(str, u64)> {
     let value = ""
     let quote: u8 = 0
     let i: u64 = 0
     while i < text.len() {
         let byte = text.byte(i)
-        if quote == 0 && rdrt_is_ws(byte) { break }
-        if byte == escape {
+        if quote == 0 && docker_text_space_width(text, i) > 0 { break }
+        if byte == escape && (!shell_heredoc || quote != 39) {
+            if shell_heredoc && quote == 34 && i + 1 < text.len() {
+                let next = text.byte(i + 1)
+                if next != 92 && next != 36 && next != 96 && next != 34 && next != 10 {
+                    value.push("\\")
+                    i += 1
+                    continue
+                }
+            }
             i += 1
             if i == text.len() { return .None }
             push_char_at(mut value, text, i)
@@ -280,24 +258,21 @@ fn rdrt_parse_instructions(text: str) -> Vec<RdrtInstr> {
                 break
             }
         }
-        let content = combined.trim().clone()
-        let space: u64 = 0
-        while space < content.len() && !rdrt_is_ws(content.byte(space)) {
-            space += 1
-        }
+        let content = combined[rdrt_skip_space(combined, 0)..].trim_end().clone()
+        let space = rdrt_word_end(content)
         let keyword = ascii_lower(content[..space].clone())
-        let raw = content[space..].trim().clone()
+        let raw = content[rdrt_skip_space(content, space)..].clone()
         let text_value = if raw.is_empty() { keyword.clone() } else { "${keyword} ${raw}".clone() }
         let flags: Vec<(str, str)> = Vec.new()
         let mut_rest = raw.clone()
         let opaque = incomplete
         if !incomplete && in_strs(["from", "run", "cmd", "entrypoint", "copy", "add", "shell", "volume", "healthcheck"], keyword) {
             while mut_rest.starts_with("--") {
-                let .Some((flag_token, end)) = rdrt_builder_word(mut_rest, escape) else {
+                let .Some((flag_token, end)) = rdrt_quoted_word(mut_rest, escape, false) else {
                     opaque = true
                     break
                 }
-                mut_rest = mut_rest[end..].trim().clone()
+                mut_rest = mut_rest[rdrt_skip_space(mut_rest, end)..].clone()
                 if flag_token == "--" {
                     break
                 }
@@ -329,19 +304,23 @@ fn rdrt_parse_instructions(text: str) -> Vec<RdrtInstr> {
             break
         }
         let json_strings: Vec<str> = Vec.new()
-        if !opaque && mut_rest.starts_with("[") {
+        if !opaque && mut_rest.starts_with("[")
+            && in_strs(["add", "copy", "run", "cmd", "entrypoint", "shell", "volume"], keyword)
+        {
             match rdrt_parse_json_string_array(mut_rest) {
                 .Some(values) => {
                     for v in values {
                         json_strings.push(v.clone())
                     }
                 }
-                .None => {}
+                .None => opaque = true
             }
         }
         // Skip heredoc bodies so they never become Dockerfile instructions.
-        let header_for_heredoc = if keyword == "run" || keyword == "copy" || keyword == "add"
-            || keyword == "onbuild"
+        let onbuild_word_end = if keyword == "onbuild" { rdrt_word_end(raw) } else { 0 }
+        let header_for_heredoc = if in_strs(["run", "copy", "add"], keyword)
+            || (keyword == "onbuild" && onbuild_word_end < raw.len()
+                && in_strs(["run", "copy", "add"], ascii_lower(raw[..onbuild_word_end].clone())))
         {
             if opaque {
                 raw.clone()

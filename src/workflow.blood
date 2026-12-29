@@ -228,6 +228,11 @@ pub fn workflow_yaml_error_detail(source: str, err: yaml.Error) -> str {
         .BadReference => {
             return "${err.msg} at line ${err.line}, column ${err.col}".clone()
         }
+        .InvalidEscape => {
+            if err.msg == "Arguments contain a value that is out of range of code points" {
+                return err.msg.clone()
+            }
+        }
         _ => {}
     }
     let target_line = if err.line < 1u64 { 1u64 } else { err.line }
@@ -251,11 +256,13 @@ pub fn workflow_yaml_error_detail(source: str, err: yaml.Error) -> str {
     mut_excerpt.push(mut_line)
     mut_excerpt.push("\n")
     let caret = " ".repeat(column - 1u64)
-    caret.push("^")
+    let width = if err.end_offset > err.offset { yd_utf16_units(source, err.offset, err.end_offset) } else { 1u64 }
+    caret.push("^".repeat(width))
     mut_excerpt.push(caret)
     let base_msg = match err.kind {
         .DuplicateKey => "Map keys must be unique"
         .MultipleDocuments => "Source contains multiple documents; please use YAML.parseAllDocuments()"
+        .InvalidTab => "Tabs are not allowed as indentation"
         _ => err.msg.clone()
     }
     "${base_msg} at line ${err.line}, column ${err.col}:\n\n${mut_excerpt}\n"

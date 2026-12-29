@@ -138,18 +138,6 @@ fn compute_shell_execution_texts(text: str, depth: u64) -> Vec<str> {
     result
 }
 
-fn sdc_is_space(b: u8) -> bool {
-    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
-}
-
-fn sdc_trim_start(text: str) -> str {
-    let i: u64 = 0
-    while i < text.len() && sdc_is_space(text.byte(i)) {
-        i += 1
-    }
-    text[i..].clone()
-}
-
 fn sdc_is_display_word(word: str) -> bool {
     in_strs(
         ["echo", "printf", "/bin/echo", "/usr/bin/echo", "/bin/printf", "/usr/bin/printf"],
@@ -161,7 +149,7 @@ fn sdc_control_prefix_len(text: str) -> Option<u64> {
     for token in "if then else elif do while until ! { (".split(" ") {
         if text.starts_with(token) {
             let after = token.len()
-            if after < text.len() && sdc_is_space(text.byte(after)) {
+            if ecmascript_whitespace_width(text, after) > 0 {
                 return .Some(after)
             }
         }
@@ -207,13 +195,8 @@ fn sdc_assignment_prefix_end(text: str) -> Option<u64> {
         }
         if mut_j < text.len() {
             let after = mut_j + 1
-            if after < text.len() && sdc_is_space(text.byte(after)) {
-                let k = after
-                let mut_k = k
-                while mut_k < text.len() && sdc_is_space(text.byte(mut_k)) {
-                    mut_k += 1
-                }
-                return .Some(mut_k)
+            if ecmascript_whitespace_width(text, after) > 0 {
+                return .Some(skip_ecmascript_whitespace(text, after))
             }
             if after == text.len() {
                 return .None
@@ -223,30 +206,22 @@ fn sdc_assignment_prefix_end(text: str) -> Option<u64> {
 
     // \S* then \s+
     let mut_k = i
-    while mut_k < text.len() && !sdc_is_space(text.byte(mut_k)) {
+    while mut_k < text.len() && ecmascript_whitespace_width(text, mut_k) == 0 {
         mut_k += 1
     }
     if mut_k >= text.len() {
         return .None
     }
-    while mut_k < text.len() && sdc_is_space(text.byte(mut_k)) {
-        mut_k += 1
-    }
-    .Some(mut_k)
+    .Some(skip_ecmascript_whitespace(text, mut_k))
 }
 
 fn sdc_display_command_word(segment: str) -> bool {
-    let text = sdc_trim_start(segment)
+    let text = segment[skip_ecmascript_whitespace(segment, 0)..].clone()
     let going = true
     while going {
         match sdc_control_prefix_len(text) {
             .Some(token_len) => {
-                let k = token_len
-                let mut_k = k
-                while mut_k < text.len() && sdc_is_space(text.byte(mut_k)) {
-                    mut_k += 1
-                }
-                text = text[mut_k..].clone()
+                text = text[skip_ecmascript_whitespace(text, token_len)..].clone()
             }
             .None => break
         }
@@ -264,7 +239,7 @@ fn sdc_display_command_word(segment: str) -> bool {
     let word_end: u64 = 0
     while word_end < text.len() {
         let b = text.byte(word_end)
-        let special = sdc_is_space(b)
+        let special = ecmascript_whitespace_width(text, word_end) > 0
             || b == 59
             || b == 38
             || b == 124
@@ -279,17 +254,14 @@ fn sdc_display_command_word(segment: str) -> bool {
     }
     let word = text[..word_end].clone()
     if word == "command" || word == "builtin" {
-        if word_end >= text.len() || !sdc_is_space(text.byte(word_end)) {
+        if ecmascript_whitespace_width(text, word_end) == 0 {
             return false
         }
-        let mut_i = word_end
-        while mut_i < text.len() && sdc_is_space(text.byte(mut_i)) {
-            mut_i += 1
-        }
-        let start = mut_i
+        let start = skip_ecmascript_whitespace(text, word_end)
+        let mut_i = start
         while mut_i < text.len() {
             let b = text.byte(mut_i)
-            let special = sdc_is_space(b)
+            let special = ecmascript_whitespace_width(text, mut_i) > 0
                 || b == 59
                 || b == 38
                 || b == 124

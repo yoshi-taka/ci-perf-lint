@@ -69,6 +69,18 @@ fn ecmascript_whitespace_before(text: str, end: u64) -> bool {
     ecmascript_whitespace_width(text, start) > 0
 }
 
+fn trim_ecmascript_whitespace(text: str) -> str {
+    let start = skip_ecmascript_whitespace(text, 0)
+    let end = text.len()
+    while end > start && ecmascript_whitespace_before(text, end) {
+        end -= 1
+        while end > start && (text.byte(end) & 0xC0u8) == 0x80u8 {
+            end -= 1
+        }
+    }
+    text[start..end].clone()
+}
+
 fn is_separator_byte(b: u8) -> bool {
     b == 59 || b == 38 || b == 124 || b == 40 || b == 41 || b == 60 || b == 62
 }
@@ -385,7 +397,7 @@ fn skip_spaces(t: str, from: u64) -> u64 {
 /// Mirror of
 /// `^\s*npm\s+(?:run|run-script)\s+([A-Za-z0-9:_./-]+)(\s+--(?:\s+.*)?)?\s*$`.
 pub fn detect_simple_npm_run_from_text(text: str) -> Option<NpmRunDetection> {
-    let t = text.trim()
+    let t = trim_ecmascript_whitespace(text)
     if t.is_empty() || t.contains("\n") {
         return .None
     }
@@ -416,14 +428,21 @@ pub fn detect_simple_npm_run_from_text(text: str) -> Option<NpmRunDetection> {
         return .None
     }
     let script = t[script_start..j].clone()
-    let tail = t[j..].trim()
+    let tail = trim_ecmascript_whitespace(t[j..])
     if !tail.is_empty() {
         if !tail.starts_with("--") {
             return .None
         }
-        // The TS matcher accepts only `--` or `-- <rest>`, not `--flag`.
-        if tail.len() > 2 && ecmascript_whitespace_width(tail, 2) == 0 {
-            return .None
+        if tail.len() > 2 {
+            let arguments_start = skip_ecmascript_whitespace(tail, 2)
+            // The matcher requires whitespace after `--`, and its `.*`
+            // cannot match line terminators inside the arguments.
+            let arguments = tail[arguments_start..]
+            if arguments_start == 2 || arguments.contains("\r")
+                || arguments.contains("\u{2028}") || arguments.contains("\u{2029}")
+            {
+                return .None
+            }
         }
     }
     let replacement = if tail.is_empty() {

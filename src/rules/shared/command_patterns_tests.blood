@@ -1,5 +1,14 @@
 namespace actions_performance_lint
 
+test "simple npm run matches Unicode padding and rejects multiline passthrough" {
+    let .Some(command) = detect_simple_npm_run_from_text("\u{00a0}npm run lint -- --fix\u{202f}")
+        else { assert false; return }
+    assert command.replacement == "node --run lint -- --fix"
+    assert detect_simple_npm_run_from_text("npm run lint -- --fix\r--quiet").is_none()
+    assert detect_simple_npm_run_from_text("npm run lint -- --fix\u{2028}--quiet").is_none()
+    assert detect_simple_npm_run_from_text("npm run lint --\u{2028}--quiet").is_some()
+}
+
 test "heredoc detection needs adjacent input redirects" {
     assert has_shell_input_document("cat <<EOF\nhi\nEOF")
     assert has_shell_input_document("cmd <<(other)")

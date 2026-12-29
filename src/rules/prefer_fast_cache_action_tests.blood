@@ -54,6 +54,15 @@ test "prefer-fast-cache-action skips jobs already using Fast Cache Action" {
     }
 }
 
+test "prefer-fast-cache-action warns when Fast Cache Action is disabled" {
+    let w = pfca_wf(
+        "      - uses: yoshi-taka/fast-cache-action/restore@v0.4.1\n        if: false\n        with:\n          path: ~/.npm\n          key: npm\n      - uses: actions/cache/restore@v4\n        with:\n          path: ~/.npm\n          key: npm\n",
+    )?
+    let findings = check_prefer_fast_cache_action(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("`actions/cache/restore@v4`")
+}
+
 test "prefer-fast-cache-action still flags another legacy job" {
     let w = parse_workflow(
         "wf.yml",

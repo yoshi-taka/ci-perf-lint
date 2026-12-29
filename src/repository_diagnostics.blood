@@ -1304,18 +1304,6 @@ fn rd_direct_import_rules() -> Vec<RdDirectImportRule> {
         prefix_match: false,
     })
     rules.push(RdDirectImportRule {
-        dep: "@material-ui/icons",
-        rule_id: "prefer-direct-material-ui-v4-imports",
-        docs_path: "docs/rules/prefer-direct-material-ui-v4-imports.md",
-        flagged_description: "a top-level Material UI v4 import",
-        why: "Next.js optimizes `@material-ui/core` and `@material-ui/icons` by default because these top-level entries expose many components and icons. CI tooling such as Jest, TypeScript, lint, and build steps may pay module graph and transform cost when importing from the package root.",
-        suggestion: "Replace top-level Material UI v4 named imports with direct imports, for example `@material-ui/core/Button` or `@material-ui/icons/Add`.",
-        measurement_hint: "Compare Jest, TypeScript, lint, or build wall-clock time before and after replacing top-level Material UI v4 imports with direct component and icon imports.",
-        ai_handoff: "Find imports from `@material-ui/core` and `@material-ui/icons`, then rewrite named component and icon imports to direct Material UI v4 subpath imports such as `@material-ui/core/Button` or `@material-ui/icons/Add`. Preserve already-direct Material UI v4 imports.",
-        score: 73,
-        prefix_match: false,
-    })
-    rules.push(RdDirectImportRule {
         dep: "antd",
         rule_id: "prefer-direct-antd-imports",
         docs_path: "docs/rules/prefer-direct-antd-imports.md",
@@ -1581,7 +1569,10 @@ fn collect_direct_import_repository_diagnostics_with_audit(
     }
     let dependency_names = rd_package_dependency_names_all(scan)
     for rule in rd_direct_import_rules() {
-        if !rd_dependency_names_has(dependency_names, rule.dep) {
+        // Either Material UI v4 package enables the same pair of import sources.
+        let mui = rule.rule_id == "prefer-direct-material-ui-v4-imports"
+        if !rd_dependency_names_has(dependency_names, rule.dep)
+            && !(mui && rd_dependency_names_has(dependency_names, "@material-ui/icons")) {
             continue
         }
         let meta = if rule.rule_id == "avoid-lucide-dynamic-icon" {
@@ -1602,7 +1593,7 @@ fn collect_direct_import_repository_diagnostics_with_audit(
                     entry.source.starts_with("${rule.dep}/")
                 }
             } else {
-                entry.source == rule.dep
+                entry.source == rule.dep || (mui && entry.source == "@material-ui/icons")
             }
             if !entry.restricted || !matched {
                 continue
@@ -3843,15 +3834,15 @@ fn rd_recommend_webpack_latest_patch(
 ) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
-    let spec = match rd_package_dep_spec(scan, "webpack") {
-        .Some(v) => v,
-        .None => return findings
-    }
+    let pkg = rd_manifest_package_json(scan, "package.json") ?? return findings
+    let spec = rsc_locked_spec(scan, pkg, ["webpack"]) ?? return findings
     let parsed = match rd_package_spec_tuple(spec) {
         .Some(v) => v,
         .None => return findings
     }
-    if parsed.0 != target_major || parsed.1 >= target_minor {
+    if parsed.0 != target_major || parsed.1 >= target_minor
+        || version_spec_is_below(spec, (target_major, target_minor, 0)) != .Some(true)
+    {
         return findings
     }
     let meta = RuleMeta.new(
@@ -4655,39 +4646,6 @@ pub fn collect_maven_parallel_not_enabled(
     findings
 }
 
-fn rd_pnpm_version_below_1210(value: str) -> bool {
-    let text = value.trim().clone()
-    let mut_i: u64 = 0
-    if text.starts_with("v") || text.starts_with("V") {
-        mut_i = 1
-    }
-    let (major, after_major, any_major) = rd_parse_digits_at(text, mut_i)
-    if !any_major {
-        return false
-    }
-    let mut_minor: Option<u64> = .None
-    if after_major < text.len() && text.byte(after_major) == 46 {
-        let minor_pos = after_major + 1
-        if minor_pos < text.len() && (text.byte(minor_pos) == 120 || text.byte(minor_pos) == 88
-            || text.byte(minor_pos) == 42 || text.byte(minor_pos) == 120)
-        {
-            // x/* wildcard means no numeric minor
-            mut_minor = .None
-        } else {
-            let (minor, _, any_minor) = rd_parse_digits_at(text, minor_pos)
-            if any_minor {
-                mut_minor = .Some(minor)
-            } else {
-                return false
-            }
-        }
-    }
-    major < 12 || (major == 12 && match mut_minor {
-        .Some(m) => m < 10,
-        .None => false
-    })
-}
-
 pub fn collect_prefer_pnpm_12_10(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
@@ -4742,7 +4700,7 @@ pub fn collect_prefer_pnpm_12_10(context: RuleContext) -> Vec<Diagnostic> {
         return findings
     }
     let version = declared["pnpm@".len()..].clone()
-    if !rd_pnpm_version_below_1210(version) {
+    if !pnpm_version_is_below_1210(.Some(.Str(version))) {
         return findings
     }
     let text = scan.cached_text("package.json") ?? ""
@@ -6512,13 +6470,16 @@ fn jtr_imported_container_types(code: str) -> Vec<str> {
             continue
         }
         let mut_valid = true
-        let ti: u64 = 0
-        let mut_ti = ti
-        while mut_ti < type_name.len() {
-            if !jtr_is_word_byte(type_name.byte(mut_ti)) {
-                mut_valid = false
+        for component in rest.split(".") {
+            if component.is_empty() { mut_valid = false }
+            let i: u64 = 0
+            while i < component.len() {
+                if !jtr_is_word_byte(component.byte(i)) {
+                    mut_valid = false
+                    break
+                }
+                i += 1
             }
-            mut_ti += 1
         }
         if mut_valid && !types.contains(type_name.clone()) {
             types.push(type_name)
@@ -7141,25 +7102,6 @@ fn rd_docker_parse_instructions(text: str) -> Vec<RdDockerInstr> {
         })
     }
     out
-}
-
-fn rd_docker_run_flags(args: str) -> (str, str) {
-    let flags = ""
-    let mut_rest = args.trim().clone()
-    while mut_rest.starts_with("--") {
-        let space = mut_rest.find(" ") ?? mut_rest.find("\t") ?? mut_rest.len()
-        let flag = mut_rest[..space].clone()
-        if flags.len() > 0 {
-            flags.push(" ")
-        }
-        flags.push(flag)
-        mut_rest = if space < mut_rest.len() {
-            mut_rest[space..].trim().clone()
-        } else {
-            ""
-        }
-    }
-    (flags, mut_rest)
 }
 
 pub fn collect_dockerfile_consecutive_run_instructions(context: RuleContext) -> Vec<Diagnostic> {
@@ -8342,45 +8284,65 @@ fn rd_docker_has_manifest(scan: RepositoryScanContext, names: Vec<str>) -> bool 
     false
 }
 
-fn rd_docker_run_segments_words(args: str) -> Vec<Vec<str>> {
-    let out: Vec<Vec<str>> = Vec.new()
-    let parsed = rd_docker_run_flags(args)
-    let content = parsed.1
-    if content.contains("<<") {
-        return out
-    }
-    for segment in shell_command_segments(content) {
-        let words_opt = static_shell_words(segment)
-        let .Some(words) = words_opt else { continue }
-        let mut_i: u64 = 0
-        while mut_i < words.len() {
-            let w = words[mut_i].clone()
-            if w == "sudo" || w == "env" || (w.contains("=") && !w.starts_with("-")) {
-                mut_i += 1
-            } else {
-                break
+// These install diagnostics look for shell commands in the RUN header.
+// Keep the raw builder flags: they prevent treating their arguments as a command.
+fn rd_docker_install_header(text: str) -> str {
+    let index: u64 = 0
+    while index < text.len() {
+        let space = docker_text_space_width(text, index)
+        if space > 0 && starts_with_at(text, index + space, "#") {
+            break
+        }
+        if starts_with_at(text, index, "<<") {
+            let delimiter = index + 2
+            if starts_with_at(text, delimiter, "-") { delimiter += 1 }
+            delimiter = rdrt_skip_space(text, delimiter)
+            if starts_with_at(text, delimiter, "'") || starts_with_at(text, delimiter, "\"") {
+                delimiter += 1
+            }
+            if delimiter < text.len() {
+                let first = text.byte(delimiter)
+                if wa_is_word_byte(first) && !(first >= 48 && first <= 57) { break }
             }
         }
-        if mut_i < words.len() {
-            let mut_cmd: Vec<str> = Vec.new()
-            while mut_i < words.len() {
-                mut_cmd.push(words[mut_i].clone())
-                mut_i += 1
-            }
-            out.push(mut_cmd)
-        }
+        index += utf8_width_at(text, index)
     }
-    out
+    text[..index].trim_end().clone()
 }
 
-fn rd_docker_basename_command(word: str) -> str {
-    let normalized = word.replace("\\", "/")
-    if normalized.contains("/") {
-        let slash = normalized.rfind("/") ?? 0
-        normalized[slash + 1..].clone()
-    } else {
-        normalized
+fn rd_docker_has_cache_mount(header: str) -> bool {
+    let index: u64 = 0
+    while index < header.len() {
+        if starts_with_at(header, index, "--mount=") || starts_with_at(header, index, "--mount ") {
+            index += 8
+            while index < header.len() && docker_text_space_width(header, index) == 0 {
+                if starts_with_at(header, index, "type=cache") {
+                    let end = index + 10
+                    if end == header.len() || !wa_is_word_byte(header.byte(end)) { return true }
+                }
+                index += utf8_width_at(header, index)
+            }
+        }
+        while index < header.len() && docker_text_space_width(header, index) == 0 {
+            index += utf8_width_at(header, index)
+        }
+        index = rdrt_skip_space(header, index)
     }
+    false
+}
+
+fn rd_docker_install_commands(text: str, require_uncached: bool) -> Vec<(u64, Vec<Vec<str>>)> {
+    let out: Vec<(u64, Vec<Vec<str>>)> = Vec.new()
+    for instr in rdrt_parse_instructions(text) {
+        if instr.keyword != "run" || !instr.text.starts_with("run ") { continue }
+        let header = rd_docker_install_header(instr.text[4..].clone())
+        if require_uncached && rd_docker_has_cache_mount(header) { continue }
+        let commands = shell_invocations(header, false).filter { words =>
+            !in_strs(["echo", "printf", "/bin/echo", "/usr/bin/echo", "/bin/printf", "/usr/bin/printf"], words[0])
+        }
+        if commands.len() > 0 { out.push((instr.start_line, commands)) }
+    }
+    out
 }
 
 fn rd_docker_cmd_matches(commands: Vec<Vec<str>>, kind: str) -> bool {
@@ -8388,7 +8350,7 @@ fn rd_docker_cmd_matches(commands: Vec<Vec<str>>, kind: str) -> bool {
         if words.len() == 0 {
             continue
         }
-        let exe = rd_docker_basename_command(words[0].clone())
+        let exe = words[0]
         if kind == "cargo-release" {
             if exe == "cargo" && words.len() > 1 && words[1] == "build" && words.contains("--release") {
                 return true
@@ -8402,21 +8364,21 @@ fn rd_docker_cmd_matches(commands: Vec<Vec<str>>, kind: str) -> bool {
                 return true
             }
         } else if kind == "maven-go-offline" {
-            if (exe == "mvn" || exe == "mvnw") && words.contains("dependency:go-offline") {
+            if rd_docker_maven_tool(exe) && words.contains("dependency:go-offline") {
                 return true
             }
         } else if kind == "maven-build" {
-            if (exe == "mvn" || exe == "mvnw") && (words.contains("package")
+            if rd_docker_maven_tool(exe) && (words.contains("package")
                 || words.contains("install") || words.contains("verify"))
             {
                 return true
             }
         } else if kind == "gradle-dependencies" {
-            if (exe == "gradle" || exe == "gradlew") && words.contains("dependencies") {
+            if rd_docker_gradle_tool(exe) && words.contains("dependencies") {
                 return true
             }
         } else if kind == "gradle-build" {
-            if (exe == "gradle" || exe == "gradlew")
+            if rd_docker_gradle_tool(exe)
                 && (words.contains("build") || words.contains("assemble")
                     || words.contains("bootJar") || words.contains("shadowJar"))
             {
@@ -8431,9 +8393,12 @@ fn rd_docker_cmd_matches(commands: Vec<Vec<str>>, kind: str) -> bool {
     false
 }
 
-fn rd_docker_has_cache_mount(args: str) -> bool {
-    let lower = ascii_lower(args)
-    lower.contains("--mount") && lower.contains("type=cache")
+fn rd_docker_maven_tool(exe: str) -> bool {
+    in_strs(["mvn", "mvnw", "./mvnw", ".\\mvnw"], ascii_lower(exe))
+}
+
+fn rd_docker_gradle_tool(exe: str) -> bool {
+    in_strs(["gradle", "gradlew", "./gradlew", ".\\gradlew"], ascii_lower(exe))
 }
 
 fn rd_docker_emit_cache_mount_finding<S: Show>(
@@ -8576,22 +8541,15 @@ pub fn collect_dockerfile_install_cache_mounts(context: RuleContext) -> Vec<Diag
         rules.push(("gradle-build", "dockerfile-gradle-build-without-cache-mount", has_gradle, 78))
         rules.push(("bundle-install", "dockerfile-bundle-install-without-cache-mount", has_gem, 77))
         let text = scan.cached_text(path) ?? continue
-        let instructions = rd_docker_parse_instructions(text)
+        let instructions = rd_docker_install_commands(text, true)
         for rule in rules.clone() {
             if !rule.2 {
                 continue
             }
             let mut_line: u64 = 0
-            for ins in instructions {
-                if ins.keyword != "run" {
-                    continue
-                }
-                if rd_docker_has_cache_mount(ins.args) {
-                    continue
-                }
-                let commands = rd_docker_run_segments_words(ins.args)
+            for (line, commands) in instructions {
                 if rd_docker_cmd_matches(commands, rule.0) {
-                    mut_line = ins.start_line
+                    mut_line = line
                     break
                 }
             }
@@ -8683,129 +8641,52 @@ pub fn collect_dockerfile_install_cache_mounts(context: RuleContext) -> Vec<Diag
     findings
 }
 
-fn rd_docker_lockfile_install_matches(kind: str, args: str) -> bool {
-    let trimmed = args.trim().clone()
-    if trimmed.starts_with("--") {
-        return false
-    }
-    for segment in shell_command_segments(trimmed) {
-        let words_opt = static_shell_words(segment)
-        let .Some(words) = words_opt else { continue }
-        let mut_i: u64 = 0
-        while mut_i < words.len() {
-            let w = words[mut_i].clone()
-            if w == "sudo" || w == "env" || (w.contains("=") && !w.starts_with("-")) {
-                mut_i += 1
-            } else {
-                break
-            }
-        }
-        if mut_i >= words.len() {
-            continue
-        }
-        let exe_raw = words[mut_i].clone()
-        let exe = if exe_raw.contains("/") {
-            let slash = exe_raw.rfind("/") ?? 0
-            exe_raw[slash + 1..].clone()
-        } else {
-            exe_raw.clone()
-        }
-        if kind == "cargo-install" && exe == "cargo" && mut_i + 1 < words.len()
-            && words[mut_i + 1] == "install"
-        {
-            let mut_locked = false
-            let mut_skip = false
-            let mut_path = false
-            let mut_w: u64 = mut_i + 2
-            while mut_w < words.len() {
-                let w = words[mut_w].clone()
-                if w == "--list" || w == "--help" || w == "-h" {
-                    mut_skip = true
-                }
-                if w == "--locked" {
-                    mut_locked = true
-                }
-                if w == "--path" || w.starts_with("--path=") {
-                    mut_path = true
-                }
-                mut_w += 1
-            }
-            if !mut_skip && !mut_locked && !mut_path {
-                return true
-            }
-        } else if kind == "npm" && exe == "npm" {
-            if mut_i + 1 < words.len() {
-                let action = words[mut_i + 1].clone()
-                if action == "install" || action == "i" || action == "add" || action == "-i" {
-                    let mut_global = false
-                    for w in words.clone() {
-                        if w == "-g" || w == "--global" {
-                            mut_global = true
-                        }
-                    }
-                    if !mut_global {
-                        return true
-                    }
-                }
-            }
-        } else if kind == "pnpm" && exe == "pnpm" {
-            if mut_i + 1 < words.len() {
-                let action = words[mut_i + 1].clone()
-                if (action == "install" || action == "i") && !words.contains("--frozen-lockfile") {
-                    return true
-                }
-            }
-        } else if kind == "yarn" && exe == "yarn" {
-            let mut_install = words.len() == 1
-            if words.len() > 1 {
-                let action = words[1].clone()
-                mut_install = action == "install" || action == "add"
-            }
-            if mut_install {
-                let mut_allowed = false
-                for w in words.clone() {
-                    if w == "--immutable" || w == "--frozen-lockfile" || w == "global"
-                        || w == "-g" || w == "--global"
-                    {
-                        mut_allowed = true
-                    }
-                }
-                if !mut_allowed {
-                    return true
-                }
-            }
-        } else if kind == "bun" && exe == "bun" {
-            if mut_i + 1 < words.len() {
-                let action = words[mut_i + 1].clone()
-                if (action == "install" || action == "i" || action == "add")
-                    && !words.contains("--frozen-lockfile")
-                {
-                    let mut_global = false
-                    for w in words.clone() {
-                        if w == "-g" || w == "--global" {
-                            mut_global = true
-                        }
-                    }
-                    if !mut_global {
-                        return true
-                    }
-                }
-            }
-        } else if kind == "uv" && exe == "uv" {
-            if mut_i + 1 < words.len() && words[mut_i + 1] == "sync" {
-                let mut_frozen = false
-                for w in words.clone() {
-                    if w == "--frozen" || w == "--locked" || w.starts_with("--frozen=") || w.starts_with("--locked=") {
-                        mut_frozen = true
-                    }
-                }
-                if !mut_frozen {
-                    return true
-                }
-            }
-        }
+fn rd_docker_any_flag(words: Vec<str>, names: Vec<str>) -> bool {
+    for word in words {
+        let end = word.find("=") ?? word.len()
+        if names.contains(word[..end].clone()) { return true }
     }
     false
+}
+
+fn rd_docker_cargo_install_unlocked(words: Vec<str>) -> bool {
+    let command = cargo_command_words(words) ?? return false
+    command.len() > 0 && command[0] == "install"
+        && !command.contains("--list") && !command.contains("--help") && !command.contains("-h")
+        && !rd_docker_any_flag(words, ["--locked", "--path"])
+}
+
+fn rd_docker_lockfile_install_matches(kind: str, words: Vec<str>) -> bool {
+    if kind == "cargo-install" { return rd_docker_cargo_install_unlocked(words) }
+    if words.len() == 0 || words[0] != kind { return false }
+    let action = if words.len() > 1 { words[1] } else { "" }
+    let global = words.contains("-g") || words.contains("--global")
+    if kind == "npm" {
+        return in_strs(["install", "i", "add", "-i"], action) && !global
+    }
+    if kind == "pnpm" {
+        return in_strs(["install", "i"], action) && !words.contains("--frozen-lockfile")
+    }
+    if kind == "yarn" {
+        return words.len() == 1 || (in_strs(["install", "add"], action) && !global
+            && !words.contains("global") && !words.contains("--immutable") && !words.contains("--frozen-lockfile"))
+    }
+    if kind == "bun" {
+        return in_strs(["install", "i", "add"], action) && !global && !words.contains("--frozen-lockfile")
+    }
+    kind == "uv" && action == "sync" && !rd_docker_any_flag(words, [
+        "--frozen", "--locked", "--no-install-project", "--no-install-workspace",
+        "--no-install-package", "--only-dev", "--only-group",
+    ])
+}
+
+fn rd_docker_lockfile_install_line(kind: str, instructions: Vec<(u64, Vec<Vec<str>>)>) -> u64 {
+    for (line, commands) in instructions {
+        for words in commands {
+            if rd_docker_lockfile_install_matches(kind, words) { return line }
+        }
+    }
+    0
 }
 
 pub fn collect_dockerfile_cargo_install_rules(context: RuleContext) -> Vec<Diagnostic> {
@@ -8816,17 +8697,7 @@ pub fn collect_dockerfile_cargo_install_rules(context: RuleContext) -> Vec<Diagn
     }
     for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path) ?? continue
-        let instructions = rd_docker_parse_instructions(text)
-        let mut_line: u64 = 0
-        for ins in instructions {
-            if ins.keyword != "run" {
-                continue
-            }
-            if rd_docker_lockfile_install_matches("cargo-install", ins.args) {
-                mut_line = ins.start_line
-                break
-            }
-        }
+        let mut_line = rd_docker_lockfile_install_line("cargo-install", rd_docker_install_commands(text, false))
         if mut_line == 0 {
             continue
         }
@@ -8872,21 +8743,12 @@ pub fn collect_dockerfile_lockfile_install_rules(context: RuleContext) -> Vec<Di
     rules.push(("uv", "dockerfile-uv-sync-without-frozen-lockfile", uv_has, "Dockerfile {path} runs project-level `uv sync` without `--frozen` or `--locked` even though uv.lock is present in the build context.", 81))
     for path in rd_dockerfile_paths(scan) {
         let text = scan.cached_text(path) ?? continue
-        let instructions = rd_docker_parse_instructions(text)
+        let instructions = rd_docker_install_commands(text, false)
         for rule in rules {
             if !rule.2 {
                 continue
             }
-            let mut_line: u64 = 0
-            for ins in instructions {
-                if ins.keyword != "run" {
-                    continue
-                }
-                if rd_docker_lockfile_install_matches(rule.0, ins.args) {
-                    mut_line = ins.start_line
-                    break
-                }
-            }
+            let mut_line = rd_docker_lockfile_install_line(rule.0, instructions)
             if mut_line == 0 {
                 continue
             }
@@ -10209,6 +10071,20 @@ struct RdDockerStage {
     instr_end: u64
 }
 
+fn rd_docker_unused_stage_alias(args: str) -> str {
+    let words = args.replace("\t", " ").split(" ").filter { word => !word.is_empty() }
+    if words.len() < 3 || ascii_lower(words[words.len() - 2]) != "as" { return "" }
+    let name = rd_docker_strip_quotes(words[words.len() - 1])
+    let i: u64 = 0
+    while i < name.len() {
+        let b = name.byte(i)
+        if !((b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57)
+            || b == 95 || b == 45 || b == 46) { return "" }
+        i += 1
+    }
+    ascii_lower(name)
+}
+
 pub fn collect_dockerfile_unused_build_stage(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
@@ -10255,18 +10131,7 @@ pub fn collect_dockerfile_unused_build_stage(context: RuleContext) -> Vec<Diagno
                     let last = stages.len() - 1
                     stages[last].instr_end = idx
                 }
-                let mut_tokens: Vec<str> = Vec.new()
-                for tok in ins.args.split(" ") {
-                    let t = tok.trim().clone()
-                    if t.len() > 0 && !t.starts_with("--") {
-                        mut_tokens.push(rd_docker_strip_quotes(t))
-                    }
-                }
-                let alias = if mut_tokens.len() >= 3 && ascii_lower(mut_tokens[1].clone()) == "as" {
-                    ascii_lower(mut_tokens[2].clone())
-                } else {
-                    ""
-                }
+                let alias = rd_docker_unused_stage_alias(ins.args)
                 let text_space = ins.text.find(" ") ?? ins.text.find("\t") ?? ins.text.len()
                 let raw = if text_space < ins.text.len() {
                     ins.text[text_space..].trim().clone()

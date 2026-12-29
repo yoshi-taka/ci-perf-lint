@@ -8,7 +8,7 @@ Recommends replacing `actions/cache` steps with the streaming Fast Cache Action 
 
 ## What it flags
 
-Enabled steps using `actions/cache`, `actions/cache/restore` or `actions/cache/save` in a job that does not already use `yoshi-taka/fast-cache-action`. One warning is emitted per job, listing the affected action references.
+Enabled steps using `actions/cache`, `actions/cache/restore` or `actions/cache/save` in a job without an enabled `yoshi-taka/fast-cache-action` step. One warning is emitted per job, listing the affected action references.
 
 The rule respects `cache-mode`: when a step cannot run under the effective restore/save mode, it is not counted. Statically disabled jobs and steps are skipped.
 

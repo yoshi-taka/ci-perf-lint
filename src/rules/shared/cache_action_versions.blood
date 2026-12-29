@@ -77,21 +77,14 @@ fn cav_is_sha40(text: str) -> bool {
     true
 }
 
-fn cav_is_space_byte(b: u8) -> bool {
-    b == 32 || b == 9 || b == 10 || b == 11 || b == 12 || b == 13
-}
-
 /// Mirrors `comment.trim().replace(/^(?:ratchet:|pin\s+)/, "")`.
 fn cav_strip_annotation(comment: str) -> str {
-    let trimmed = comment.trim()
+    let trimmed = trim_ecmascript_whitespace(comment)
     if trimmed.starts_with("ratchet:") {
         return trimmed[8..].clone()
     }
     if trimmed.starts_with("pin") {
-        let i: u64 = 3
-        while i < trimmed.len() && cav_is_space_byte(trimmed.byte(i)) {
-            i += 1
-        }
+        let i = skip_ecmascript_whitespace(trimmed, 3)
         if i > 3 {
             return trimmed[i..].clone()
         }

@@ -84,7 +84,7 @@ fn rlf_registry_range(spec: str) -> bool {
 }
 
 pub fn rlf_registry_spec(spec: str, name: str) -> bool {
-    let trimmed = spec.trim().clone()
+    let trimmed = trim_ecmascript_whitespace(spec)
     if trimmed.len() == 0 {
         return false
     }
@@ -108,7 +108,17 @@ pub fn rlf_registry_spec(spec: str, name: str) -> bool {
 }
 
 fn rlf_own(value: YamlValue, key: str) -> Option<YamlValue> {
-    value.get(key)
+    if value is .Map(pairs) {
+        // JSON.parse keeps the last occurrence of an object key.
+        let index = pairs.len()
+        while index > 0 {
+            index -= 1
+            if pairs[index].key == key {
+                return .Some(YamlValue.dupe(pairs[index].value))
+            }
+        }
+    }
+    .None
 }
 
 fn rlf_declaration_sections() -> Vec<str> {
@@ -135,7 +145,7 @@ pub fn rlf_package_dep_spec(pkg: YamlValue, name: str) -> Option<str> {
     for section in rlf_manifest_sections() {
         let .Some(section_value) = rlf_own(pkg, section) else { continue }
         if rlf_own(section_value, name) is .Some(.Str(s)) {
-            if s.trim().len() > 0 {
+            if !trim_ecmascript_whitespace(s).is_empty() {
                 return .Some(s.clone())
             }
         }
@@ -678,7 +688,7 @@ fn rlf_pnpm_version(raw: str) -> Option<str> {
                 return .None
             }
             mut_depth -= 1
-        } else if mut_depth == 0 || c == 32 || c == 9 || c == 10 || c == 13 {
+        } else if mut_depth == 0 || ecmascript_whitespace_width(raw, mut_k) > 0 {
             return .None
         }
         mut_k += 1
@@ -747,27 +757,7 @@ pub fn rlf_parse_snapshot(text: str, file_name: str) -> Option<RootLockfileSnaps
             classic: false,
         })
     }
-    if file_name == "yarn.lock" {
-        let doc = YamlDoc.parse_strict(text) ?? { return .None }
-        let .Some(root_id) = doc.root() else {
-            return .Some(RootLockfileSnapshot {
-                data: .Map(Vec.new()),
-                classic_yarn: Map.new(),
-                classic: false,
-            })
-        }
-        let root = doc.value(root_id)
-        let data = match root {
-            .Map(_) => root,
-            _ => YamlValue.Map(Vec.new())
-        }
-        return .Some(RootLockfileSnapshot {
-            data,
-            classic_yarn: Map.new(),
-            classic: false,
-        })
-    }
-    if file_name == "pnpm-lock.yaml" {
+    if file_name == "yarn.lock" || file_name == "pnpm-lock.yaml" {
         let normalized = rsc_pnpm_project_text(text)
         let doc = YamlDoc.parse_strict(normalized) ?? { return .None }
         let .Some(root_id) = doc.root() else {
@@ -882,10 +872,7 @@ fn rlf_yarn_key_has_selector(key: str, selector: str) -> bool {
         if mut_end >= key.len() {
             return false
         }
-        mut_pos = mut_end + 1
-        while mut_pos < key.len() && rlf_is_space_byte(key.byte(mut_pos)) {
-            mut_pos += 1
-        }
+        mut_pos = skip_ecmascript_whitespace(key, mut_end + 1)
         if mut_pos >= key.len() {
             return false
         }
@@ -905,7 +892,7 @@ pub fn rlf_snapshot_version(
     }
     let spec_opt = rlf_package_dep_spec(manifest, name)
     let .Some(spec_raw) = spec_opt else { return .None }
-    let spec = spec_raw.trim().clone()
+    let spec = trim_ecmascript_whitespace(spec_raw)
     if spec.len() == 0 || !rlf_registry_spec(spec, name) {
         return .None
     }

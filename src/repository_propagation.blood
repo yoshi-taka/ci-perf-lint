@@ -598,9 +598,9 @@ fn prop_compare_clusters(a: PropagationCluster, b: PropagationCluster) -> Orderi
     .Equal
 }
 
-// Array.sort in TS compares UTF-16 code units. UTF-8 byte order agrees except
+// JavaScript string comparison uses UTF-16 code units. UTF-8 byte order agrees except
 // that an astral character's lead surrogate sorts before U+E000..U+FFFF.
-fn prop_compare_member_paths(a: str, b: str) -> Ordering {
+fn compare_utf16_strings(a: str, b: str) -> Ordering {
     let i: u64 = 0
     while i < a.len() && i < b.len() {
         let left = a.byte(i)
@@ -664,7 +664,7 @@ pub fn build_propagation_clusters(
                 member_paths.push(f.workflow.clone())
             }
         }
-        member_paths.sort_by { a, b => prop_compare_member_paths(a, b) }
+        member_paths.sort_by { a, b => compare_utf16_strings(a, b) }
 
         let edges: Vec<SimilarityEdge> = Vec.new()
         let i: u64 = 0u64

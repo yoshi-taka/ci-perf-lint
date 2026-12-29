@@ -52,7 +52,7 @@ fn swd_static_directory_target(raw: Option<str>) -> Option<str> {
         .Some(v) => v,
         .None => return .None
     }
-    let target = value.trim().clone()
+    let target = trim_ecmascript_whitespace(value)
     if target.is_empty()
         || target.starts_with("/")
         || target.starts_with("~")

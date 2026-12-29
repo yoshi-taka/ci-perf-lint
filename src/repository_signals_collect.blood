@@ -1642,7 +1642,7 @@ fn effective_dependency_version_spec_impl_loaded(
     for name in names {
         let declared_opt = rlf_package_dep_spec(manifest_pkg, name)
         let .Some(declared) = declared_opt else { continue }
-        let mut_spec = declared.trim().clone()
+        let mut_spec = trim_ecmascript_whitespace(declared)
         if mut_spec.len() == 0 {
             continue
         }
@@ -1703,7 +1703,7 @@ fn effective_dependency_version_spec_impl(
     for name in names {
         let declared_opt = rlf_package_dep_spec(manifest_pkg, name)
         let .Some(declared) = declared_opt else { continue }
-        let mut_spec = declared.trim().clone()
+        let mut_spec = trim_ecmascript_whitespace(declared)
         if mut_spec.len() == 0 {
             continue
         }
@@ -2188,50 +2188,63 @@ fn rsc_parse_u64_slice(text: str, start: u64, end: u64) -> Option<u64> {
     .Some(value)
 }
 
+fn rsc_version_digits_end(text: str, start: u64) -> u64 {
+    let end = start
+    while end < text.len() && rlf_is_digit(text.byte(end)) {
+        end += 1
+    }
+    end
+}
+
 fn rsc_parse_spec3(spec: str) -> (Option<u64>, Option<u64>, Option<u64>) {
-    let text = spec.trim()
-    let mut_index: u64 = 0
-    while mut_index < text.len() {
-        let b = text.byte(mut_index)
-        if b >= 48 && b <= 57 {
-            break
+    // The TS parser searches for a complete triple before trying any
+    // partial version, even if the partial occurs earlier in a range.
+    let first_pair: Option<(Option<u64>, Option<u64>)> = .None
+    let first_major: Option<Option<u64>> = .None
+    let start: u64 = 0
+    while start < spec.len() {
+        let major_end = rsc_version_digits_end(spec, start)
+        if major_end == start {
+            start += 1
+            continue
         }
-        mut_index += 1
+        let major = rsc_parse_u64_slice(spec, start, major_end)
+        start = major_end
+        if major_end == spec.len() || spec.byte(major_end) != 46 {
+            if first_major.is_none() {
+                first_major = .Some(major)
+            }
+            continue
+        }
+        let minor_start = major_end + 1
+        let minor_end = rsc_version_digits_end(spec, minor_start)
+        if minor_start == minor_end {
+            if first_major.is_none() && minor_start < spec.len()
+                && (spec.byte(minor_start) == 120 || spec.byte(minor_start) == 42)
+                && (minor_start + 1 == spec.len() || (spec.byte(minor_start + 1) != 46
+                    && !rlf_is_digit(spec.byte(minor_start + 1))))
+            {
+                first_major = .Some(major)
+            }
+            continue
+        }
+        let minor = rsc_parse_u64_slice(spec, minor_start, minor_end)
+        if minor_end < spec.len() && spec.byte(minor_end) == 46 {
+            let patch_start = minor_end + 1
+            let patch_end = rsc_version_digits_end(spec, patch_start)
+            if patch_start != patch_end {
+                return (major, minor, rsc_parse_u64_slice(spec, patch_start, patch_end))
+            }
+        }
+        if first_pair.is_none() {
+            first_pair = .Some((major, minor))
+        }
+        start = minor_end
     }
-    if mut_index >= text.len() {
-        return (.None, .None, .None)
+    match first_pair {
+        .Some(pair) => (pair.0, pair.1, .None),
+        .None => (first_major ?? .None, .None, .None),
     }
-    let major_start = mut_index
-    while mut_index < text.len() && text.byte(mut_index) >= 48 && text.byte(mut_index) <= 57 {
-        mut_index += 1
-    }
-    let major = match rsc_parse_u64_slice(text, major_start, mut_index) {
-        .Some(v) => v,
-        .None => return (.None, .None, .None)
-    }
-    if mut_index >= text.len() || text.byte(mut_index) != 46 {
-        return (.Some(major), .None, .None)
-    }
-    mut_index += 1
-    let minor_start = mut_index
-    while mut_index < text.len() && text.byte(mut_index) >= 48 && text.byte(mut_index) <= 57 {
-        mut_index += 1
-    }
-    let minor_opt = rsc_parse_u64_slice(text, minor_start, mut_index)
-    let minor = match minor_opt {
-        .Some(v) => v,
-        .None => return (.Some(major), .None, .None)
-    }
-    if mut_index >= text.len() || text.byte(mut_index) != 46 {
-        return (.Some(major), .Some(minor), .None)
-    }
-    mut_index += 1
-    let patch_start = mut_index
-    while mut_index < text.len() && text.byte(mut_index) >= 48 && text.byte(mut_index) <= 57 {
-        mut_index += 1
-    }
-    let patch_opt = rsc_parse_u64_slice(text, patch_start, mut_index)
-    (.Some(major), .Some(minor), patch_opt)
 }
 
 fn rsc_count_shell_commands(script: str) -> u64 {
@@ -2572,7 +2585,7 @@ fn rsc_collect_frameworks(scan: RepositoryScanContext, pkg: YamlValue, pkg_text:
     match rsc_locked_spec(scan, pkg, "next".split("|")) {
         .Some(spec) => {
             f.nextjs_version_spec = .Some(spec.clone())
-            let (major, minor) = rsc_parse_spec(spec)
+            let (major, minor, _) = rsc_parse_spec3(spec)
             f.nextjs_major = major
             f.nextjs_minor = minor
         }
@@ -2582,7 +2595,7 @@ fn rsc_collect_frameworks(scan: RepositoryScanContext, pkg: YamlValue, pkg_text:
     match storybook_spec {
         .Some(spec) => {
             f.storybook_version_spec = .Some(spec.clone())
-            let (major, minor) = rsc_parse_spec(spec)
+            let (major, minor, _) = rsc_parse_spec3(spec)
             f.storybook_major = major
             f.storybook_minor = minor
         }
@@ -2734,7 +2747,7 @@ fn rsc_collect_frameworks(scan: RepositoryScanContext, pkg: YamlValue, pkg_text:
     }
     // Ruby/Rails basic
     let ruby_version = rsc_read_root(scan, ".ruby-version") ?? ""
-    let root_ruby_spec = ruby_version.trim().clone()
+    let root_ruby_spec = rsc_ruby_version_file(ruby_version)
     let gemfile = rsc_read_root(scan, "Gemfile") ?? ""
     let gem_ruby = rsc_extract_gem_ruby_version(gemfile)
     let mut_ruby_spec = root_ruby_spec.clone()
@@ -2838,6 +2851,29 @@ fn rsc_extract_gem_version(text: str, gem_name: str) -> Option<str> {
         }
     }
     .None
+}
+
+// First dotted major.minor[.patch], including version-manager prefixes.
+fn rsc_ruby_version_file(text: str) -> str {
+    let i: u64 = 0
+    while i < text.len() {
+        let start = i
+        let parts: u64 = 0
+        while parts < 3 && i < text.len() && text.byte(i) >= 48 && text.byte(i) <= 57 {
+            while i < text.len() && text.byte(i) >= 48 && text.byte(i) <= 57 {
+                i += 1
+            }
+            parts += 1
+            if parts == 3 || i + 1 >= text.len() || text.byte(i) != 46
+                || text.byte(i + 1) < 48 || text.byte(i + 1) > 57 {
+                break
+            }
+            i += 1
+        }
+        if parts >= 2 { return text[start..i].clone() }
+        i += 1
+    }
+    ""
 }
 
 fn rsc_extract_gem_ruby_version(text: str) -> Option<str> {
@@ -3032,15 +3068,39 @@ fn rsc_tw_has_config_plugins(text: str) -> bool {
     false
 }
 
-fn rsc_collect_tailwind(scan: RepositoryScanContext, pkg: YamlValue, pkg_text: str) -> TailwindSignals needs { std.sys.Fs } {
+fn rsc_tw_mentions_tool(text: str) -> bool {
+    let lower = ascii_lower(text)
+    rsc_text_has_word(lower, "tailwind") || rsc_text_has_word(lower, "postcss")
+}
+
+fn rsc_tw_has_workflow_evidence(scan: RepositoryScanContext, workflows: Vec<WorkflowDocument>) -> bool {
+    for wf in workflows {
+        let facts = get_workflow_facts_gha_pub(wf)
+        if facts.tool_presence.get("hasTailwindSignal") ?? false { return true }
+    }
+    rd_other_ci_commands(scan).any { step => rsc_tw_mentions_tool(step.text) }
+}
+
+fn rsc_collect_tailwind(
+    scan: RepositoryScanContext,
+    pkg: YamlValue,
+    pkg_text: str,
+    workflows: Vec<WorkflowDocument>,
+) -> TailwindSignals needs { std.sys.Fs } {
     let t = TailwindSignals.new()
+    if !rsc_tw_mentions_tool(pkg_text) && !rsc_text_has_word(ascii_lower(pkg_text), "browserslist")
+        && !rsc_root_has(scan, "tailwind.config.js|tailwind.config.cjs|tailwind.config.mjs|tailwind.config.ts|postcss.config.js|postcss.config.cjs|postcss.config.mjs|.browserslistrc".split("|"))
+        && !rsc_tw_has_workflow_evidence(scan, workflows)
+    {
+        return t
+    }
     t.uses_tailwind = rsc_dep_has(pkg, "tailwindcss")
         || rsc_pkg_quoted_value_mentions_word(pkg_text, "tailwindcss")
     let spec = rsc_locked_spec(scan, pkg, "tailwindcss".split("|"))
     match spec {
         .Some(s) => {
             t.version_spec = .Some(s.clone())
-            let (major, _) = rsc_parse_spec(s)
+            let (major, _, _) = rsc_parse_spec3(s)
             t.major = major
             t.uses_tailwind = true
         }
@@ -3543,7 +3603,7 @@ pub fn finish_repository_context_with_mode(
     context.frameworks = rsc_collect_frameworks(scan, pkg_value, pkg_text)
     context.native_packages = rsc_collect_native_packages(scan, pkg_value)
     context.jest = rsc_collect_jest(scan, pkg_value)
-    context.tailwind = rsc_collect_tailwind(scan, pkg_value, pkg_text)
+    context.tailwind = rsc_collect_tailwind(scan, pkg_value, pkg_text, context.all_workflows)
     context.typescript = rsc_collect_typescript_signals(mut scan)
     context.repository.docker.has_bake_file = scan.path_exists(scan.resolve("docker-bake.hcl"))
         || scan.path_exists(scan.resolve("docker-bake.json"))

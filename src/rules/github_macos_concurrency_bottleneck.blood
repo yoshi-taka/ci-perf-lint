@@ -12,11 +12,10 @@ pub fn github_macos_concurrency_bottleneck_meta() -> RuleMeta {
 }
 
 fn mac_is_github_macos(label: str) -> bool {
-    let lowered = ascii_lower(label)
-    if !lowered.starts_with("macos-") {
+    if !label.starts_with("macos-") {
         return false
     }
-    let rest = lowered[6..]
+    let rest = label[6..]
     let i: u64 = 0
     while i < rest.len() && rest.byte(i) != 45 {
         i += 1
@@ -67,9 +66,6 @@ fn mac_matrix_ref(label: str) -> Option<(u64, u64, str)> {
             continue
         }
         mut_k += 7
-        while mut_k < label.len() && wa_is_space(label.byte(mut_k)) {
-            mut_k += 1
-        }
         let key_start = mut_k
         while mut_k < label.len() {
             let c = label.byte(mut_k)

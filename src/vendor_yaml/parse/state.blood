@@ -93,6 +93,8 @@ priv fn push_outer_prop(src: [u8], mut p: Parser, pp: PendingProp) fails { Error
             ex.has_tag = true
             ex.tag_start = pp.tag_start
             ex.tag_len = pp.tag_len
+            ex.source_tag_start = pp.source_tag_start
+            ex.source_tag_end = pp.source_tag_end
         }
         p.outer_props.set(op_idx, ex)
         return

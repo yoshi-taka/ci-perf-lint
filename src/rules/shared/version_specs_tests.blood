@@ -1,0 +1,17 @@
+namespace actions_performance_lint
+
+test "version specs compare large digit strings with JavaScript Number semantics" {
+    assert version_spec_is_below("12.2.18446744073709551616", (12, 3, 0)) == .Some(true)
+    assert version_spec_is_below("~12.18446744073709551615", (12, 3, 0)) == .Some(false)
+    assert version_spec_allows_locked("12.2.9007199254740992", "12.2.9007199254740993")
+    assert !version_spec_allows_locked("^12.0.0", "12.2.9-rc")
+}
+
+test "version ranges use ECMAScript whitespace and preserve partial comparator rules" {
+    assert version_spec_is_below("\u{feff}12.2.9\u{2028}", (12, 3, 0)) == .Some(true)
+    assert version_spec_is_below("\u{0085}12.2.9", (12, 3, 0)).is_none()
+    assert version_spec_is_below(">4\u{00a0}<=5.0", (5, 1, 0)) == .Some(true)
+    assert peer_range_blocks_minor(">4\u{00a0}<=5.0", "5.0.4", (5, 1)) == .Some(true)
+    assert peer_range_blocks_minor("5.0 || *", "5.0.4", (5, 1)) == .Some(false)
+    assert peer_range_blocks_minor("5.0 || ", "5.0.4", (5, 1)).is_none()
+}

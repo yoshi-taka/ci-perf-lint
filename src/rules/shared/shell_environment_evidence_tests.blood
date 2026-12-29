@@ -33,3 +33,11 @@ test "shell-environment github values merge GITHUB_ENV writes" {
     let other = github_environment_values("echo \"C=3\" > other.txt")
     assert (other.get("C") ?? "") == ""
 }
+
+test "shell-environment redirects recognize ECMAScript whitespace" {
+    let written = github_environment_raw_values("echo 'MAKEFLAGS=-j4' >>\u{00a0}\"$$GITHUB_ENV\"")
+    assert (written.get("MAKEFLAGS") ?? "") == "-j4"
+
+    let other = github_environment_raw_values("echo 'MAKEFLAGS=-j4'\u{202f}2>>\"$$GITHUB_ENV\"")
+    assert (other.get("MAKEFLAGS") ?? "absent") == "absent"
+}

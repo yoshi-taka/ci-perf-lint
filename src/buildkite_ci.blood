@@ -641,6 +641,31 @@ fn bk_parse_step(
                     let lloc = doc.location(relative_path, ln)
                     mut_label_line = lloc.line
                     mut_label_column = lloc.column
+                    // An implicit null may point at the next mapping entry. The
+                    // original parser anchors it just before the comment or EOL.
+                    let span = yd_node_range(doc, ln)
+                    if span.0 == span.1 && doc.scalar_value(ln) is .Null {
+                        for i in 0..doc.len(node) {
+                            if doc.pair_value(node, i) != .Some(ln) { continue }
+                            let key = doc.pair_key(node, i) ?? continue
+                            let end = yd_node_range(doc, key).1
+                            let offset = end
+                            while offset < doc.src.len() && doc.src.byte(offset) != 58
+                                && doc.src.byte(offset) != 10 && doc.src.byte(offset) != 13 {
+                                offset += 1
+                            }
+                            if offset < doc.src.len() && doc.src.byte(offset) == 58 {
+                                offset += 1
+                                while offset < doc.src.len() && (doc.src.byte(offset) == 32 || doc.src.byte(offset) == 9) {
+                                    offset += 1
+                                }
+                                let anchor = line_column(doc.src, offset)
+                                mut_label_line = anchor.0
+                                mut_label_column = anchor.1
+                            }
+                            break
+                        }
+                    }
                     let prev = bk_source_char_before(doc, mut_label_line, mut_label_column)
                     if prev == 39 || prev == 34 {
                         mut_label_column -= 1

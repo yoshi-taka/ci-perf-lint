@@ -140,6 +140,29 @@ test "prefer inner loop checks handles multibyte policy text" {
     assert il_has_timing("before commit 日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語")
 }
 
+test "prefer inner loop checks preserves package script boundaries" {
+    let (parsed, _) = parse_package_json_strict_object("{\"lint\":\"bunx\\toxlint .\",\"prelint\":\"\",\"format\":\" oxfmt .\"}")
+    let scripts = parsed ?? .Null
+    assert il_is_check("bun run lint", scripts, Vec.new())
+    assert !il_is_check("bun run format", scripts, Vec.new())
+    assert !il_is_check("bun run lint --help", scripts, Vec.new())
+    assert il_policy_qualifies("PR前に `bun run lint` を実行する")
+}
+
+test "prefer inner loop checks compares setup duration before rounding" {
+    let workflow = parse_workflow(
+        "/repo/.github/workflows/check.yml",
+        "/repo",
+        "on: pull_request\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bun install\n      - run: oxlint .\n",
+    )?
+    let stem = "{\"status\":\"completed\",\"steps\":[{\"name\":\"Run bun install\",\"status\":\"completed\",\"conclusion\":\"success\",\"started_at\":\"2026-01-01T00:00:00Z\",\"completed_at\":\""
+    let (short_sample, _) = parse_package_json_strict_object("${stem}2026-01-01T00:00:59.750Z\"}]}")
+    let (exact_sample, _) = parse_package_json_strict_object("${stem}2026-01-01T00:01:00Z\"}]}")
+    let steps = workflow.jobs[0].steps.clone()
+    assert il_setup_duration(short_sample ?? .Null, steps) is .None
+    assert il_setup_duration(exact_sample ?? .Null, steps) == .Some(60)
+}
+
 test "prefer inner loop checks check-only job gating" {
     let ctx = il_test_context(il_test_files(), .Some("private"))
     let activity = il_test_activity(200, 60, false)

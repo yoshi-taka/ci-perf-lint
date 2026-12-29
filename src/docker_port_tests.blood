@@ -1,5 +1,12 @@
 namespace actions_performance_lint
 
+test "unused stage label requires a trailing AS and a simple alias" {
+    assert rd_docker_unused_stage_alias("golang as buildas builder").is_empty()
+    assert rd_docker_unused_stage_alias("node AS bogus:1 AS unused") == "unused"
+    assert rd_docker_unused_stage_alias("node AS bogus:1").is_empty()
+    assert rd_docker_unused_stage_alias("node\tAS 'Build_1'") == "build_1"
+}
+
 fn dpt_ctx(files: Vec<(str, str)>) -> RuleContext {
     let ctx = RuleContext.new()
     ctx.primary_workflow_path = .Some(".github/workflows/docker.yml")
@@ -597,4 +604,94 @@ test "docker port: runtime heavy base suppresses JSON build commands and builder
     let _ = runtime.known_paths.insert("Dockerfile")
     let _ = runtime.text_cache.insert("Dockerfile", "FROM node:22\nCMD [\"node\", \"app.js\"]\n")
     assert !rdrt_has_runtime_separation(runtime, "Dockerfile")
+}
+
+test "docker port: JSON exec commands decode escapes and discard invalid arrays" {
+    let ctx = dpt_ctx([
+        ("Dockerfile", "FROM debian:12 AS build\nRUN [\"apt-\\u0067et\",\"upgrad\\u0065\"]\nFROM scratch\nCOPY --from=build [\"/app\",\"/app\",]\nADD [\"file\",\"/file\",]\nCOPY [\"hello\",\"/tmp/\\hello\"]\nRUN chown user:user /tmp/hello\n"),
+    ])
+    let upgrades = collect_dockerfile_single_instruction_rules(ctx)
+        .filter { finding => finding.rule_id == "dockerfile-apt-upgrade" }
+    assert upgrades.len() == 1
+    assert upgrades[0].location.line == 2
+    assert collect_dockerfile_unused_build_stage(ctx).len() == 1
+    assert collect_dockerfile_add_without_clear_need(ctx).len() == 0
+    assert collect_avoid_chown_after_copy_add(ctx).len() == 0
+
+    let onbuild = dpt_ctx([("Dockerfile", "FROM debian:12\nONBUILD RUN [\"apt-get\",\"upgrade\",]\n")])
+    assert collect_dockerfile_single_instruction_rules(onbuild).len() == 0
+}
+
+test "docker port: heredoc delimiters preserve following instructions" {
+    for (header, delimiter) in [
+        ("<<E\\OF", "EOF"), ("<<'E'OF", "EOF"), ("<<''", ""),
+    ] {
+        let text = "FROM debian:12\nRUN cat $header\nRUN apt-get upgrade\n$delimiter\nRUN apt-get upgrade -y\n".clone()
+        let ctx = dpt_ctx([("Dockerfile", text)])
+        let upgrades = collect_dockerfile_single_instruction_rules(ctx)
+            .filter { finding => finding.rule_id == "dockerfile-apt-upgrade" }
+        assert upgrades.len() == 1
+        assert upgrades[0].location.line == 5
+    }
+
+    for header in ["RUN cat<<EOF", "RUN echo $$((2<<4))", "ONBUILD NOTREAL <<EOF"] {
+        let text = "FROM debian:12\n$header\nRUN apt-get upgrade -y\n".clone()
+        let ctx = dpt_ctx([("Dockerfile", text)])
+        let upgrades = collect_dockerfile_single_instruction_rules(ctx)
+            .filter { finding => finding.rule_id == "dockerfile-apt-upgrade" }
+        assert upgrades.len() == 1
+        assert upgrades[0].location.line == 3
+    }
+
+    let malformed = dpt_ctx([
+        ("Dockerfile", "FROM debian:12\nRUN --mount=type=secret,id=\"bad <<EOF\nRUN apt-get upgrade -y\nEOF\n"),
+    ])
+    assert collect_dockerfile_single_instruction_rules(malformed).len() == 0
+}
+
+test "docker port: Unicode whitespace separates the instruction keyword" {
+    let ctx = dpt_ctx([
+        ("Dockerfile", "FROM alpine:3.22\nRUN\u{00a0}cd /app && make\nRUN\u{00a0}cd /app && make test\n"),
+    ])
+    assert collect_dockerfile_consecutive_run_instructions(ctx).len() == 1
+    assert collect_dockerfile_run_cd_instead_of_workdir(ctx).len() == 1
+}
+
+test "docker port: install cache diagnostics find commands in Dockerfile shell control flow" {
+    let ctx = dpt_ctx([
+        ("Dockerfile", "FROM debian:12\nRUN mv\\n dependency:go-offline\nRUN --mount=type=bind,target=/tmp mvn dependency:go-offline\nRUN --mount=type=cache,target=/tmp echo ready && mvn dependency:go-offline\nRUN if test -e pom.xml; then mvn dependency:go-offline; fi\nRUN (./gradlew build)\nRUN bundle \\\n# Keep comments out of continued instructions.\n    install\n"),
+        ("pom.xml", "<project/>"),
+        ("build.gradle", "plugins {}"),
+        ("Gemfile", "source 'https://rubygems.org'"),
+    ])
+    let findings = collect_dockerfile_install_cache_mounts(ctx)
+    assert findings.len() == 3
+    assert findings[0].rule_id == "dockerfile-maven-go-offline-without-cache-mount"
+    assert findings[0].location.line == 5
+    assert findings[1].rule_id == "dockerfile-gradle-build-without-cache-mount"
+    assert findings[1].location.line == 6
+    assert findings[2].rule_id == "dockerfile-bundle-install-without-cache-mount"
+    assert findings[2].location.line == 7
+}
+
+test "docker port: lockfile diagnostics ignore escaped tools and find later shell commands" {
+    let ctx = dpt_ctx([
+        ("Dockerfile", "FROM node:22\nRUN pnp\\m install\nRUN if test -f pnpm-lock.yaml; then pnpm \\\n# Install dependencies.\n    install; fi\nRUN --mount=type=bind,target=/tmp echo ready && (npm install)\nRUN uv sync --only-group=test\nRUN uv sync --no-install-project\nRUN (uv sync)\nRUN cargo +nightly install --locked=on ripgrep\nRUN cargo +nightly install ripgrep\n"),
+        ("pnpm-lock.yaml", "lockfileVersion: '9.0'"),
+        ("package-lock.json", "{}"),
+        ("uv.lock", "version = 1"),
+        ("Cargo.toml", "[package]\nname = 'example'"),
+    ])
+    let locks = collect_dockerfile_lockfile_install_rules(ctx)
+    assert locks.len() == 3
+    assert locks[0].rule_id == "dockerfile-uses-npm-install-with-lockfile"
+    assert locks[0].location.line == 6
+    assert locks[1].rule_id == "dockerfile-pnpm-install-without-frozen-lockfile"
+    assert locks[1].location.line == 3
+    assert locks[2].rule_id == "dockerfile-uv-sync-without-frozen-lockfile"
+    assert locks[2].location.line == 9
+
+    let cargo = collect_dockerfile_cargo_install_rules(ctx)
+    assert cargo.len() == 1
+    assert cargo[0].location.line == 11
 }

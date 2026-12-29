@@ -1,5 +1,11 @@
 namespace actions_performance_lint
 
+test "display command detection uses ECMAScript whitespace" {
+    assert strip_display_commands("\u{00a0}echo\u{00a0}'sleep 30'; sleep 1") == "; sleep 1"
+    assert strip_display_commands("command\u{202f}echo\u{202f}'sleep 30'") == ""
+    assert strip_display_commands("if\u{3000}FOO='space dir'\u{3000}echo 'sleep 30'; then sleep 1; fi") == "; then sleep 1; fi"
+}
+
 fn exec_label(text: str) -> str {
     let out = ""
     let first = true

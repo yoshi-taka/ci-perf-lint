@@ -113,7 +113,7 @@ priv fn parse_flow_leaf(src: [u8], mut p: Parser, block_indent: i32) -> (u32, bo
             }, start)?
             return (id, true)
         }
-        let (a_s, a_l): (u32, u32) = parse_double_cold(src, mut p, start, cs, hit, block_indent)?
+        let (a_s, a_l): (u32, u32) = parse_double_cold(src, mut p, cs, hit, block_indent)?
         let id: u32 = push_node(src, mut p, RawNode {
             hdr: KIND_SCALAR | (STYLE_DOUBLE << STYLE_SHIFT) | FLAG_IN_ARENA,
             aux: start.to_u32(),
@@ -135,7 +135,7 @@ priv fn parse_flow_leaf(src: [u8], mut p: Parser, block_indent: i32) -> (u32, bo
             }, start)?
             return (id, true)
         }
-        let (a_s, a_l): (u32, u32) = parse_single_cold(src, mut p, start, cs, hit, block_indent)?
+        let (a_s, a_l): (u32, u32) = parse_single_cold(src, mut p, cs, hit, block_indent)?
         let id: u32 = push_node(src, mut p, RawNode {
             hdr: KIND_SCALAR | (STYLE_SINGLE << STYLE_SHIFT) | FLAG_IN_ARENA,
             aux: start.to_u32(),
@@ -312,6 +312,11 @@ priv fn parse_flow(src: [u8], mut p: Parser, block_indent: i32, root_prop: Pendi
         let c: u8 = src[p.pos]
         if (fk == FK_FMAP && c == ']') || (fk != FK_FMAP && c == '}') {
             fail flow_end_error(src, p, fr, .Syntax, p.pos)
+        }
+        // The CI parser ignores empty entries between flow separators.
+        if p.opts.ci_compat && c == ',' && (fr.kind_flags == FK_FSEQ || fr.kind_flags == FK_FMAP) {
+            p.pos += 1u64
+            continue
         }
 
         // Expecting `,` or closing bracket.

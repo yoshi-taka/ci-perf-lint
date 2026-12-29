@@ -1,5 +1,31 @@
 namespace actions_performance_lint
 
+test "CircleCI literal lookahead checks a prefix without consuming it" {
+    assert cc_regex_test("^foo(?=bar)bar$", "foobar") == .Some(true)
+    assert cc_regex_test("^foo(?!bar)bar$", "foobar") == .Some(false)
+    assert cc_regex_test("^foo(?!bar)baz$", "foobaz") == .Some(true)
+    assert cc_regex_test("(?=日本)日本", "x日本") == .Some(true)
+    assert cc_regex_test("(?=a.*b)", "ab").is_none()
+}
+
+test "CircleCI matches handles counted repeats and JavaScript character widths" {
+    assert cc_regex_test("^fo{2,3}$", "fooo") == .Some(true)
+    assert cc_regex_test("^fo{2,3}$", "foooo") == .Some(false)
+    assert cc_regex_test("^fo{2,}$", "foooo") == .Some(true)
+    assert cc_regex_test("^fo{0}$", "f") == .Some(true)
+    assert cc_regex_test("^(?:foo|bar){2}$", "foobar") == .Some(true)
+    assert cc_regex_test("^(foo|bar){1,2}$", "barfoofoo") == .Some(false)
+    assert cc_regex_test("^a.b$", "aéb") == .Some(true)
+    assert cc_regex_test("^a.b$", "a😀b") == .Some(false)
+    assert cc_regex_test("^a..b$", "a😀b") == .Some(true)
+    assert cc_regex_test("^[à-ê]{2}$", "éè") == .Some(true)
+    assert cc_regex_test("^é+$", "éé") == .Some(true)
+    let source = "version: 2.1\njobs:\n  test:\n    steps:\n      - when:\n          condition: {matches: {pattern: '^foo{2,3}$', value: foo}}\n          steps: [{run: docker build --no-cache .}]\n      - when:\n          condition: {matches: {pattern: '^a.b$', value: aéb}}\n          steps: [{run: echo enabled}]\nworkflows: {ci: {jobs: [test]}}\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    assert doc.jobs[0].steps.len() == 1
+    assert doc.jobs[0].steps[0].command == "echo enabled"
+}
+
 test "CircleCI grouped matches prune dead commands and report the wrapper location" {
     let source = "version: 2.1\njobs:\n  test:\n    docker: [{image: cimg/node:22.1}]\n    steps:\n      - when:\n          condition: {matches: {pattern: '^(?:foo|bar)$', value: foo}}\n          steps: [{run: npm ci}]\n      - unless:\n          condition: {matches: {pattern: '^(foo|bar)$', value: foo}}\n          steps: [{run: docker build --no-cache .}]\nworkflows: {ci: {jobs: [test]}}\n"
     let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?

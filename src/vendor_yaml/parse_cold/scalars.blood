@@ -126,14 +126,17 @@ priv fn read_hex_escape(src: [u8], pos: u64, digits: u64) -> u32 fails { Error }
         val = (val << 4u32) | d.to_u32()
         i += 1u64
     }
-    if (val >= 0xD800u32 && val <= 0xDFFFu32) || val > 0x10FFFFu32 {
-        fail make_err(src, .InvalidEscape, pos, "invalid Unicode scalar value in escape")
-    }
     val
 }
 
+priv fn is_surrogate(cp: u32) -> bool {
+    cp >= 0xD800u32 && cp <= 0xDFFFu32
+}
+
 @cold
-priv fn fold_quoted_breaks(src: [u8], mut p: Parser, mut i: u64, min_indent: i32, esc_floor: u64, init_breaks: u64) -> u64 fails { Error } {
+priv fn fold_quoted_breaks(
+    src: [u8], mut p: Parser, mut i: u64, min_indent: i32, esc_floor: u64, init_breaks: u64, eof_msg: str,
+) -> u64 fails { Error } {
     let n: u64 = src.len
     // Strip trailing unescaped spaces/tabs written prior to the line break.
     let alen: u64 = p.arena.len()
@@ -157,7 +160,7 @@ priv fn fold_quoted_breaks(src: [u8], mut p: Parser, mut i: u64, min_indent: i32
         let sp: u64 = count_spaces(src, i)
         let nw: u64 = skip_hws(src, i + sp)
         if nw >= n {
-            fail make_err(src, .UnexpectedEof, nw, "unterminated quoted scalar")
+            fail make_err(src, .UnexpectedEof, nw, eof_msg)
         }
         if is_break(src[nw]) {
             i = nw
@@ -179,7 +182,7 @@ priv fn fold_quoted_breaks(src: [u8], mut p: Parser, mut i: u64, min_indent: i32
         }
         return nw
     }
-    fail make_err(src, .UnexpectedEof, i, "unterminated quoted scalar")
+    fail make_err(src, .UnexpectedEof, i, eof_msg)
 }
 
 /// Decodes a double-quoted scalar containing escapes or line breaks into `p.arena`.
@@ -187,8 +190,9 @@ priv fn fold_quoted_breaks(src: [u8], mut p: Parser, mut i: u64, min_indent: i32
 @cold
 @overflow(wrap)
 priv fn parse_double_cold(
-    src: [u8], mut p: Parser, open_off: u64, content_start: u64, first_hit: u64, min_indent: i32,
+    src: [u8], mut p: Parser, content_start: u64, first_hit: u64, min_indent: i32,
 ) -> (u32, u32) fails { Error } {
+    let eof_msg = "Missing closing \"quote"
     let n: u64 = src.len
     let a_start: u64 = p.arena.len()
     if first_hit > content_start {
@@ -217,11 +221,11 @@ priv fn parse_double_cold(
                 let sp: u64 = count_spaces(src, next)
                 let nw: u64 = skip_hws(src, next + sp)
                 if nw >= n {
-                    fail make_err(src, .UnexpectedEof, open_off, "unterminated double-quoted scalar")
+                    fail make_err(src, .UnexpectedEof, nw, eof_msg)
                 }
                 esc_floor = p.arena.len()
                 if is_break(src[nw]) {
-                    i = fold_quoted_breaks(src, mut p, mut nw, min_indent, esc_floor, 1u64)?
+                    i = fold_quoted_breaks(src, mut p, mut nw, min_indent, esc_floor, 1u64, eof_msg)?
                     esc_floor = p.arena.len()
                 } else {
                     if sp.to_i32() <= min_indent {
@@ -254,20 +258,44 @@ priv fn parse_double_cold(
                     step = 4u64
                 } else if e == 'u' {
                     let cp: u32 = read_hex_escape(src, i + 2u64, 4u64)?
-                    arena_push_scalar(src, mut p, cp, i)?
                     step = 6u64
+                    if is_surrogate(cp) {
+                        if !p.opts.ci_compat || cp >= 0xDC00u32 || i + 12u64 > n
+                            || src[i + 6u64] != '\\' || src[i + 7u64] != 'u'
+                        {
+                            fail make_err(src, .InvalidEscape, i + 2u64, "invalid Unicode scalar value in escape")
+                        }
+                        let low = read_hex_escape(src, i + 8u64, 4u64)?
+                        if low < 0xDC00u32 || low > 0xDFFFu32 {
+                            fail make_err(src, .InvalidEscape, i + 2u64, "invalid Unicode scalar value in escape")
+                        }
+                        let combined = 0x10000u32 + ((cp - 0xD800u32) << 10u32) + (low - 0xDC00u32)
+                        arena_push_scalar(src, mut p, combined, i)?
+                        step = 12u64
+                    } else {
+                        arena_push_scalar(src, mut p, cp, i)?
+                    }
                 } else if e == 'U' {
                     let cp: u32 = read_hex_escape(src, i + 2u64, 8u64)?
+                    if cp > 0x10FFFFu32 && p.opts.ci_compat {
+                        fail make_err(src, .InvalidEscape, i + 2u64, "Arguments contain a value that is out of range of code points")
+                    }
+                    if cp > 0x10FFFFu32 || is_surrogate(cp) {
+                        fail make_err(src, .InvalidEscape, i + 2u64, "invalid Unicode scalar value in escape")
+                    }
                     arena_push_scalar(src, mut p, cp, i)?
                     step = 10u64
                 } else {
-                    fail make_err(src, .InvalidEscape, i, "unknown escape sequence in double-quoted scalar")
+                    let end = i + 2u64
+                    while end < n && (src[end] & 0xC0u8) == 0x80u8 { end += 1u64 }
+                    let ch = std.bytes.to_str(src[i + 1u64..end]) ?? ""
+                    fail make_err(src, .InvalidEscape, i, "Invalid escape sequence \\$ch")
                 }
                 esc_floor = p.arena.len()
                 i += step
             }
         } else if is_break(c) {
-            i = fold_quoted_breaks(src, mut p, mut i, min_indent, esc_floor, 0u64)?
+            i = fold_quoted_breaks(src, mut p, mut i, min_indent, esc_floor, 0u64, eof_msg)?
             esc_floor = p.arena.len()
         } else {
             let hit: u64 = scan_double_fast(src, i)
@@ -277,7 +305,7 @@ priv fn parse_double_cold(
             }
         }
     }
-    fail make_err(src, .UnexpectedEof, open_off, "unterminated double-quoted scalar")
+    fail make_err(src, .UnexpectedEof, n, eof_msg)
 }
 
 /// Decodes a single-quoted scalar containing `''` or line breaks into `p.arena`.
@@ -285,8 +313,9 @@ priv fn parse_double_cold(
 @cold
 @overflow(wrap)
 priv fn parse_single_cold(
-    src: [u8], mut p: Parser, open_off: u64, content_start: u64, first_hit: u64, min_indent: i32,
+    src: [u8], mut p: Parser, content_start: u64, first_hit: u64, min_indent: i32,
 ) -> (u32, u32) fails { Error } {
+    let eof_msg = "Missing closing 'quote"
     let n: u64 = src.len
     let a_start: u64 = p.arena.len()
     if first_hit > content_start {
@@ -306,7 +335,7 @@ priv fn parse_single_cold(
                 return (a_start.to_u32(), (p.arena.len() - a_start).to_u32())
             }
         } else if is_break(c) {
-            i = fold_quoted_breaks(src, mut p, mut i, min_indent, floor, 0u64)?
+            i = fold_quoted_breaks(src, mut p, mut i, min_indent, floor, 0u64, eof_msg)?
             floor = p.arena.len()
         } else {
             let hit: u64 = scan_single_fast(src, i)
@@ -316,7 +345,7 @@ priv fn parse_single_cold(
             }
         }
     }
-    fail make_err(src, .UnexpectedEof, open_off, "unterminated single-quoted scalar")
+    fail make_err(src, .UnexpectedEof, n, eof_msg)
 }
 
 /// Parses a literal (`|`) or folded (`>`) block scalar starting at `p.pos`.
@@ -438,6 +467,9 @@ priv fn parse_block_scalar(src: [u8], mut p: Parser, style: u32, parent_indent: 
             }
             if after_sp < n && src[after_sp] == '\t' {
                 fail make_err(src, .InvalidTab, after_sp, "tab cannot be used for block scalar indentation")
+            }
+            if p.opts.ci_compat && explicit_ind != 0u8 && parent_indent >= 0i32 && sp >= min_content_ind {
+                fail make_err(src, .InvalidIndent, ls, "All mapping items must start at the same column")
             }
             p.pos = ls
             p.line_start = ls

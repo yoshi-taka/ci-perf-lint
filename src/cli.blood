@@ -718,20 +718,11 @@ fn cli_scan_buildkite_docs(
     for f in collect_buildkite_node_modules_cache_with_npm_ci(docs) {
         findings.push(f.clone())
     }
-    for f in collect_buildkite_parallelism_without_test_splitting(docs) {
-        findings.push(f.clone())
-    }
-    for f in collect_missing_dependency_cache_buildkite(docs) {
-        findings.push(f.clone())
-    }
-    for f in collect_buildkite_skip_checkout_on_annotation_steps(docs) {
-        findings.push(f.clone())
-    }
     let scan = match repo_ctx.scan_context.clone() {
         .Some(s) => s,
         .None => RepositoryScanContext.new(repo_root)
     }
-    for rel in ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", "package.json", ".node-version", ".nvmrc", ".npmrc"] {
+    for rel in ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml", "package.json", "Makefile", ".node-version", ".nvmrc", ".npmrc"] {
         let candidate = if repo_root.len() == 0 || repo_root == "." {
             rel.clone()
         } else {
@@ -752,6 +743,15 @@ fn cli_scan_buildkite_docs(
             let text = std.sys.Fs.read_text(candidate) ?? { continue }
             let _ = scan.text_cache.insert(rel.clone(), text)
         }
+    }
+    for f in collect_buildkite_parallelism_without_test_splitting_with_scan(docs, .Some(scan.clone())) {
+        findings.push(f.clone())
+    }
+    for f in collect_missing_dependency_cache_buildkite(docs) {
+        findings.push(f.clone())
+    }
+    for f in collect_buildkite_skip_checkout_on_annotation_steps(docs) {
+        findings.push(f.clone())
     }
     for f in collect_buildkite_missing_cancel_on_build_failing(docs, .Some(scan.clone())) {
         findings.push(f.clone())
@@ -967,6 +967,9 @@ priv fn cli_scan_paths(
     let prefetch_task = fork { sa_run_disk_plan(prefetch_plan) }
     preload_compose_inputs(mut scan0, workflows)
     context0.all_workflows = workflows.clone()
+    scan0.circleci_docs = circleci_docs.clone()
+    scan0.gitlab_docs = gitlab_docs.clone()
+    scan0.buildkite_docs = buildkite_docs.clone()
     let context = finish_repository_context_with_mode(
         move context0,
         move scan0,
@@ -1019,9 +1022,6 @@ priv fn cli_scan_paths(
     let scan_opt: Option<RepositoryScanContext> = std.mem.replace<Option<RepositoryScanContext>>(mut context.scan_context, .None)
     match scan_opt {
         .Some(scan) => {
-            scan.circleci_docs = circleci_docs.clone()
-            scan.gitlab_docs = gitlab_docs.clone()
-            scan.buildkite_docs = buildkite_docs.clone()
             if !workflow_only {
                 let target_warnings: Vec<AnalysisWarning> = Vec.new()
                 let targets = rdcx_collect_scan_targets(

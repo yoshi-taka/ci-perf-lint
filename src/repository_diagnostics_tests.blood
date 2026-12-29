@@ -21,6 +21,29 @@ fn rd_test_ctx(files: Vec<(str, str)>) -> RuleContext {
     ctx
 }
 
+test "package signals count duplicate lint-staged properties once using the last value" {
+    let (pkg, _) = parse_package_json_strict_object("{\"lint-staged\":{\"*.ts\":1,\"*.js\":2,\"*.ts\":3}}")
+    let .Map(entries) = (pkg ?? .Null).get("lint-staged") ?? .Null else { assert false; return }
+    assert entries.len() == 2
+    assert entries[0].key == "*.ts"
+    assert entries[0].value is .Int(3)
+}
+
+test "Ruby version file needs a dotted version before overriding a Gemfile range" {
+    assert rsc_ruby_version_file("3\n").is_empty()
+    assert rsc_ruby_version_file("3true2").is_empty()
+    assert rsc_ruby_version_file("3\nruby-3.2.3-p1\n") == "3.2.3"
+    assert rsc_ruby_version_file("ruby-3.4") == "3.4"
+}
+
+test "node run package evidence uses the same exact npmrc keys as workflow evidence" {
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert(".npmrc", "ignore-scripts = true\n//registry.example/:_authToken=fake\n")
+    assert pnr_npm_compat_evidence(scan, "package.json", Map.new()).contains("npmrc files `.npmrc`")
+    let _ = scan.text_cache.insert(".npmrc", "ignore-scripts=true\n")
+    assert pnr_npm_compat_evidence(scan, "package.json", Map.new()).contains("npmrc settings `ignore-scripts`")
+}
+
 test "gradle parallel repository diagnostic flags multi-module build" {
     provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let ctx = rd_test_ctx([
@@ -225,6 +248,25 @@ test "explicit import extension diagnostic flags extensionless relative imports"
             )
             ctx2.scan_context = .Some(scan2)
             assert collect_prefer_explicit_import_extensions(ctx2).len() == 1
+        }
+    }
+}
+
+test "either Material UI v4 dependency enables both root imports exactly once" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        for deps in ["\"@material-ui/core\":\"4\"", "\"@material-ui/icons\":\"4\"", "\"@material-ui/core\":\"4\",\"@material-ui/icons\":\"4\""] {
+            let ctx = RuleContext.new()
+            ctx.primary_workflow_path = .Some(".github/workflows/ci.yml")
+            let scan = RepositoryScanContext.new(".")
+            let _ = scan.known_paths.insert("package.json")
+            let _ = scan.text_cache.insert("package.json", "{\"dependencies\":{$deps}}")
+            let _ = scan.known_paths.insert("src/a.ts")
+            let _ = scan.text_cache.insert("src/a.ts", "import { Add } from '@material-ui/icons';\nimport { Button } from '@material-ui/core';\nimport Edit from '@material-ui/icons/Edit';")
+            ctx.scan_context = .Some(scan)
+            let findings = collect_direct_import_repository_diagnostics(ctx)
+            assert findings.len() == 2
+            assert findings[0].rule_id == "prefer-direct-material-ui-v4-imports"
+            assert findings[1].rule_id == "prefer-direct-material-ui-v4-imports"
         }
     }
 }
@@ -999,25 +1041,25 @@ test "webpack latest patch and MSW 2 memory-fix diagnostics" {
     ctx.primary_workflow_path = .Some(".github/workflows/ci.yml")
     let wp4 = RepositoryScanContext.new(".")
     let _ = wp4.known_paths.insert("package.json")
-    let _ = wp4.text_cache.insert("package.json", "{\"devDependencies\":{\"webpack\":\"^4.46.0\"}}")
+    let _ = wp4.text_cache.insert("package.json", "{\"devDependencies\":{\"webpack\":\"~4.46.0\"}}")
     ctx.scan_context = .Some(wp4)
     let f4 = collect_recommend_webpack_4_latest_patch(ctx)
     assert f4.len() == 1
     assert f4[0].rule_id == "recommend-webpack-4-latest-patch"
     assert f4[0].scope == .Some(.Repository)
     assert f4[0].score == 30
-    assert f4[0].message == "webpack ^4.46.0 is declared below 4.47."
+    assert f4[0].message == "webpack ~4.46.0 is declared below 4.47."
     assert collect_recommend_webpack_5_latest_patch(ctx).len() == 0
 
     let wp5 = RepositoryScanContext.new(".")
     let _ = wp5.known_paths.insert("package.json")
-    let _ = wp5.text_cache.insert("package.json", "{\"devDependencies\":{\"webpack\":\"^5.52.0\"}}")
+    let _ = wp5.text_cache.insert("package.json", "{\"devDependencies\":{\"webpack\":\"~5.52.0\"}}")
     ctx.scan_context = .Some(wp5)
     let f5 = collect_recommend_webpack_5_latest_patch(ctx)
     assert f5.len() == 1
     assert f5[0].rule_id == "recommend-webpack-5-latest-patch"
     assert f5[0].score == 35
-    assert f5[0].message == "webpack ^5.52.0 is declared below 5.53."
+    assert f5[0].message == "webpack ~5.52.0 is declared below 5.53."
     assert collect_recommend_webpack_4_latest_patch(ctx).len() == 0
 
     let msw = RepositoryScanContext.new(".")
@@ -1565,6 +1607,12 @@ test "Testcontainers Node fixed sleep diagnostic detects awaited padding" {
     ctx.scan_context = .Some(clean)
     assert collect_testcontainers_node_fixed_sleep_after_start(ctx).len() == 0
     }
+}
+
+test "Testcontainers import requires complete dotted package components" {
+    assert jtr_imported_container_types("import org.testcontainers.c/ntainers.GenericContainer;").is_empty()
+    assert jtr_imported_container_types("import org.testcontainers..GenericContainer;").is_empty()
+    assert jtr_imported_container_types("import org.testcontainers.containers.GenericContainer;").len() == 1
 }
 
 test "Testcontainers Java fixed sleep and shared lifecycle diagnostics" {

@@ -190,10 +190,9 @@ fn yd_raw_start_byte(d: YamlDoc, id: yaml.NodeId) -> u64 {
     doc.source_start(yd_local_id(id))
 }
 
-/// Whether a raw scalar key is a YAML merge directive: plain `<<` without a
-/// tag, or any scalar explicitly tagged `!!merge`. Quoted or `!!str` `<<`
-/// stays an ordinary key.
-fn yd_key_is_merge(d: YamlDoc, raw_key_id: yaml.NodeId) -> bool {
+/// Whether a raw scalar key is a YAML merge directive in the current policy.
+/// Quoted or `!!str` `<<` stays an ordinary key.
+fn yd_key_is_merge(d: YamlDoc, raw_key_id: yaml.NodeId, allow_plain: bool) -> bool {
     let slot = yd_slot_of(raw_key_id)
     let doc = yd_doc_of(d, slot)
     let local = yd_local_id(raw_key_id)
@@ -202,10 +201,11 @@ fn yd_key_is_merge(d: YamlDoc, raw_key_id: yaml.NodeId) -> bool {
         .Some(tb) => {
             let tag = std.bytes.to_str(tb) ?? ""
             return tag == "tag:yaml.org,2002:merge"
+                && (!yd_schema11_of(d, slot) || doc.as_str(local) == .Some("<<"))
         }
         .None => {}
     }
-    if doc.scalar_style(local) != .Plain { return false }
+    if !allow_plain || doc.scalar_style(local) != .Plain { return false }
     (doc.as_str(local) ?? "") == "<<"
 }
 
@@ -353,6 +353,54 @@ fn yd_parse_legacy_float(doc: yaml.Doc, local: yaml.NodeId, text: str) -> Option
     }
 }
 
+/// YAML 1.1 sexagesimal numbers: only the last group may have a fraction.
+fn yd_parse_legacy_time(text: str, fractional: bool) -> Option<f64> {
+    let end = text.len()
+    if end == 0u64 { return .None }
+    let negative = text.byte(0u64) == 45u8
+    let pos = if negative || text.byte(0u64) == 43u8 { 1u64 } else { 0u64 }
+    if pos == end || text.byte(pos) < 48u8 || text.byte(pos) > 57u8 { return .None }
+    let value: f64 = 0.0
+    while pos < end && text.byte(pos) != 58u8 {
+        let b = text.byte(pos)
+        if b != 95u8 {
+            if b < 48u8 || b > 57u8 { return .None }
+            value = value * 10.0 + (b - 48u8).to_f64()
+        }
+        pos += 1u64
+    }
+    if pos == end { return .None }
+    while pos < end && text.byte(pos) == 58u8 {
+        pos += 1u64
+        let start = pos
+        let group = 0u8
+        while pos < end && pos - start < 2u64 {
+            let b = text.byte(pos)
+            if b < 48u8 || b > 57u8 { break }
+            group = group * 10u8 + b - 48u8
+            pos += 1u64
+        }
+        if pos == start || group >= 60u8 { return .None }
+        value = value * 60.0 + group.to_f64()
+    }
+    if fractional {
+        if pos == end || text.byte(pos) != 46u8 { return .None }
+        pos += 1u64
+        let scale: f64 = 0.1
+        while pos < end {
+            let b = text.byte(pos)
+            if b != 95u8 {
+                if b < 48u8 || b > 57u8 { return .None }
+                value += (b - 48u8).to_f64() * scale
+                scale *= 0.1
+            }
+            pos += 1u64
+        }
+    }
+    if pos != end { return .None }
+    .Some(if negative { -value } else { value })
+}
+
 fn yd_scalar_value_resolved(d: YamlDoc, resolved: yaml.NodeId) -> YamlValue {
     let slot = yd_slot_of(resolved)
     let doc = yd_doc_of(d, slot)
@@ -366,7 +414,7 @@ fn yd_scalar_value_resolved(d: YamlDoc, resolved: yaml.NodeId) -> YamlValue {
             return .Str(text.clone())
         }
         if tag == "tag:yaml.org,2002:merge" {
-            return .Str("<<")
+            return .Str(if schema11 { text.clone() } else { "<<" })
         }
         if tag == "tag:yaml.org,2002:null" {
             if yd_is_null_text_schema(text, schema11) { return .Null }
@@ -383,13 +431,19 @@ fn yd_scalar_value_resolved(d: YamlDoc, resolved: yaml.NodeId) -> YamlValue {
         if tag == "tag:yaml.org,2002:int" {
             if schema11 {
                 if yd_parse_legacy_int(text) is .Some(v) { return .Int(v) }
+                if yd_parse_legacy_time(text, false) is .Some(v) { return .Float(v) }
                 return .Str(text.clone())
             }
             if doc.as_i64(local) is .Some(v) { return .Int(v) }
             return .Str(text.clone())
         }
         if tag == "tag:yaml.org,2002:float" {
+            // An explicit float tag does not promote an integer scalar.
+            if !text.contains(".") && !text.contains("e") && !text.contains("E") {
+                return .Str(text.clone())
+            }
             if schema11 {
+                if yd_parse_legacy_time(text, true) is .Some(v) { return .Float(v) }
                 if yd_parse_legacy_float(doc, local, text) is .Some(v) { return .Float(v) }
                 return .Str(text.clone())
             }
@@ -404,6 +458,10 @@ fn yd_scalar_value_resolved(d: YamlDoc, resolved: yaml.NodeId) -> YamlValue {
         if yd_is_null_text_schema(text, true) { return .Null }
         if yd_legacy_bool(text) is .Some(b) { return .Bool(b) }
         if yd_parse_legacy_int(text) is .Some(v) { return .Int(v) }
+        if text.contains(":") {
+            if yd_parse_legacy_time(text, false) is .Some(v) { return .Float(v) }
+            if yd_parse_legacy_time(text, true) is .Some(v) { return .Float(v) }
+        }
         if yd_parse_legacy_float(doc, local, text) is .Some(v) { return .Float(v) }
         return .Str(text.clone())
     }
@@ -558,7 +616,7 @@ fn yd_same_scalar_key_merge(a: YdKeyInfo, b: YdKeyInfo) -> bool {
 /// Duplicate-key scan matching the TS parser's two stages: source signatures
 /// (style + decoded source, ignoring tags) and resolved scalar values. Maps
 /// with merge directives in merge mode use the reclassified non-merge check.
-fn yd_scan_duplicate(d: YamlDoc, raw_node_id: yaml.NodeId, merge_enabled: bool) -> Option<u64> {
+priv fn yd_scan_duplicate(d: YamlDoc, raw_node_id: yaml.NodeId, merge_enabled: bool, allow_plain_merge: bool) -> Option<u64> {
     let kind = yd_raw_kind(d, raw_node_id)
     if kind == .Map {
         let local = yd_local_id(raw_node_id)
@@ -569,7 +627,7 @@ fn yd_scan_duplicate(d: YamlDoc, raw_node_id: yaml.NodeId, merge_enabled: bool) 
         while i < count {
             if yd_raw_pair_key(d, raw_node_id, i) is .Some(k) {
                 if yd_raw_kind(d, k) == .Map || yd_raw_kind(d, k) == .Seq {
-                    match yd_scan_duplicate(d, k, merge_enabled) {
+                    match yd_scan_duplicate(d, k, merge_enabled, allow_plain_merge) {
                         .Some(off) => return .Some(off)
                         .None => {}
                     }
@@ -577,7 +635,7 @@ fn yd_scan_duplicate(d: YamlDoc, raw_node_id: yaml.NodeId, merge_enabled: bool) 
             }
             if yd_raw_pair_value(d, raw_node_id, i) is .Some(v) {
                 if yd_raw_kind(d, v) == .Map || yd_raw_kind(d, v) == .Seq {
-                    match yd_scan_duplicate(d, v, merge_enabled) {
+                    match yd_scan_duplicate(d, v, merge_enabled, allow_plain_merge) {
                         .Some(off) => return .Some(off)
                         .None => {}
                     }
@@ -590,7 +648,7 @@ fn yd_scan_duplicate(d: YamlDoc, raw_node_id: yaml.NodeId, merge_enabled: bool) 
             let j = 0u64
             while j < count {
                 if yd_raw_pair_key(d, raw_node_id, j) is .Some(k) {
-                    if yd_key_is_merge(d, k) {
+                    if yd_key_is_merge(d, k, allow_plain_merge) {
                         mut_has_merge = true
                         break
                     }
@@ -606,7 +664,7 @@ fn yd_scan_duplicate(d: YamlDoc, raw_node_id: yaml.NodeId, merge_enabled: bool) 
             let .Some(raw_key) = key_opt else { continue }
             if yd_raw_kind(d, raw_key) != .Scalar { continue }
             if merge_enabled && mut_has_merge {
-                if yd_key_is_merge(d, raw_key) { continue }
+                if yd_key_is_merge(d, raw_key, allow_plain_merge) { continue }
                 let info = yd_key_info(d, raw_key)
                 let s = 0u64
                 let mut_dup = false
@@ -621,7 +679,7 @@ fn yd_scan_duplicate(d: YamlDoc, raw_node_id: yaml.NodeId, merge_enabled: bool) 
                 if mut_dup { return .Some(yd_raw_start_byte(d, raw_key)) }
                 seen.push(info)
             } else {
-                if d.schema11 && yd_key_is_merge(d, raw_key) { continue }
+                if d.schema11 && yd_key_is_merge(d, raw_key, allow_plain_merge) { continue }
                 let info = yd_key_info(d, raw_key)
                 let s = 0u64
                 let mut_dup = false
@@ -651,7 +709,7 @@ fn yd_scan_duplicate(d: YamlDoc, raw_node_id: yaml.NodeId, merge_enabled: bool) 
         while i < count {
             if yd_raw_at_index(d, raw_node_id, i) is .Some(item) {
                 if yd_raw_kind(d, item) == .Map || yd_raw_kind(d, item) == .Seq {
-                    match yd_scan_duplicate(d, item, merge_enabled) {
+                    match yd_scan_duplicate(d, item, merge_enabled, allow_plain_merge) {
                         .Some(off) => return .Some(off)
                         .None => {}
                     }
@@ -708,6 +766,7 @@ fn yd_empty_info() -> YdInfo {
 
 struct YdValCtx {
     merge_enabled: bool,
+    allow_plain_merge: bool,
     work: u64,
     memo: Map<str, YdInfo>,
     active: Set<str>,
@@ -788,7 +847,7 @@ fn yd_validate_node(
             let .Some(raw_key) = raw_key_opt else { continue }
             let .Some(raw_val) = raw_val_opt else { continue }
             let key_info = yd_validate_node(d, raw_key, depth + 1u64, mut ctx)?
-            if yd_key_is_merge(d, raw_key) {
+            if yd_key_is_merge(d, raw_key, ctx.allow_plain_merge) {
                 changed = true
                 if !ctx.merge_enabled {
                     fail yd_ref_err(
@@ -974,7 +1033,7 @@ fn yd_resolved_entries(d: YamlDoc, id: yaml.NodeId) -> Option<view Vec<YdEntry>>
     d.extra_resolved_maps[slot.to_u64() - 1u64].get_view(key)
 }
 
-fn yd_has_references(d: YamlDoc) -> bool {
+fn yd_has_references(d: YamlDoc, allow_plain_merge: bool) -> bool {
     let i = 0u32
     while i.to_u64() < d.doc.node_count() {
         let id = yaml.NodeId { idx: i }
@@ -983,7 +1042,7 @@ fn yd_has_references(d: YamlDoc) -> bool {
             .Map => {
                 let key = d.doc.first_child(id)
                 while key is .Some(k) {
-                    if yd_key_is_merge(d, k) { return true }
+                    if yd_key_is_merge(d, k, allow_plain_merge) { return true }
                     if d.doc.next_child(id, k) is .Some(v) {
                         key = d.doc.next_child(id, v)
                     } else {
@@ -1004,25 +1063,57 @@ pub fn YamlDoc.parse(text: str) -> YamlDoc fails { yaml.Error } {
     // aliases and merge keys here, matching the TS `parseCiYaml` resolved view,
     // while platform-specific CI parsing still uses `parse_ci` with its own
     // merge policy.
-    YamlDoc.parse_ci(text, true)?
+    yd_parse_reference_document(text, .Enabled)?
 }
 
 pub fn YamlDoc.parse_ci(text: str, allow_merge_duplicates: bool) -> YamlDoc fails { yaml.Error } {
+    let policy = if allow_merge_duplicates { YdMergePolicy.Enabled } else { YdMergePolicy.Rejected }
+    yd_parse_reference_document(text, policy)?
+}
+
+/// Compose readers use YAML's schema-default merge handling: an untagged
+/// plain `<<` is an ordinary key in 1.2 and a merge key in 1.1.
+pub fn YamlDoc.parse_schema_defaults(text: str) -> YamlDoc fails { yaml.Error } {
+    yd_parse_reference_document(text, .SchemaDefault)?
+}
+
+@derive(Copy, Eq)
+enum YdMergePolicy {
+    Enabled,
+    Rejected,
+    SchemaDefault,
+}
+
+priv fn yd_parse_reference_document(text: str, policy: YdMergePolicy) -> YamlDoc fails { yaml.Error } {
     let schema11 = yd_schema_is_11(text)
+    let allow_plain_merge = policy != .SchemaDefault || schema11
+    let allow_merge_duplicates = policy == .Enabled || (policy == .SchemaDefault && schema11)
     // Keep a syntax limit even when the CI reference pass has nothing to do.
-    let parsed = yaml.parse_with(text, yaml.Options { max_depth: 258u64 })?
+    let options = yaml.Options { max_depth: 258u64, ci_compat: true }
+    let parsed = yaml.parse_with(text, options)?
+    for (id, start, end) in parsed.scalar_tag_spans() {
+        let .Some(tag) = parsed.tag(id) else { continue }
+        if (std.bytes.to_str(tag) ?? "") == "tag:yaml.org,2002:timestamp"
+            && yd_timestamp_iso(parsed.as_str(id) ?? "") is .None
+        {
+            let err = yd_error_at(text, .Syntax, start, "!!timestamp expects a date, starting with yyyy-mm-dd")
+            err.end_offset = end
+            fail err
+        }
+    }
     let mut_doc = YamlDoc.from_parsed(parsed, text, schema11)
     let root_opt = mut_doc.root()
     let .Some(root) = root_opt else { return mut_doc }
-    match yd_scan_duplicate(mut_doc, root, allow_merge_duplicates) {
+    match yd_scan_duplicate(mut_doc, root, allow_merge_duplicates, allow_plain_merge) {
         .Some(off) => {
             fail yd_error_at(text, .DuplicateKey, off, "duplicate mapping key")
         }
         .None => {}
     }
-    if !yd_has_references(mut_doc) { return mut_doc }
+    if !yd_has_references(mut_doc, allow_plain_merge) { return mut_doc }
     let mut_ctx = YdValCtx {
-        merge_enabled: allow_merge_duplicates,
+        merge_enabled: policy != .Rejected,
+        allow_plain_merge,
         work: 0u64,
         memo: Map.new(),
         active: Set.new(),
@@ -1064,7 +1155,7 @@ pub fn YamlDoc.parse_strict(text: str) -> YamlDoc fails { yaml.Error } {
     let doc = YamlDoc.from_parsed(parsed, text, schema11)
     match doc.root() {
         .Some(root) => {
-            match yd_scan_duplicate(doc, root, false) {
+            match yd_scan_duplicate(doc, root, false, schema11) {
                 .Some(off) => {
                     fail yd_error_at(text, .DuplicateKey, off, "duplicate mapping key")
                 }
@@ -1307,6 +1398,11 @@ pub fn YamlDoc.scalar_string(d: YamlDoc, id: yaml.NodeId) -> Option<str> {
     let resolved = d.node(id)
     if yd_raw_kind(d, resolved) != .Scalar || yd_resolved_timestamp(d, resolved) is .Some(_) {
         return .None
+    }
+    // An explicit binary scalar's source is base64 text, but its value is bytes.
+    let doc = yd_doc_of(d, yd_slot_of(resolved))
+    if doc.tag(yd_local_id(resolved)) is .Some(tag) {
+        if (std.bytes.to_str(tag) ?? "") == "tag:yaml.org,2002:binary" { return .None }
     }
     match yd_scalar_value_resolved(d, resolved) {
         .Str(value) => .Some(value.clone()),

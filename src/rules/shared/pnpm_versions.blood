@@ -43,7 +43,8 @@ fn digits_u64(s: str) -> Option<u64> {
         if b < 48 || b > 57 {
             return .None
         }
-        n = n * 10 + (b - 48).to_u64()
+        // All values above the milestone compare equally; avoid overflow on long pins.
+        if n < 1_000_000 { n = n * 10 + (b - 48).to_u64() }
         i += 1
     }
     .Some(n)
@@ -70,7 +71,7 @@ fn is_hex(s: str) -> bool {
 
 /// `^v?(\d+)(?:\.(\d+|x|\*)(?:\.(\d+|x|\*))?)?(?:\+sha(?:224|256|384|512)\.[a-f0-9]+)?$`
 fn parse_pnpm_version(text: str) -> Option<(u64, Option<u64>)> {
-    let s = text.trim()
+    let s = ascii_lower(text.trim())
     let i: u64 = 0
     if i < s.len() && (s.byte(i) == 118 || s.byte(i) == 86) {
         i += 1
@@ -94,14 +95,18 @@ fn parse_pnpm_version(text: str) -> Option<(u64, Option<u64>)> {
             return .None
         }
         let seg = s[seg_start..i]
-        minor = if is_wildcard(seg) { .None } else { digits_u64(seg) }
+        if !is_wildcard(seg) {
+            minor = digits_u64(seg)
+            if minor.is_none() { return .None }
+        }
         if i < s.len() && s.byte(i) == 46 {
             i += 1
             let patch_start = i
             while i < s.len() && ((s.byte(i) >= 48 && s.byte(i) <= 57) || s.byte(i) == 120 || s.byte(i) == 88 || s.byte(i) == 42) {
                 i += 1
             }
-            if i == patch_start {
+            let patch = s[patch_start..i]
+            if !is_wildcard(patch) && digits_u64(patch).is_none() {
                 return .None
             }
         }

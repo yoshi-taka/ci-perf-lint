@@ -1,5 +1,12 @@
 namespace actions_performance_lint
 
+test "Buildkite implicit null label keeps its location before a trailing comment" {
+    let source = "steps:\n  - label: # annotation\n    plugins:\n      - test-summary#v1.0: {}\n"
+    let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
+    assert doc.steps[0].label_line == 2
+    assert doc.steps[0].label_column == 12
+}
+
 test "Buildkite command arrays and labels retain TypeScript selection rules" {
     let source = "steps:\n  - label: 123\n    name: ignored\n    id: nested\n    command: [[npm ci]]\n  - label: ''\n    key: blank\n    command: echo ready\n    commands:\n      - docker build --no-cache .\n  - key: fallback\n    command: []\n    commands:\n      - docker build --no-cache .\n"
     let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
@@ -49,6 +56,25 @@ test "Buildkite command reference tracing follows Makefiles and shell scripts" {
     assert script_trace.delegates
     assert !script_trace.unresolved
     assert script_trace.text.contains("npm run lint")
+}
+
+test "Buildkite parallelism recognizes splits in delegated commands and explicit flags" {
+    let source = "steps:\n  - {label: Shell, command: .buildkite/steps/tests.sh, parallelism: 2}\n  - {label: Make, command: make shard, parallelism: 2}\n  - {label: Package, command: npm run shard, parallelism: 2}\n  - {label: Explicit, command: test-runner --splits, parallelism: 2}\n  - {label: Unrelated, command: echo notbktec, parallelism: 2}\n  - {label: Missing, command: ./missing.sh, parallelism: 2}\n  - {label: Windows, command: 'bash .buildkite\\steps\\tests.sh', parallelism: 2}\n  - {label: Mixed, command: 'bash .buildkite\\steps\\tests.sh && .buildkite/steps/tests.sh', parallelism: 2}\n"
+    let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
+    let docs = Vec.new()
+    docs.push(doc)
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert(".buildkite/steps/tests.sh", "pytest --shard=$$BUILDKITE_PARALLEL_JOB")
+    let _ = scan.text_cache.insert("Makefile", "shard:\n\tpytest --split\n")
+    let _ = scan.text_cache.insert("package.json", "{\"scripts\":{\"shard\":\"bktec run\"}}")
+    let findings = collect_buildkite_parallelism_without_test_splitting_with_scan(docs, .Some(scan))
+    assert findings.len() == 3
+    assert findings[0].message.contains("\"Unrelated\"")
+    assert findings[0].severity == .Warning
+    assert findings[1].message.contains("\"Missing\"")
+    assert findings[1].severity == .Suggestion
+    assert findings[2].message.contains("\"Windows\"")
+    assert findings[2].severity == .Suggestion
 }
 
 test "Buildkite docker-compose prebuild reads plugin config file" {

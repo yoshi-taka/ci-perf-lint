@@ -75,6 +75,40 @@ test "repository-propagation: UTF-16 member order drives similarity edges and sh
     }
 }
 
+test "repository-propagation: tied clusters follow workflow discovery order" {
+    provide { std.sys.SystemFs } {
+        let a_path = ".github/workflows/a.yml"
+        let z_path = ".github/workflows/Z.yml"
+        let a = prop_test_parse(prop_test_workflow_base(), a_path)?
+        let z = prop_test_parse(prop_test_workflow_base(), z_path)?
+        let a_finding = cli_ensure_workflow_source(prop_test_diag("missing-make-j-flag", a_path, 55))
+        let z_finding = cli_ensure_workflow_source(prop_test_diag("prefer-npm-ci", z_path, 60))
+        let ordered = cli_order_findings_for_report([a_finding, z_finding].to_vec(), Set.new())
+        let clusters = build_propagation_clusters(ordered, [a, z].to_vec(), "/repo")
+        assert clusters.len() == 2
+        assert clusters[0].rule_id == "missing-make-j-flag"
+        assert clusters[1].rule_id == "prefer-npm-ci"
+    }
+}
+
+test "strict actions priority breaks score ties by UTF-16 workflow order" {
+    let astral_path = ".github/workflows/🐔.yml"
+    let bmp_path = ".github/workflows/.yml"
+    let findings = [
+        prop_test_diag("missing-concurrency", ".github/workflows/a.yml", 58),
+        prop_test_diag("missing-concurrency", ".github/workflows/b.yml", 58),
+        prop_test_diag("missing-concurrency", bmp_path, 58),
+        prop_test_diag("missing-concurrency", astral_path, 58),
+    ].to_vec()
+    let strict_findings = cli_mode_filter_findings(findings, "strict")
+    let prioritized = cli_apply_limited_actions_priority(strict_findings)
+    let sorted = cli_sort_findings(mut prioritized)
+    assert sorted[2].workflow == astral_path
+    assert sorted[2].score == 88
+    assert sorted[3].workflow == bmp_path
+    assert sorted[3].score == 58
+}
+
 test "repository-propagation: clusters findings by ruleId across workflows" {
     provide { std.sys.SystemFs } {
         let wf1 = prop_test_parse(prop_test_workflow_node(), "node.yml")?

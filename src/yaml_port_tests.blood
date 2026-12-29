@@ -303,6 +303,99 @@ test "yaml port: multiple documents report the second document marker" {
     assert workflow_yaml_error_detail(source, err) == "Source contains multiple documents; please use YAML.parseAllDocuments() at line 3, column 1:\n\njobs: {}\n---\n^\n"
 }
 
+test "yaml port: scalar tags and YAML 1.1 sexagesimal values" {
+    let d = YamlDoc.parse_ci(
+        "%YAML 1.1\n---\nwhole: 1:23\nsigned: !!int '-1:02:03'\nfraction: !!float '1:02.5'\ninvalid: 1:60\nunresolved: !!float 12\n",
+        false,
+    )?
+    let root = d.root() ?? { assert false; return }
+    let raw = d.value(root)
+    let whole = raw.get("whole") ?? { assert false; return }
+    let signed = raw.get("signed") ?? { assert false; return }
+    let fraction = raw.get("fraction") ?? { assert false; return }
+    assert whole.same_scalar(.Float(83.0))
+    assert signed.same_scalar(.Float(-3723.0))
+    assert fraction.same_scalar(.Float(62.5))
+    assert raw.get("invalid") is .Some(.Str("1:60"))
+    assert raw.get("unresolved") is .Some(.Str("12"))
+    let core = YamlDoc.parse_ci("jobs: {!!float 12: {steps: []}}\n", false)?
+    let core_root = core.root() ?? { assert false; return }
+    let jobs = core.get(core_root, "jobs") ?? { assert false; return }
+    assert core.get(jobs, "12").is_some()
+}
+
+test "yaml port: compatibility tags, escaped pairs, and empty flow entries" {
+    let source = "jobs: {, \"\\uD83E\\uDD8A\": !unknown!hint {steps: [{run: npm install},, {run: !!binary YQ==}]},}\n"
+    let workflow = parse_workflow("/repo/.github/workflows/ci.yml", "/repo", source)?
+    assert workflow.jobs.len() == 1u64
+    assert workflow.jobs[0].id == "🦊"
+    assert workflow.jobs[0].steps.len() == 2u64
+    assert workflow.jobs[0].steps[0].run == .Some("npm install")
+    assert workflow.jobs[0].steps[1].run is .None
+}
+
+test "yaml port: parser warnings preserve the offending range and escape" {
+    let timestamp = "jobs: {}\nextra: &anchor !!timestamp yesterday\n"
+    let err = yp_err(timestamp, false) ?? { assert false; return }
+    assert workflow_yaml_error_detail(timestamp, err)
+        == "!!timestamp expects a date, starting with yyyy-mm-dd at line 2, column 16:\n\nextra: &anchor !!timestamp yesterday\n               ^^^^^^^^^^^\n"
+
+    let missing_colon = "jobs: {}\nextra broken\n"
+    let err = yp_err(missing_colon, false) ?? { assert false; return }
+    assert workflow_yaml_error_detail(missing_colon, err)
+        == "Implicit map keys need to be followed by map values at line 2, column 1:\n\njobs: {}\nextra broken\n^^^^^^^^^^^^\n"
+
+    let escape = "extra: \"\\q\"\n"
+    let err = yp_err(escape, false) ?? { assert false; return }
+    assert workflow_yaml_error_detail(escape, err)
+        == "Invalid escape sequence \\q at line 1, column 9:\n\nextra: \"\\q\"\n        ^\n"
+
+    let unclosed = "extra: 'oops\n"
+    let err = yp_err(unclosed, false) ?? { assert false; return }
+    assert workflow_yaml_error_detail(unclosed, err)
+        == "Missing closing 'quote at line 2, column 1:\n\nextra: 'oops\n\n^\n"
+}
+
+test "yaml port: reject raw controls in plain scalars and decode escaped commands" {
+    let source = "on: push\njobs:\n  ci:\n    runs-on: ubuntu-latest\n    steps:\n      - run: \"echo \\e[31mred\\e[0m\"\n"
+    let workflow = parse_workflow("/repo/.github/workflows/ci.yml", "/repo", source)?
+    assert workflow.jobs[0].steps[0].run == .Some("echo \u{001b}[31mred\u{001b}[0m")
+    for control in ["\u{0000}", "\u{0003}", "\u{001b}", "\u{007f}", "\u{0080}", "\u{ffff}"] {
+        assert yp_err("extra: a${control}b\n", false) is .Some(_)
+        assert yp_err("extra: a${control}b\n", true) is .Some(_)
+    }
+}
+
+test "yaml port: a bare CR before a split key reports a multiline implicit key" {
+    let source = "on: push\njobs:\n  ci:\n    steps:\n      - uses: pre\rpost\n        with:\n          a: b\n"
+    let err = yp_err(source, false) ?? { assert false; return }
+    assert workflow_yaml_error_detail(source, err)
+        == "Implicit keys need to be on a single line at line 6, column 1:\n\n      - uses: pre\rpost\n        with:\n^\n"
+    let valid = YamlDoc.parse_ci("a: hi\rb: ok\r", false)?
+    let root = valid.root() ?? { assert false; return }
+    assert valid.value(root).get("b") is .Some(.Str("ok"))
+}
+
+test "yaml port: schema-default reading keeps plain YAML 1.2 merge keys literal" {
+    let source = "x-db: &db {image: postgres:17}\nservices: {db: {<<: *db}, explicit: {!!merge <<: *db}}\n"
+    let d = YamlDoc.parse_schema_defaults(source)?
+    let root = d.root() ?? { assert false; return }
+    let services = d.get(root, "services") ?? { assert false; return }
+    let db = d.get(services, "db") ?? { assert false; return }
+    let explicit = d.get(services, "explicit") ?? { assert false; return }
+    assert d.get(db, "image") is .None
+    let literal = d.get(db, "<<") ?? { assert false; return }
+    assert d.value(literal).get("image") is .Some(.Str("postgres:17"))
+    assert d.value(explicit).get("image") is .Some(.Str("postgres:17"))
+
+    let legacy = YamlDoc.parse_schema_defaults("%YAML 1.1\n---\n$source")?
+    let root = legacy.root() ?? { assert false; return }
+    let services = legacy.get(root, "services") ?? { assert false; return }
+    let db = legacy.get(services, "db") ?? { assert false; return }
+    assert legacy.get(db, "<<") is .None
+    assert legacy.value(db).get("image") is .Some(.Str("postgres:17"))
+}
+
 test "yaml port: utf16 columns after astral characters and CRLF" {
     let src = "jobs:\n  b: {runs-on: ubuntu-latest, steps: [{name: \"🌟\", run: npm install}]}\n"
     let w = parse_workflow(".github/workflows/ci.yml", "", src)?

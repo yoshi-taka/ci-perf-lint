@@ -1,5 +1,11 @@
 namespace actions_performance_lint
 
+test "source audit retains imports before top-level for await loops" {
+    let parsed = source_audit_parse("bench/parse.ts", "import stream from './stream';\nfor await (const chunk of stream()) { consume(chunk) }")
+    assert !parsed.failed
+    assert parsed.imports.len() == 1
+}
+
 test "source audit lexer parses tight syntax and multiple declarations per line" {
     let audit = source_audit_parse(
         "a.ts",
@@ -41,6 +47,28 @@ test "source audit parses dynamic imports with trivia and rejects non-literal ar
     assert audit.imports[0].extensions
     assert audit.imports[1].source == "./tpl"
     assert audit.imports[1].extensions
+}
+
+test "source audit ignores private methods named import" {
+    let audit = source_audit_parse(
+        "src/a.js",
+        "class Loader {\n  #import(path) { return path; }\n  run() { this.#import('./decoy'); return import('./actual'); }\n}",
+    )
+    assert !audit.failed
+    assert audit.imports.len() == 1
+    assert audit.imports[0].source == "./actual"
+    assert audit.imports[0].dynamic
+}
+
+test "source audit ignores optional private import calls in template expressions" {
+    let audit = source_audit_parse(
+        "src/a.ts",
+        "class Loader {\n  #import(path: string) { return path; }\n  run(other: Loader | undefined) { return `$${other?.#import('./decoy')} $${import('./actual')}`; }\n}",
+    )
+    assert !audit.failed
+    assert audit.imports.len() == 1
+    assert audit.imports[0].source == "./actual"
+    assert audit.imports[0].dynamic
 }
 
 test "source audit uses the entire dynamic import argument in scripts and templates" {
@@ -90,6 +118,131 @@ test "source audit distinguishes import types in declarations and expressions fr
     assert audit.imports[0].source == "runtime-or"
     assert audit.imports[1].source == "runtime-field"
     assert audit.imports[2].source == "runtime-default"
+}
+
+test "source audit excludes import types in generic calls and nested annotations" {
+    let audit = source_audit_parse(
+        "a.tsx",
+        "const entry = loader<\n  typeof import('./call-type')\n>('module');\nconst value = loader<Map<string, import('./nested-type').Entry>>('module');\ndeclare const load: () => Promise<typeof import('./function-type')>;\nexport declare const entries: Record<string, import('./second-type').Entry>;\nconst view = <Box loader={loader<typeof import('./jsx-type')>('module')} />;\nimport('./runtime');\nconst factory = loader<typeof import('./instantiation-type')>;",
+    )
+    assert !audit.failed
+    assert audit.imports.len() == 1
+    assert audit.imports[0].source == "./runtime"
+    assert audit.imports[0].line == 8
+}
+
+test "source audit finds dynamic imports inside typed function and arrow bodies" {
+    let audit = source_audit_parse(
+        "a.ts",
+        "async function load(): Promise<unknown> {\n  const [value] = await Promise.all([\n    import('./function-body'),\n  ]);\n  return value;\n}\nconst arrow = async (): Promise<unknown> => import('./arrow-body');\nfunction shape(): { value: import('./return-type').Entry } { return value; }\nfunction create(): () => { value: import('./nested-return-type').Entry } { return make; }",
+    )
+    assert !audit.failed
+    assert audit.imports.len() == 2
+    assert audit.imports[0].source == "./function-body"
+    assert audit.imports[0].line == 3
+    assert audit.imports[0].column == 5
+    assert audit.imports[1].source == "./arrow-body"
+}
+
+test "source audit retains runtime import operands in JavaScript comparisons" {
+    let audit = source_audit_parse(
+        "a.js",
+        "const result = left < typeof import('./runtime') > (right);",
+    )
+    assert !audit.failed
+    assert audit.imports.len() == 1
+    assert audit.imports[0].source == "./runtime"
+}
+
+test "source audit retains runtime import operands in TypeScript comparisons" {
+    let audit = source_audit_parse(
+        "a.ts",
+        "const first = left < import('./runtime-call').then(f) > (right);\nconst second = left < await import('./runtime-await') > (right);\nconst third = left < import('./runtime-add') + 1 > (right);",
+    )
+    assert !audit.failed
+    assert audit.imports.len() == 3
+    assert audit.imports[0].source == "./runtime-call"
+    assert audit.imports[1].source == "./runtime-await"
+    assert audit.imports[2].source == "./runtime-add"
+}
+
+test "source audit rejects malformed module declarations without retaining earlier imports" {
+    for statement in [
+        "import",
+        "import { first }",
+        "import { first second } from './dep'",
+        "import { first as renamed:local } from './dep'",
+        "import { , first } from './dep'",
+        "import value, from './dep'",
+        "import * as ns, from './dep'",
+        "import { 'name' } from './dep'",
+        "import { first } fro './dep'",
+        "import './dep' const value = 1",
+        "export * './dep'",
+        "export { first second } from './dep'",
+        "export broken name = value",
+    ] {
+        let audit = source_audit_parse("src/a.js", "import './before';\n$statement")
+        assert audit.failed
+        assert audit.imports.len() == 0
+    }
+}
+
+test "source audit rejects invalid statement fragments and array entries" {
+    for statement in [
+        "name \"value\";",
+        "name other from './dep';",
+        "name { other };",
+        "name > other { value };",
+        "label: name { other };",
+        "const values = [first, name: value];",
+        "const value =",
+        "label:\u{1e} value;",
+    ] {
+        let audit = source_audit_parse("src/a.js", "import './before';\n$statement")
+        assert audit.failed
+        assert audit.imports.len() == 0
+    }
+}
+
+test "source audit keeps valid module variants labels and bracket expressions" {
+    let js = source_audit_parse(
+        "src/a.js",
+        "import source wasm from './wasm'\nimport defer * as dep from './deferred'\nimport first, { item as local, } from './mixed'\nexport { first as value }\nexport { item as exported, } from './reexport'\nlabel: { break label; }\nconst array = [flag ? one : two, { prop: value }]\nconst flag2 = (a in b) && c instanceof d\nfoo.import('./member');\nimport.meta.url;\nimport('./dynamic');",
+    )
+    assert !js.failed
+    assert js.imports.len() == 5
+    assert js.imports[0].source == "./wasm"
+    assert js.imports[4].source == "./dynamic"
+    let ts = source_audit_parse(
+        "src/a.ts",
+        "import service = Systems.Service;\nimport type Model = Systems.Model;\nexport type Tuple = [item: Model];\nexport { service };\nexport type * from './types';\nimport('./dynamic');",
+    )
+    assert !ts.failed
+    assert ts.imports.len() == 2
+    assert ts.imports[1].source == "./dynamic"
+}
+
+test "source audit accepts escaped identifiers and contextual TypeScript specifiers" {
+    let js = source_audit_parse(
+        "src/a.js",
+        "import { f\\u006frmat as local, \\u{61}ddDays } from 'date-fns';",
+    )
+    assert !js.failed
+    assert js.imports.len() == 1
+    assert js.imports[0].names.contains("format")
+    assert js.imports[0].names.contains("addDays")
+    let ts = source_audit_parse(
+        "src/a.ts",
+        "import type from from './only-types';\nimport {type as, type as as Alias, type as RuntimeAlias} from './mixed';\nexport {type as} from './reexport';",
+    )
+    assert !ts.failed
+    assert ts.imports.len() == 3
+    assert !ts.imports[0].extensions
+    assert ts.imports[1].extensions
+    assert ts.imports[1].names.len() == 1
+    assert ts.imports[1].names[0] == "type"
+    assert !ts.imports[2].extensions
 }
 
 test "source audit rejects unclosed JSX nodes rather than extracting their text as imports" {

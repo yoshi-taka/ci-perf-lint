@@ -25,7 +25,14 @@ pub fn job_has_timeout(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
         .Some(v) => match v {
             .Int(_) => true,
             .Float(_) => true,
-            .Str(s) => !s.trim().is_empty(),
+            .Str(s) => {
+                // The raw projection also serializes Date objects as ISO strings.
+                if s.trim().is_empty() { return false }
+                if workflow.doc.get(job.node, "timeout-minutes") is .Some(id) {
+                    return workflow.doc.scalar_string(id).is_some()
+                }
+                true
+            }
             _ => false
         },
         .None => false
