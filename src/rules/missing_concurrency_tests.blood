@@ -1,7 +1,27 @@
 namespace actions_performance_lint
 
-// skip_if gating is the engine's job (execute.ts, not ported yet), so these
-// tests call the rule check directly, as the TS rule tests do.
+test "missing-concurrency gate selects heavy workflows without concurrency" {
+    let pred = missing_concurrency_meta().skip_if ?? { assert false; return }
+    let jobs = "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci\n      - run: npm test\n"
+    let heavy = parse_workflow("ci.yml", "", "on: push\n$jobs")?
+    let bounded = parse_workflow("ci.yml", "", "on: push\nconcurrency: ci\n$jobs")?
+    let light = parse_workflow("ci.yml", "", "on: push\njobs:\n  greet:\n    steps:\n      - run: echo hi\n")?
+    assert !should_skip_for_workflow_doc(pred, heavy)
+    assert should_skip_for_workflow_doc(pred, bounded)
+    assert should_skip_for_workflow_doc(pred, light)
+}
+
+test "missing-concurrency scopes cancellation to validation jobs in mixed workflows" {
+    let w = parse_workflow(
+        "ci.yml", "",
+        "on: pull_request\njobs:\n  notify:\n    steps:\n      - uses: slackapi/slack-github-action@v1\n  test:\n    steps:\n      - run: npm test\n  build:\n    steps:\n      - run: npm run build\n  publish:\n    steps:\n      - run: npm publish\n",
+    )?
+    let ctx = RuleContext.new()
+    let findings = check_missing_concurrency(w, mut ctx)
+    assert findings.len() == 1
+    assert findings[0].why.contains("validation job(s) \"test\", \"build\" only")
+    assert findings[0].why.contains("side-effect-only job(s) \"notify\" send")
+}
 
 test "missing-concurrency flags push workflow without concurrency" {
     let w = parse_workflow(
@@ -16,6 +36,7 @@ test "missing-concurrency flags push workflow without concurrency" {
     assert findings[0].severity == .Warning
     assert findings[0].confidence == .High
     assert findings[0].score == 58
+    assert findings[0].why.contains("Superseded read-only checks")
     assert findings[0].location.line == 1
     assert findings[0].message.contains("no workflow-level or job-level concurrency")
 }

@@ -22,7 +22,37 @@ test "missing-timeout-minutes flags heavy PR job without timeout" {
     assert findings[0].severity == .Warning
     assert findings[0].confidence == .Medium
     assert findings[0].score == 28
+    assert findings[0].why.contains("hung or degraded job")
     assert findings[0].message.contains("Job \"build\" does not define job-level timeout-minutes")
+}
+
+test "missing-timeout-minutes separates release evidence from ordinary job names" {
+    for pair in ["Release|ci", "CI|nightly", "CI|deploy", "Deploy|ci", "Publish|ci"] {
+        let parts = pair.split("|")
+        let w = mtm_wf(
+            "name: ${parts[0]}\non: push",
+            "  ${parts[1]}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci\n      - run: npm run build\n",
+        )?
+        let findings = check_missing_timeout_minutes(w)
+        assert findings.len() == 1
+        assert findings[0].score == 34
+        assert findings[0].why.contains("hung release-like job")
+    }
+    let weak = mtm_wf("on: push", "  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n")?
+    assert check_missing_timeout_minutes(weak).len() == 0
+}
+
+test "missing-timeout-minutes distinguishes timed setup from timed build work" {
+    for step in ["run: date", "name: Build\n        run: echo hi", "name: Build\n        run: ./compile.sh", "name: Build\n        uses: example/compile@v1"] {
+        let w = mtm_wf(
+            "on: push",
+            "  build:\n    runs-on: ubuntu-latest\n    steps:\n      - $step\n        timeout-minutes: 5\n      - run: npm run build\n",
+        )?
+        let findings = check_missing_timeout_minutes(w)
+        assert findings.len() == 1
+        let timed_build = step.contains("compile")
+        assert findings[0].why.contains("already times out") == timed_build
+    }
 }
 
 test "missing-timeout-minutes warns when only a heavy step has a timeout" {
