@@ -33,6 +33,7 @@ pub fn RepositoryTextCache.new() -> RepositoryTextCache {
 pub struct RepositoryScanContext {
     pub repo_root: str
     pub warnings: Vec<AnalysisWarning>
+    pub docker_target_warnings: Vec<AnalysisWarning>
     pub package_json_values: Map<str, YamlValue>
     pub workspace_manifests: Vec<str>
     pub text_cache: Map<str, str>
@@ -56,6 +57,11 @@ pub struct RepositoryScanContext {
     /// Local ref count from `git for-each-ref` for refs/heads, refs/remotes, refs/tags.
     pub estimated_refs: Option<u64>
     pub workspace_manifests_ready: bool
+    pub workspace_discovery_warnings: Vec<AnalysisWarning>
+    pub python_project_dirs: Option<Vec<str>>
+    pub python_workspace_warnings: Vec<AnalysisWarning>
+    pub python_escaped_paths: Set<str>
+    pub python_config_warnings: Vec<AnalysisWarning>
     /// Root package.json dependency name -> declared spec.
     pub package_dep_specs: Map<str, str>
     pub package_dep_specs_ready: bool
@@ -104,6 +110,7 @@ pub fn RepositoryScanContext.new(repo_root: str) -> RepositoryScanContext {
     RepositoryScanContext {
         repo_root: normalized,
         warnings: Vec.new(),
+        docker_target_warnings: Vec.new(),
         package_json_values: Map.new(),
         workspace_manifests: Vec.new(),
         text_cache: Map.new(),
@@ -123,6 +130,11 @@ pub fn RepositoryScanContext.new(repo_root: str) -> RepositoryScanContext {
         estimated_files: .None,
         estimated_refs: .None,
         workspace_manifests_ready: false,
+        workspace_discovery_warnings: Vec.new(),
+        python_project_dirs: .None,
+        python_workspace_warnings: Vec.new(),
+        python_escaped_paths: Set.new(),
+        python_config_warnings: Vec.new(),
         package_dep_specs: Map.new(),
         package_dep_specs_ready: false,
         lock_versions_ready: false,
@@ -189,6 +201,68 @@ pub fn RepositoryScanContext.read_text_file_lines_or_warn(
     }
 }
 
+fn rsc_yaml_from_json(value: std.json.Value) -> YamlValue {
+    match value {
+        .Null => .Null,
+        .Bool { value: bool_value } => .Bool(bool_value),
+        .Number { value: number_value } => {
+            let raw = number_value.text.clone()
+            if raw.contains(".") || raw.contains("e") || raw.contains("E") {
+                .Float(std.num.parse_f64(raw) ?? 0.0)
+            } else {
+                let int_value = try { std.num.parse_i64(raw)? } catch { std.Overflow { .. } => 0i64, std.Malformed { .. } => 0i64 }
+                .Int(int_value)
+            }
+        }
+        .Str { value: string_value } => .Str(string_value.clone()),
+        .List { items } => {
+            let out: Vec<YamlValue> = Vec.new()
+            for item in std.buf.view_of(items) {
+                out.push(rsc_yaml_from_json(item))
+            }
+            .Seq(out)
+        }
+        .Object { keys, values } => {
+            let out: Vec<YamlPair> = Vec.new()
+            let ks = std.buf.view_of(keys)
+            let vs = std.buf.view_of(values)
+            let i: u64 = 0
+            while i < ks.len() && i < vs.len() {
+                out.push(YamlPair {
+                    key: ks[i].clone(),
+                    value: rsc_yaml_from_json(vs[i].clone()),
+                })
+                i += 1
+            }
+            .Map(out)
+        }
+    }
+}
+
+pub fn parse_package_json_strict_object(text: str) -> (Option<YamlValue>, Option<str>) {
+    let parsed = try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => .Null }
+    match parsed {
+        .Null => {
+            let trimmed = text.trim().clone()
+            if trimmed == "null" {
+                return ( .None, .Some("Expected a JSON object while collecting repository signals.") )
+            }
+            let detail = if trimmed.len() == 0 || trimmed == "[" {
+                "JSON Parse error: Unexpected EOF"
+            } else if trimmed.starts_with("{") {
+                "JSON Parse error: Expected '}'"
+            } else if trimmed == "tru" || trimmed == "true" {
+                "JSON Parse error: Unexpected identifier \"tru\""
+            } else {
+                "JSON Parse error: Unable to parse JSON string"
+            }
+            ( .None, .Some("Failed to parse JSON while collecting repository signals: $detail") )
+        }
+        .Object { .. } => ( .Some(rsc_yaml_from_json(parsed)), .None ),
+        _ => ( .None, .Some("Expected a JSON object while collecting repository signals.") )
+    }
+}
+
 pub fn parse_package_json_object_text(text: str) -> Option<YamlValue> {
     let doc = YamlDoc.parse(text) ?? { return .None }
     let .Some(root) = doc.root() else { return .None }
@@ -212,8 +286,8 @@ pub fn RepositoryScanContext.load_package_json(
     }
     if scan.cached_text(final_key) is .Some(cached) {
         let text = cached.clone()
-        let value = parse_package_json_object_text(text)
-        return PackageJsonEntry { path: resolved, text: .Some(text), value }
+        let parsed = parse_package_json_strict_object(text)
+        return PackageJsonEntry { path: resolved, text: .Some(text), value: parsed.0 }
     }
     let exists = scan.path_exists(resolved)
     if !exists {
@@ -223,11 +297,11 @@ pub fn RepositoryScanContext.load_package_json(
     match text_opt {
         .None => PackageJsonEntry { path: resolved, text: .None, value: .None }
         .Some(text) => {
-            let value = parse_package_json_object_text(text)
+            let parsed = parse_package_json_strict_object(text)
             PackageJsonEntry {
                 path: resolved,
                 text: .Some(text.clone()),
-                value,
+                value: parsed.0,
             }
         }
     }
@@ -659,177 +733,380 @@ pub fn RepositoryScanContext.find_root_file(
     .None
 }
 
-fn rsc_clean_workspace_pattern(pattern: str) -> str {
-    let cleaned = pattern.trim().clone()
-    let unquoted = if (cleaned.starts_with("\"") && cleaned.ends_with("\""))
-        || (cleaned.starts_with("'") && cleaned.ends_with("'"))
-    {
-        if cleaned.len() >= 2 { cleaned[1..cleaned.len() - 1].clone() } else { cleaned.clone() }
-    } else {
-        cleaned.clone()
-    }
-    let mut_clean = unquoted.trim().clone()
-    while mut_clean.starts_with("./") {
-        mut_clean = mut_clean[2..].clone()
-    }
-    while mut_clean.ends_with("/") {
-        mut_clean = mut_clean[..mut_clean.len() - 1].clone()
-    }
-    mut_clean
+pub struct WorkspaceGlobPattern {
+    pub pattern: str
+    pub root: str
+    pub max_depth: u64
 }
 
-fn rsc_collect_workspace_manifests_under(
-    scan: RepositoryScanContext,
-    relative_dir: str,
-    mut out: Vec<str>,
-) needs { std.sys.Fs } {
-    if relative_dir.len() > 0
-        && scan.path_exists(scan.resolve("${relative_dir}/package.json".clone()))
-    {
-        out.push("${relative_dir}/package.json".clone())
+pub struct WorkspaceDiscoveryResult {
+    pub paths: Vec<str>
+    pub warnings: Vec<AnalysisWarning>
+}
+
+fn ws_dir_only(pattern: str) -> bool {
+    if pattern.len() < 3 || pattern.byte(0) != 47 || pattern.byte(pattern.len() - 1) != 47 {
+        return false
     }
-    let abs = if relative_dir.len() == 0 {
-        scan.repo_root.clone()
+    let middle = pattern[1..pattern.len() - 1].clone()
+    middle.len() > 0 && !middle.contains("/")
+}
+
+fn ws_pattern_root(parts: Vec<str>) -> str {
+    let wildcard_index: Option<u64> = {
+        let mut_found: Option<u64> = .None
+        let i: u64 = 0
+        while i < parts.len() {
+            if parts[i].contains("*") {
+                mut_found = .Some(i)
+                break
+            }
+            i += 1
+        }
+        mut_found
+    }
+    let end = match wildcard_index {
+        .Some(index) => index
+        .None => parts.len()
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < end {
+        if i > 0 {
+            out.push("/")
+        }
+        out.push(parts[i].clone())
+        i += 1
+    }
+    if out.len() == 0 {
+        "."
     } else {
-        scan.resolve(relative_dir)
+        out
     }
-    let entries = std.sys.Fs.list(abs) ?? { return }
-    for entry in entries {
-        if entry.kind != .Dir || rsc_is_ignored_dir(entry.name) {
+}
+
+fn ws_pattern_parts(value: str) -> Vec<str> {
+    let mut_normalized = value.clone()
+    if mut_normalized.starts_with("./") {
+        mut_normalized = mut_normalized[2..].clone()
+    }
+    if mut_normalized.ends_with("/") && mut_normalized.len() > 0 {
+        mut_normalized = mut_normalized[..mut_normalized.len() - 1].clone()
+    }
+    mut_normalized.split("/")
+}
+
+fn ws_compile_pattern(pattern: str, excluded: bool) -> Option<Vec<WorkspaceGlobPattern>> {
+    let mut_normalized = pattern.clone()
+    if excluded && ws_dir_only(mut_normalized) {
+        mut_normalized = "**${mut_normalized}**"
+    }
+    if mut_normalized.len() == 0 || mut_normalized.len() > 4096 || mut_normalized.starts_with("/")
+        || mut_normalized.contains("!")
+    {
+        return .None
+    }
+    if mut_normalized.len() >= 2 && mut_normalized.byte(1) == 58u8 {
+        let first = mut_normalized.byte(0)
+        if (first >= 65u8 && first <= 90u8) || (first >= 97u8 && first <= 122u8) {
+            return .None
+        }
+    }
+    let expanded = source_package_expand_braces(mut_normalized)?
+    let out: Vec<WorkspaceGlobPattern> = Vec.new()
+    for value in expanded {
+        if !source_package_workspace_pattern_valid(value) {
+            return .None
+        }
+        let parts = ws_pattern_parts(value)
+        let mut_max_depth: u64 = parts.len()
+        for part in parts.clone() {
+            if part == "**" {
+                mut_max_depth = std.u64.MAX
+            }
+        }
+        out.push(WorkspaceGlobPattern {
+            pattern: value.clone(),
+            root: ws_pattern_root(parts),
+            max_depth: mut_max_depth,
+        })
+    }
+    .Some(out)
+}
+
+fn ws_part_matches(pattern_part: str, segment: str) -> bool {
+    if !pattern_part.starts_with(".") && segment.starts_with(".") {
+        return false
+    }
+    source_config_wildcard_segment(pattern_part, segment)
+}
+
+fn ws_match_parts(parts: Vec<str>, pi: u64, segs: Vec<str>, si: u64) -> bool {
+    if pi >= parts.len() {
+        return si >= segs.len()
+    }
+    let part = parts[pi]
+    if part == "**" {
+        let mut_j = si
+        loop {
+            if ws_match_parts(parts, pi + 1, segs, mut_j) {
+                return true
+            }
+            if mut_j >= segs.len() {
+                return false
+            }
+            if segs[mut_j].starts_with(".") {
+                return false
+            }
+            mut_j += 1
+        }
+    }
+    if si >= segs.len() {
+        return false
+    }
+    if !ws_part_matches(part, segs[si].clone()) {
+        return false
+    }
+    ws_match_parts(parts, pi + 1, segs, si + 1)
+}
+
+pub fn workspace_pattern_matches(pattern: WorkspaceGlobPattern, directory: str) -> bool {
+    let mut_dir = directory.clone()
+    while mut_dir.starts_with("./") {
+        mut_dir = mut_dir[2..].clone()
+    }
+    if mut_dir == "." || mut_dir.len() == 0 {
+        return false
+    }
+    if mut_dir.ends_with("/") {
+        mut_dir = mut_dir[..mut_dir.len() - 1].clone()
+    }
+    let parts = ws_pattern_parts(pattern.pattern)
+    let segs = mut_dir.split("/")
+    if ws_match_parts(parts, 0, segs, 0) {
+        return true
+    }
+    false
+}
+
+fn ws_broad_ignored_segment(segment: str) -> bool {
+    let ignored = "fixtures|__fixtures__|generated|__generated__|out|.output|.cache|.yarn|.pnpm|vendor|dist|build|.next|.turbo|coverage|.nuxt|target|.gradle|__pycache__|.venv|venv|.tox|.terraform"
+        .split("|")
+    for item in ignored {
+        if segment == item {
+            return true
+        }
+    }
+    false
+}
+
+struct WsStackItem {
+    directory: str
+    ancestors: Set<str>
+}
+
+fn ws_warn(mut warnings: Vec<AnalysisWarning>, source: str, message: str) {
+    warnings.push(AnalysisWarning.new(.ScanWarning, source, message))
+}
+
+fn ws_entry_is_dir(scan: RepositoryScanContext, file: str, kind: std.sys.FileKind) -> bool needs { std.sys.Fs } {
+    if kind == .Dir {
+        return true
+    }
+    if kind == .File {
+        return false
+    }
+    let resolved = std.sys.Fs.resolve(scan.resolve(file)) ?? { return false }
+    let stat_res = try std.sys.Fs.stat(resolved)
+    match stat_res {
+        .Ok(st) => return st.kind == .Dir,
+        .Err(_) => return false
+    }
+}
+
+fn ws_path_outside(root: str, relative: str) -> bool {
+    if relative.len() > 0 && relative.byte(0) == 47u8 {
+        return true
+    }
+    if relative.len() >= 2 && relative.byte(1) == 58u8 {
+        let first = relative.byte(0)
+        if (first >= 65u8 && first <= 90u8) || (first >= 97u8 && first <= 122u8) {
+            return true
+        }
+    }
+    relative == ".." || relative.starts_with("../")
+}
+
+priv fn ws_collect_manifest_files(
+    scan: RepositoryScanContext,
+    positive: Vec<WorkspaceGlobPattern>,
+    negative: Vec<WorkspaceGlobPattern>,
+    mut warnings: Vec<AnalysisWarning>,
+    manifest_name: str,
+    ignored_extra: Vec<str>,
+    broad_ignore: bool,
+    require_manifest: bool,
+) -> Vec<str> needs { std.sys.Fs } {
+    let ignored: Set<str> = Set.new()
+    let _ = ignored.insert(".git")
+    let _ = ignored.insert("node_modules")
+    for item in ignored_extra {
+        let _ = ignored.insert(item.clone())
+    }
+    let real_root = std.sys.Fs.resolve(scan.repo_root) ?? scan.repo_root.clone()
+    let candidates: Vec<str> = Vec.new()
+    let root_set: Set<str> = Set.new()
+    for pattern in positive.clone() {
+        let _ = root_set.insert(pattern.root.clone())
+    }
+    let roots: Vec<str> = Vec.new()
+    root_set.for_each { value => roots.push(value.clone()) }
+    roots.sort()
+    let mut_dirs: u64 = 0
+    for root in roots {
+        let mut_root_ignored = false
+        for part in root.split("/") {
+            if ignored.contains(part.clone()) {
+                mut_root_ignored = true
+            }
+        }
+        if mut_root_ignored {
             continue
         }
-        let child = if relative_dir.len() == 0 {
-            entry.name.clone()
-        } else {
-            "${relative_dir}/${entry.name}".clone()
-        }
-        rsc_collect_workspace_manifests_under(scan, child, mut out)
-    }
-}
-
-fn rsc_workspace_dirs(scan: RepositoryScanContext, pattern: str) -> Vec<str> needs { std.sys.Fs } {
-    let out: Vec<str> = Vec.new()
-    let cleaned = rsc_clean_workspace_pattern(pattern)
-    if cleaned.len() == 0 {
-        return out
-    }
-    if !cleaned.contains("*") {
-        let manifest = "${cleaned}/package.json"
-        if scan.path_exists(scan.resolve(manifest)) {
-            out.push(manifest)
-        }
-        return out
-    }
-    if cleaned.contains("**") {
-        let base = if cleaned == "**" {
-            ""
-        } else if cleaned.ends_with("/**") {
-            cleaned[..cleaned.len() - 3].clone()
-        } else if cleaned.ends_with("**") {
-            cleaned[..cleaned.len() - 2].clone()
-        } else {
-            let idx = cleaned.find("**") ?? 0
-            let prefix = cleaned[..idx].trim().clone()
-            if prefix.ends_with("/") {
-                prefix[..prefix.len() - 1].clone()
-            } else {
-                prefix
+        let stack: Vec<WsStackItem> = Vec.new()
+        stack.push(WsStackItem { directory: root.clone(), ancestors: Set.new() })
+        while stack.len() > 0 {
+            let item = match stack.try_pop() {
+                .Some(found) => found,
+                .None => break
             }
-        }
-        rsc_collect_workspace_manifests_under(scan, base, mut out)
-        return out
-    }
-    if cleaned.ends_with("/*") {
-        let base = cleaned[..cleaned.len() - 2].clone()
-        let dir = scan.resolve(base)
-        let entries = std.sys.Fs.list(dir) ?? { return out }
-        for entry in entries {
-            if entry.kind == .Dir && !rsc_is_ignored_dir(entry.name) {
-                let manifest = "${base}/${entry.name}/package.json"
-                if scan.path_exists(scan.resolve(manifest)) {
-                    out.push(manifest)
+            let directory = item.directory.clone()
+            let ancestors = item.ancestors.clone()
+            let mut_excluded = for pattern in negative {
+                if workspace_pattern_matches(pattern, directory) {
+                    break true
+                }
+            } else { false }
+            if mut_excluded {
+                continue
+            }
+            let abs_dir = scan.resolve(directory)
+            let resolved = std.sys.Fs.resolve(abs_dir) ?? ""
+            if resolved.len() == 0 {
+                continue
+            }
+            let relative = std.path.relative(real_root, resolved)
+            if ws_path_outside(real_root, relative) {
+                ws_warn(mut warnings, directory, "Workspace path outside the repository was skipped.")
+                continue
+            }
+            if ancestors.contains(resolved.clone()) {
+                continue
+            }
+            mut_dirs += 1
+            if mut_dirs > 20000u64 {
+                ws_warn(mut warnings, manifest_name, "Workspace discovery incomplete: directory traversal limit reached.")
+                let mut_out = candidates.clone()
+                mut_out.sort()
+                return mut_out
+            }
+            let next_ancestors = ancestors.clone()
+            let _ = next_ancestors.insert(resolved.clone())
+            let depth: u64 = if directory == "." || directory.len() == 0 {
+                0
+            } else {
+                directory.split("/").len()
+            }
+            let mut_descend = false
+            let mut_dir_matches = false
+            for pattern in positive {
+                if workspace_pattern_matches(pattern, directory) {
+                    mut_dir_matches = true
+                }
+                let root_prefix = if pattern.root == "." {
+                    true
+                } else {
+                    directory == pattern.root
+                        || directory.starts_with("${pattern.root}/")
+                        || pattern.root.starts_with("${directory}/")
+                }
+                if pattern.max_depth > depth && root_prefix {
+                    mut_descend = true
                 }
             }
-        }
-        return out
-    }
-    // Unsupported middle globs: fall back to exact directory when present.
-    let manifest = "${cleaned}/package.json"
-    if scan.path_exists(scan.resolve(manifest)) {
-        out.push(manifest)
-    }
-    out
-}
-
-fn rsc_pnpm_workspace_patterns(scan: RepositoryScanContext) -> Vec<str> needs { std.sys.Fs } {
-    let patterns: Vec<str> = Vec.new()
-    let text = match scan.cached_text("pnpm-workspace.yaml") {
-        .Some(t) => t,
-        .None => std.sys.Fs.read_text(scan.resolve("pnpm-workspace.yaml")) ?? { return patterns }
-    }
-    let in_packages = false
-    for raw in text.split("\n") {
-        let comment_idx = raw.find("#") ?? raw.len()
-        let no_comment = if comment_idx < raw.len() {
-            raw[..comment_idx].clone()
-        } else {
-            raw.clone()
-        }
-        let trimmed = no_comment.trim().clone()
-        if !in_packages {
-            if trimmed.starts_with("packages:") {
-                let inline = trimmed["packages:".len()..].trim().clone()
-                if inline.starts_with("[") && inline.ends_with("]") {
-                    let inside = inline[1..inline.len() - 1].clone()
-                    for part in inside.split(",") {
-                        let p = rsc_clean_workspace_pattern(part)
-                        if p.len() > 0 {
-                            patterns.push(p)
+            let entries = std.sys.Fs.list(scan.resolve(directory)) ?? { Vec.new() }
+            if require_manifest && mut_dir_matches {
+                let mut_has_manifest = false
+                for entry in entries.clone() {
+                    if entry.name == manifest_name && (entry.kind == .File || entry.kind == .Symlink) {
+                        mut_has_manifest = true
+                    }
+                }
+                if !mut_has_manifest {
+                    ws_warn(
+                        mut warnings,
+                        directory,
+                        "Workspace discovery incomplete: declared member has no ${manifest_name}.",
+                    )
+                }
+            }
+            let mut_sorted = entries.clone()
+            mut_sorted.sort_by { a, b =>
+                if a.name < b.name { .Less } else if a.name > b.name { .Greater } else { .Equal }
+            }
+            for entry in mut_sorted {
+                let file = if directory == "." || directory.len() == 0 {
+                    entry.name.clone()
+                } else {
+                    "${directory}/${entry.name}"
+                }
+                if entry.name == manifest_name
+                    && (entry.kind == .File || entry.kind == .Symlink)
+                {
+                    if file != manifest_name && mut_dir_matches {
+                        if !candidates.contains(file.clone()) {
+                            candidates.push(file.clone())
                         }
                     }
-                    return patterns
+                    continue
                 }
-                in_packages = true
+                if !mut_descend || ignored.contains(entry.name.clone()) {
+                    continue
+                }
+                if broad_ignore && root == "." && ws_broad_ignored_segment(entry.name) {
+                    continue
+                }
+                if ws_entry_is_dir(scan, file, entry.kind) {
+                    stack.push(WsStackItem {
+                        directory: file.clone(),
+                        ancestors: next_ancestors.clone(),
+                    })
+                }
             }
-            continue
-        }
-        if trimmed.len() == 0 {
-            continue
-        }
-        if trimmed.starts_with("- ") {
-            let p = rsc_clean_workspace_pattern(trimmed[2..].clone())
-            if p.len() > 0 {
-                patterns.push(p)
-            }
-            continue
-        }
-        if !trimmed.starts_with("-") {
-            break
         }
     }
-    patterns
+    let mut_out = candidates.clone()
+    mut_out.sort()
+    mut_out
 }
 
-pub fn RepositoryScanContext.workspace_package_json_paths(
-    scan: RepositoryScanContext,
-) -> Vec<str> needs { std.sys.Fs } {
-    if scan.workspace_manifests_ready || scan.workspace_manifests.len() > 0 {
-        return scan.workspace_manifests.clone()
-    }
-    let manifests: Vec<str> = Vec.new()
+pub fn ws_discover_package_json_paths(scan: RepositoryScanContext) -> WorkspaceDiscoveryResult needs { std.sys.Fs } {
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    let result: Vec<str> = Vec.new()
     if scan.path_exists(scan.resolve("package.json")) {
-        manifests.push("package.json")
+        result.push("package.json")
     }
     let patterns: Vec<str> = Vec.new()
-    let entry = scan.load_package_json("package.json")
-    match entry.value {
+    let mut_non_string = false
+    let root_entry = scan.load_package_json("package.json")
+    match root_entry.value {
         .Some(value) => {
             match value.get("workspaces") {
                 .Some(.Seq(items)) => {
                     for item in items {
                         match item {
                             .Str(s) => patterns.push(s.clone()),
-                            _ => {}
+                            _ => mut_non_string = true
                         }
                     }
                 }
@@ -840,35 +1117,411 @@ pub fn RepositoryScanContext.workspace_package_json_paths(
                             for item in items {
                                 match item {
                                     .Str(s) => patterns.push(s.clone()),
-                                    _ => {}
+                                    _ => mut_non_string = true
                                 }
                             }
                         }
-                        _ => {}
+                        _ => {
+                            ws_warn(mut warnings, "package.json", "Workspace discovery incomplete: invalid workspaces declaration.")
+                            return WorkspaceDiscoveryResult { paths: result, warnings }
+                        }
                     }
                 }
-                _ => {}
+                .Some(_) => {
+                    ws_warn(mut warnings, "package.json", "Workspace discovery incomplete: invalid workspaces declaration.")
+                    return WorkspaceDiscoveryResult { paths: result, warnings }
+                }
+                .None => {}
             }
         }
         .None => {}
     }
-    for pattern in rsc_pnpm_workspace_patterns(scan) {
-        patterns.push(pattern.clone())
-    }
-    for pattern in patterns {
-        let trimmed = pattern.trim().clone()
-        if trimmed.starts_with("!") {
-            continue
-        }
-        for manifest in rsc_workspace_dirs(scan, pattern) {
-            if !manifests.contains(manifest.clone()) {
-                manifests.push(manifest.clone())
+    if scan.path_exists(scan.resolve("pnpm-workspace.yaml")) {
+        let text_opt: Option<str> = try { .Some(std.sys.Fs.read_text(scan.resolve("pnpm-workspace.yaml"))?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+        match text_opt {
+            .Some(text) => {
+                if text.len() > 262144u64 {
+                    ws_warn(mut warnings, "pnpm-workspace.yaml", "Workspace discovery incomplete: invalid, unreadable or unsupported workspace file.")
+                    return WorkspaceDiscoveryResult { paths: result, warnings }
+                }
+                let parse_result: Result<YamlDoc, yaml.Error> = try { .Ok(YamlDoc.parse_ci(text, true)?) } catch { e => .Err(e) }
+                let doc = match parse_result {
+                    .Ok(parsed) => parsed,
+                    .Err(_) => {
+                        ws_warn(mut warnings, "pnpm-workspace.yaml", "Workspace discovery incomplete: invalid, unreadable or unsupported workspace file.")
+                        return WorkspaceDiscoveryResult { paths: result, warnings }
+                    }
+                }
+                let .Some(root) = doc.root() else {
+                    ws_warn(mut warnings, "pnpm-workspace.yaml", "Workspace discovery incomplete: invalid, unreadable or unsupported workspace file.")
+                    return WorkspaceDiscoveryResult { paths: result, warnings }
+                }
+                if doc.kind(root) != .Map {
+                    ws_warn(mut warnings, "pnpm-workspace.yaml", "Workspace discovery incomplete: invalid, unreadable or unsupported workspace file.")
+                    return WorkspaceDiscoveryResult { paths: result, warnings }
+                }
+                let pnpm_value = doc.value(root)
+                match pnpm_value.get("packages") {
+                    .Some(.Seq(items)) => {
+                        for item in items {
+                            match item {
+                                .Str(s) => patterns.push(s.clone()),
+                                _ => mut_non_string = true
+                            }
+                        }
+                    }
+                    .Some(_) => {
+                        ws_warn(mut warnings, "pnpm-workspace.yaml", "Workspace discovery incomplete: invalid, unreadable or unsupported workspace file.")
+                        return WorkspaceDiscoveryResult { paths: result, warnings }
+                    }
+                    .None => {}
+                }
+            }
+            .None => {
+                ws_warn(mut warnings, "pnpm-workspace.yaml", "Workspace discovery incomplete: invalid, unreadable or unsupported workspace file.")
+                return WorkspaceDiscoveryResult { paths: result, warnings }
             }
         }
     }
-    manifests
+    if patterns.len() > 512u64 || mut_non_string {
+        ws_warn(
+            mut warnings,
+            "package.json",
+            "Workspace discovery incomplete: unsupported workspace patterns (expected strings; at most 512 patterns).",
+        )
+        return WorkspaceDiscoveryResult { paths: result, warnings }
+    }
+    let positive: Vec<WorkspaceGlobPattern> = Vec.new()
+    let negative: Vec<WorkspaceGlobPattern> = Vec.new()
+    for pattern in patterns {
+        let excluded = pattern.starts_with("!")
+        let raw = if excluded { pattern[1..].clone() } else { pattern.clone() }
+        let compiled_opt = ws_compile_pattern(raw, excluded)
+        let compiled = match compiled_opt {
+            .Some(values) => values,
+            .None => {
+                ws_warn(
+                    mut warnings,
+                    "package.json",
+                    "Workspace discovery incomplete: unsupported workspace pattern or expansion limit (expected literal paths, *, ** or brace alternatives).",
+                )
+                if excluded {
+                    return WorkspaceDiscoveryResult { paths: result, warnings }
+                }
+                continue
+            }
+        }
+        if positive.len() + negative.len() + compiled.len() > 512u64 {
+            ws_warn(
+                mut warnings,
+                "package.json",
+                "Workspace discovery incomplete: unsupported workspace pattern or expansion limit (expected literal paths, *, ** or brace alternatives).",
+            )
+            if excluded {
+                return WorkspaceDiscoveryResult { paths: result, warnings }
+            }
+            continue
+        }
+        for item in compiled {
+            if excluded {
+                negative.push(item.clone())
+            } else {
+                positive.push(item.clone())
+            }
+        }
+    }
+    if positive.len() == 0 {
+        return WorkspaceDiscoveryResult { paths: result, warnings }
+    }
+    let candidates = ws_collect_manifest_files(
+        scan,
+        positive,
+        negative,
+        mut warnings,
+        "package.json",
+        Vec.new(),
+        true,
+        false,
+    )
+    if candidates.len() > 2048u64 {
+        ws_warn(
+            mut warnings,
+            "package.json",
+            "Workspace discovery incomplete: more than 2048 workspace manifests; child packages skipped.",
+        )
+        return WorkspaceDiscoveryResult { paths: result, warnings }
+    }
+    let real_root = std.sys.Fs.resolve(scan.repo_root) ?? scan.repo_root.clone()
+    let mut_paths = result.clone()
+    for file in candidates {
+        let abs = scan.resolve(file)
+        let resolved = std.sys.Fs.resolve(abs) ?? ""
+        if resolved.len() == 0 {
+            ws_warn(mut warnings, file, "Workspace discovery incomplete: could not resolve package manifest.")
+            continue
+        }
+        let relative = std.path.relative(real_root, resolved)
+        if ws_path_outside(real_root, relative) {
+            ws_warn(mut warnings, file, "Workspace manifest outside the repository was skipped.")
+            continue
+        }
+        mut_paths.push(file.clone())
+    }
+    WorkspaceDiscoveryResult { paths: mut_paths, warnings }
 }
 
+fn ws_scan_exists(scan: RepositoryScanContext, relative: str) -> bool needs { std.sys.Fs } {
+    if scan.cached_has(relative) || scan.cached_text(relative).is_some() {
+        return true
+    }
+    let res = try std.sys.Fs.stat(scan.resolve(relative))
+    match res {
+        .Ok(_) => true,
+        .Err(_) => false
+    }
+}
+
+fn ws_scan_read(scan: RepositoryScanContext, relative: str) -> Option<str> needs { std.sys.Fs } {
+    match scan.cached_text(relative) {
+        .Some(text) => return .Some(text),
+        .None => {}
+    }
+    let res_opt: Option<str> = try { .Some(std.sys.Fs.read_text(scan.resolve(relative))?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+    res_opt
+}
+
+fn ws_python_join(dir: str, name: str) -> str {
+    if dir == "." || dir.len() == 0 {
+        name.clone()
+    } else {
+        "${dir}/${name}"
+    }
+}
+
+fn ws_prepare_python_config_cache(
+    move scan: RepositoryScanContext,
+) -> RepositoryScanContext needs { std.sys.Fs } {
+    let dirs_opt = scan.python_project_dirs.clone()
+    let dirs = match dirs_opt {
+        .Some(values) => values.clone(),
+        .None => ["."].to_vec()
+    }
+    let real_root = std.sys.Fs.resolve(scan.repo_root) ?? scan.repo_root.clone()
+    for dir in dirs {
+        for name in pws_all_config_file_names() {
+            let relative = ws_python_join(dir, name)
+            let abs = scan.resolve(relative)
+            let exists = {
+                let res = try std.sys.Fs.stat(abs)
+                match res {
+                    .Ok(_) => true,
+                    .Err(_) => scan.cached_has(relative) || scan.cached_text(relative).is_some()
+                }
+            }
+            if !exists {
+                continue
+            }
+            if dir != "." {
+                let resolved = std.sys.Fs.resolve(abs) ?? ""
+                if resolved.len() == 0 {
+                    continue
+                }
+                let rel_check = std.path.relative(real_root, resolved)
+                if ws_path_outside(real_root, rel_check) {
+                    let _ = scan.python_escaped_paths.insert(relative.clone())
+                    scan.python_config_warnings.push(AnalysisWarning.new(
+                        .ScanWarning,
+                        relative,
+                        "Python configuration outside the repository was skipped.",
+                    ))
+                    continue
+                }
+            }
+            if scan.cached_text(relative).is_none() {
+                let text_opt: Option<str> = try { .Some(std.sys.Fs.read_text(abs)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+                match text_opt {
+                    .Some(text) => {
+                        let _ = scan.text_cache.insert(relative.clone(), text)
+                    }
+                    .None => {}
+                }
+            }
+            let _ = scan.known_paths.insert(relative)
+        }
+    }
+    scan
+}
+
+pub fn ws_discover_python_project_dirs(scan: RepositoryScanContext) -> WorkspaceDiscoveryResult needs { std.sys.Fs } {
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    let result: Vec<str> = Vec.new()
+    result.push(".")
+    if !ws_scan_exists(scan, "pyproject.toml") {
+        return WorkspaceDiscoveryResult { paths: result, warnings }
+    }
+    let root_text_opt = ws_scan_read(scan, "pyproject.toml")
+    let root_config: Option<PythonProjectMetadata> = match root_text_opt {
+        .Some(text) => read_python_project_metadata(text, false, ""),
+        .None => .None
+    }
+    let root_meta = match root_config {
+        .Some(v) => v,
+        .None => {
+            ws_warn(
+                mut warnings,
+                "pyproject.toml",
+                "Python workspace discovery incomplete: unsupported, invalid or oversized static metadata; only root retained.",
+            )
+            return WorkspaceDiscoveryResult { paths: result, warnings }
+        }
+    }
+    if !root_meta.managed {
+        if root_meta.members.len() > 0 {
+            ws_warn(
+                mut warnings,
+                "pyproject.toml",
+                "Python workspace discovery skipped: tool.uv.managed is false.",
+            )
+        }
+        return WorkspaceDiscoveryResult { paths: result, warnings }
+    }
+    let positive: Vec<WorkspaceGlobPattern> = Vec.new()
+    let negative: Vec<WorkspaceGlobPattern> = Vec.new()
+    let groups = [
+        (root_meta.members.clone(), false),
+        (root_meta.exclude.clone(), true),
+    ]
+    for group in groups {
+        let excluded = group.1
+        for pattern in group.0 {
+            let has_control = pattern.contains("\r") || pattern.contains("\n")
+                || pattern.contains("\t") || pattern.contains("\0")
+            let compiled_opt: Option<Vec<WorkspaceGlobPattern>> = if has_control {
+                .None
+            } else {
+                ws_compile_pattern(pattern, false)
+            }
+            let compiled = match compiled_opt {
+                .Some(v) => v,
+                .None => {
+                    ws_warn(
+                        mut warnings,
+                        "pyproject.toml",
+                        "Python workspace discovery incomplete: unsupported workspace pattern or expansion limit.",
+                    )
+                    if excluded {
+                        return WorkspaceDiscoveryResult { paths: result, warnings }
+                    }
+                    continue
+                }
+            }
+            if positive.len() + negative.len() + compiled.len() > 512u64 {
+                ws_warn(
+                    mut warnings,
+                    "pyproject.toml",
+                    "Python workspace discovery incomplete: unsupported workspace pattern or expansion limit.",
+                )
+                if excluded {
+                    return WorkspaceDiscoveryResult { paths: result, warnings }
+                }
+                continue
+            }
+            for item in compiled {
+                if excluded {
+                    negative.push(item.clone())
+                } else {
+                    positive.push(item.clone())
+                }
+            }
+        }
+    }
+    if positive.len() == 0 {
+        return WorkspaceDiscoveryResult { paths: result, warnings }
+    }
+    let ignored_extra = [".venv", "venv", ".tox", ".nox", "__pycache__"].to_vec()
+    let files = ws_collect_manifest_files(
+        scan,
+        positive,
+        negative,
+        mut warnings,
+        "pyproject.toml",
+        ignored_extra,
+        true,
+        false,
+    )
+    if files.len() > 2048u64 {
+        ws_warn(
+            mut warnings,
+            "pyproject.toml",
+            "Python workspace discovery incomplete: more than 2048 members; only root retained.",
+        )
+        return WorkspaceDiscoveryResult { paths: result, warnings }
+    }
+    let real_root = std.sys.Fs.resolve(scan.repo_root) ?? scan.repo_root.clone()
+    let mut_files = files
+    mut_files.sort()
+    for filename in mut_files {
+        let abs = scan.resolve(filename)
+        let resolved = std.sys.Fs.resolve(abs) ?? ""
+        if resolved.len() == 0 {
+            continue
+        }
+        let relative = std.path.relative(real_root, resolved)
+        if ws_path_outside(real_root, relative) {
+            ws_warn(
+                mut warnings,
+                filename,
+                "Python workspace manifest outside the repository was skipped.",
+            )
+            continue
+        }
+        let member: Option<PythonProjectMetadata> = match ws_scan_read(scan, filename) {
+            .Some(text) => read_python_project_metadata(text, false, ""),
+            .None => .None
+        }
+        let valid = match member {
+            .Some(m) => m.project_name.is_some() && m.managed,
+            .None => false
+        }
+        if !valid {
+            ws_warn(
+                mut warnings,
+                filename,
+                "Python workspace member skipped: missing static project name, unmanaged, invalid or unsupported metadata.",
+            )
+            continue
+        }
+        let slash = filename.rfind("/") ?? filename.len()
+        let dir = if slash < filename.len() { filename[..slash].clone() } else { "." }
+        if dir.len() > 0 && !result.contains(dir.clone()) {
+            result.push(dir)
+        }
+    }
+    WorkspaceDiscoveryResult { paths: result, warnings }
+}
+
+pub fn ws_package_manifest_paths(scan: RepositoryScanContext) -> Vec<str> {
+    if scan.workspace_manifests_ready {
+        return scan.workspace_manifests.clone()
+    }
+    let out: Vec<str> = Vec.new()
+    out.push("package.json")
+    for manifest in scan.workspace_manifests.clone() {
+        if !out.contains(manifest.clone()) {
+            out.push(manifest.clone())
+        }
+    }
+    out
+}
+
+pub fn RepositoryScanContext.workspace_package_json_paths(
+    scan: RepositoryScanContext,
+) -> Vec<str> needs { std.sys.Fs } {
+    if scan.workspace_manifests_ready || scan.workspace_manifests.len() > 0 {
+        return scan.workspace_manifests.clone()
+    }
+    ws_discover_package_json_paths(scan).paths
+}
 
 pub fn RepositoryScanContext.cached_package_json(
     scan: RepositoryScanContext,
@@ -1011,7 +1664,9 @@ fn rsc_text_preload_candidate(rel: str, base: str) -> bool {
         || base == "playwright.config.js" || base == "playwright.config.ts"
         || base == "playwright.config.mjs" || base == "playwright.config.mts"
         || base == "pytest.ini" || base == "setup.cfg" || base == "tox.ini"
-        || base == "nextest.toml" || base == ".npmrc"
+        || base == "nextest.toml" || base == ".npmrc" || base == ".yarnrc.yml" || base == ".yarnrc.yaml"
+        || ((base == "config" || base == "config.toml")
+            && (rel.starts_with(".cargo/") || rel.contains("/.cargo/")))
         || base == "package-lock.json" || base == "pnpm-lock.yaml"
         || base == "pnpm-workspace.yaml"
         || base == "yarn.lock" || base == "bun.lock"

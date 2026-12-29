@@ -7,6 +7,14 @@ pub fn registered_repository_diagnostic_ids() -> Vec<str> {
     "async-test-uses-sync-testclient avoid-chown-after-copy-add avoid-eslint-plugin-prettier avoid-lucide-angular-icons-registry avoid-lucide-dynamic-icon avoid-mui-barrel-imports avoid-mypy-production-bundle avoid-prettier-eslint avoid-svg-component-imports bundler-external-subpath-leak cdk-asset-waste-files cdk-bucket-deployment-memory-unconfigured cdk-duplicate-asset-hash consider-eslint-warning-rules-off-in-ci consider-faster-python-type-checker consider-msw-3-upgrade consider-mypy-2-upgrade consider-oxlint-warning-rules-off-in-ci consider-testcontainers-shared-lifecycle cypress-github-action-uses-npm-run detected-large-barrel-file detected-large-files docker-cache-copy-path-mismatch dockerfile-add-without-clear-need dockerfile-apk-add-without-no-cache-or-cache-mount dockerfile-apt-install-without-cleanup-or-cache-mount dockerfile-apt-install-without-no-install-recommends dockerfile-apt-install-without-version-pin dockerfile-apt-upgrade dockerfile-base-image-uses-floating-tag dockerfile-bun-install-without-cleanup-or-cache-mount dockerfile-bun-install-without-frozen-lockfile dockerfile-bundle-install-without-cache-mount dockerfile-cargo-build-release-without-cache-mount dockerfile-compiled-build-copies-source-layer dockerfile-consecutive-run-instructions dockerfile-extracts-copied-archive dockerfile-go-build-without-cache-mount dockerfile-go-mod-download-without-cache-mount dockerfile-gradle-build-without-cache-mount dockerfile-gradle-dependencies-without-cache-mount dockerfile-maven-build-without-cache-mount dockerfile-maven-go-offline-without-cache-mount dockerfile-npm-install-without-cleanup-or-cache-mount dockerfile-pip-install-without-no-cache-or-cache-mount dockerfile-pnpm-install-without-cleanup-or-cache-mount dockerfile-pnpm-install-without-frozen-lockfile dockerfile-rpm-install-without-cleanup-or-cache-mount dockerfile-run-cd-instead-of-workdir dockerfile-runtime-copies-builder-rootfs dockerfile-runtime-image-uses-heavy-base dockerfile-runtime-inherits-build-environment dockerfile-unused-build-stage dockerfile-useradd-high-uid-without-no-log-init dockerfile-uses-npm-install-with-lockfile dockerfile-uv-install-without-no-cache-or-cache-mount dockerfile-uv-sync-without-frozen-lockfile dockerfile-yarn-install-without-cleanup-or-cache-mount dockerfile-yarn-install-without-immutable-lockfile elixir-otp-version-performance gradle-build-cache-not-configured gradle-formatter-apply-in-compile gradle-parallel-not-enabled gradle-repositories-without-content-filter hatch-without-uv-installer jvm-cds-opportunity-for-repeated-startup jvm-production-image-uses-jdk-runtime large-jest-snapshot maven-parallel-not-enabled missing-gradle-build-cache missing-make-j-flag nox-without-uv-backend outdated-datadog-lambda-extension outdated-husky-version outdated-pydantic-v2 pdm-without-use-uv playwright-config-uses-npm-run playwright-route-disables-http-cache prefer-aws-cdk-cli-2-1125-for-hotswap prefer-aws-cdk-lib-2-267 prefer-aws-cdk-lib-offline-validation prefer-azurite-3-36 prefer-bun-fmt-over-prettier prefer-cargo-shear-in-ci prefer-cdk-asset-build-concurrency prefer-cdk-express-mode-in-development prefer-cdk-method-direct-in-development prefer-cdk-version-reporting-disabled prefer-direct-angular-material-imports prefer-direct-ant-design-icons-imports prefer-direct-antd-imports prefer-direct-date-fns-imports prefer-direct-effect-imports prefer-direct-font-awesome-imports prefer-direct-headlessui-float-react-imports prefer-direct-headlessui-react-imports prefer-direct-heroicons-imports prefer-direct-lodash-es-imports prefer-direct-material-ui-v4-imports prefer-direct-mui-core-imports prefer-direct-ramda-imports prefer-direct-react-bootstrap-imports prefer-direct-react-icons-imports prefer-direct-react-use-imports prefer-direct-recharts-imports prefer-direct-rxjs-imports prefer-direct-tabler-icons-imports prefer-direct-tremor-imports prefer-direct-visx-imports prefer-elixir-parallel-deps-compile prefer-eslint-concurrency prefer-eslint-plugin-import-x prefer-explicit-import-extensions prefer-inner-loop-checks prefer-jest-30-for-jest-29 prefer-lefthook-for-complex-git-hooks prefer-mise-over-asdf prefer-moto-5-1-21 prefer-msw-2-memory-fixes prefer-mypy-2-performance-milestone prefer-mypy-num-workers prefer-mypy-performance-milestone prefer-nextest-for-heavy-rust-tests prefer-nextjs-12-minor-performance-milestone prefer-nextjs-13-minor-performance-milestone prefer-nextjs-14-minor-performance-milestone prefer-nock-memory-fixes prefer-node-run-over-npm-run prefer-numpy-2-5 prefer-oxfmt-over-prettier prefer-oxlint-over-eslint prefer-oxlint-type-check-over-tsc prefer-pandas-3-1 prefer-pandas-v2-or-polars prefer-pnpm-12-10 prefer-polars-2-1 prefer-prisma-4-minor-performance-milestone prefer-prisma-5-minor-performance-milestone prefer-prisma-6-minor-performance-milestone prefer-prisma-7-minor-performance-milestone prefer-pydantic-v2 prefer-pyright-performance-milestone prefer-python-3-11 prefer-ruff-format-over-black prefer-ruff-import-sorting-over-isort prefer-scipy-1-18 prefer-storybook-6-minor-performance-milestone prefer-storybook-7-minor-performance-milestone prefer-tailwind-v4-upgrade-tool prefer-tsrs-over-tsgolint prefer-turborepo-over-npm-workspaces prefer-typescript-5-performance-milestone prefer-typescript-7-native-compiler prefer-unused-code-check-in-ci prefer-uv-0-12 prefer-uv-pip-over-pip prefer-vitest-performance-milestone pyramid-config-scan-unrestricted pytest-norecursedirs-override pytest-testpaths-unconfigured pytest-xdist-installed-but-not-used python-top-level-heavy-client-init recommend-modern-test-runner recommend-rspack-over-webpack recommend-swc-over-babel recommend-webpack-4-latest-patch recommend-webpack-5-latest-patch redundant-bootstrap-in-husky-hook redundant-npx-or-bootstrap renovate-aws-sdk-grouping renovate-cdk-deps-grouping renovate-rebase-when-unconfigured setup-node-cache-dependency-path-unset tailwind-content-config terraform-github-app-auth terraform-github-parallel-requests terraform-github-parallelism-unconfigured terraform-github-slow-resources terraform-lockfile-missing terraform-pagerduty-team-membership-version terraform-parallelism-unconfigured testcontainers-fixed-sleep-after-start testcontainers-node-fixed-sleep-after-start tox-without-tox-uv ts-loader-fork-ts-checker".split(" ")
 }
 
+/// TS repository diagnostics that build the Diagnostic object directly
+/// rather than through buildRepositoryDiagnostic() omit `source`.
+fn rd_manual_rule_without_source(rule_id: str) -> bool {
+    "dockerfile-final-stage-copies-broad-context|dockerignore-misses-noisy-build-context-paths|missing-dockerignore-for-build-context|dockerfile-copies-all-before-deps|dockerfile-copy-link-without-cache-benefit|dockerfile-uses-npm-install-with-lockfile|dockerfile-pnpm-install-without-frozen-lockfile|dockerfile-yarn-install-without-immutable-lockfile|dockerfile-bun-install-without-frozen-lockfile|dockerfile-uv-sync-without-frozen-lockfile|dockerfile-compiled-build-copies-source-layer|dockerfile-cargo-build-release-without-cache-mount|dockerfile-go-mod-download-without-cache-mount|dockerfile-go-build-without-cache-mount|dockerfile-maven-go-offline-without-cache-mount|dockerfile-maven-build-without-cache-mount|dockerfile-gradle-dependencies-without-cache-mount|dockerfile-gradle-build-without-cache-mount|dockerfile-bundle-install-without-cache-mount|dockerfile-base-image-uses-floating-tag|dockerfile-apt-install-without-no-install-recommends|dockerfile-apt-upgrade|dockerfile-apk-add-without-no-cache-or-cache-mount|dockerfile-add-without-clear-need|dockerfile-cargo-install-without-locked"
+        .split("|")
+        .contains(rule_id)
+}
+
 fn rd_build_diagnostic<S: Show>(
     context: RuleContext,
     meta: RuleMeta,
@@ -33,10 +41,12 @@ fn rd_build_diagnostic<S: Show>(
         message,
     )
     diagnostic.scope = .Some(.Repository)
-    diagnostic.source = .Some(DiagnosticSource.repository_source(
-        workflow_path,
-        SourceLocation.new(location_path, 1, 1),
-    ))
+    if !rd_manual_rule_without_source(meta.id) {
+        diagnostic.source = .Some(DiagnosticSource.repository_source(
+            workflow_path,
+            SourceLocation.new(location_path, 1, 1),
+        ))
+    }
     diagnostic.docs_path = meta.docs_path.clone()
     diagnostic.confidence = match confidence_override { .Some(c) => c, .None => meta.confidence }
     diagnostic.why = why.clone()
@@ -5260,18 +5270,21 @@ pub fn collect_prefer_vitest_performance_milestone(context: RuleContext) -> Vec<
             .Some(v) => v,
             .None => continue
         }
-        let parsed = match rd_package_spec_tuple(spec) {
+        let mut_major: Option<u64> = .None
+        if version_spec_is_below(spec, (3, 0, 0)) == .Some(true) {
+            mut_major = .Some(2)
+        } else if version_spec_is_below(spec, (3, 0, 0)) == .Some(false)
+            && version_spec_is_below(spec, (4, 0, 0)) == .Some(true)
+        {
+            mut_major = .Some(3)
+        } else if version_spec_is_below(spec, (4, 0, 0)) == .Some(false)
+            && version_spec_is_below(spec, (5, 0, 0)) == .Some(true)
+        {
+            mut_major = .Some(4)
+        }
+        let major = match mut_major {
             .Some(v) => v,
             .None => continue
-        }
-        let major: u64 = if rd_triple_cmp(parsed, (3, 0, 0)) == .Less {
-            2
-        } else if rd_triple_cmp(parsed, (4, 0, 0)) == .Less {
-            3
-        } else if rd_triple_cmp(parsed, (5, 0, 0)) == .Less {
-            4
-        } else {
-            continue
         }
         let milestone = match rd_vitest_milestone_for_major(major) {
             .Some(v) => v,
@@ -5279,7 +5292,7 @@ pub fn collect_prefer_vitest_performance_milestone(context: RuleContext) -> Vec<
         }
         let target = milestone.0
         let target_num = std.num.parse_u64(target) ?? { continue }
-        if rd_triple_cmp(parsed, (target_num, 0, 0)) != .Less {
+        if version_spec_is_below(spec, (target_num, 0, 0)) != .Some(true) {
             continue
         }
         let text = match scan.cached_text(manifest) {
@@ -5805,11 +5818,8 @@ fn rd_is_version7(spec_opt: Option<str>) -> bool {
         .Some(v) => v,
         .None => return false
     }
-    let parsed = match rd_package_spec_tuple(spec) {
-        .Some(v) => v,
-        .None => return false
-    }
-    parsed.0 == 7
+    version_spec_is_below(spec, (7, 0, 0)) == .Some(false)
+        && version_spec_is_below(spec, (8, 0, 0)) == .Some(true)
 }
 
 pub fn collect_prefer_tsrs_over_tsgolint(context: RuleContext) -> Vec<Diagnostic> {
@@ -5827,10 +5837,11 @@ pub fn collect_prefer_tsrs_over_tsgolint(context: RuleContext) -> Vec<Diagnostic
             .Some(v) => v,
             .None => continue
         }
-        let tsgolint = match effective_dependency_version_spec(
+        let tsgolint = match effective_dependency_version_spec_for_manifest(
             scan,
             pkg,
             "oxlint-tsgolint".split("|"),
+            manifest,
         ) {
             .Some(v) => v,
             .None => continue
@@ -5857,12 +5868,7 @@ pub fn collect_prefer_tsrs_over_tsgolint(context: RuleContext) -> Vec<Diagnostic
                             if bad_tool {
                                 continue
                             }
-                            let lower = ascii_lower(cmd)
-                            if lower.contains("--prefix=") || lower.contains("--cwd=")
-                                || lower.contains("--directory=") || lower.contains("--filter=")
-                                || lower.contains("--workspace=") || lower.contains("--workspaces=")
-                                || lower.contains(" -c ") || lower.contains(" -w ")
-                            {
+                            if rec_has_scope_flag(cmd) {
                                 continue
                             }
                             if text_runs_tool(cmd, "tsrs", Vec.new())
@@ -5880,10 +5886,11 @@ pub fn collect_prefer_tsrs_over_tsgolint(context: RuleContext) -> Vec<Diagnostic
         if mut_script_runs_tsrs {
             continue
         }
-        let typescript_spec = effective_dependency_version_spec(
+        let typescript_spec = effective_dependency_version_spec_for_manifest(
             scan,
             pkg,
             "typescript".split("|"),
+            manifest,
         )
         if !rd_is_version7(.Some(tsgolint.clone())) && !rd_is_version7(typescript_spec) {
             continue
@@ -12069,6 +12076,9 @@ pub fn collect_repository_diagnostics(
                 findings.append_move(collect_extra_direct_import_repository_diagnostics_with_audit(context, scan, audit))
                 findings.append_move(collect_large_jest_snapshot_with_audit(context, mut scan, mut cache, audit))
             }
+            for w in scan.warnings.clone() {
+                context.analysis_warnings.push(w.clone())
+            }
         }
         .None => {}
     }
@@ -12081,6 +12091,7 @@ pub fn collect_repository_diagnostics(
     findings.append_move(collect_recommend_webpack_5_latest_patch(context))
     findings.append_move(collect_prefer_turborepo_over_npm_workspaces(context))
     findings.append_move(collect_prefer_tsrs_over_tsgolint(context))
+    findings.append_move(collect_prefer_eslint_concurrency_repository(context))
     if has_terraform_ecosystem {
         findings.append_move(collect_terraform_github_app_auth_with_cache(context, mut cache))
         findings.append_move(collect_terraform_github_parallel_requests_with_cache(context, mut cache))
@@ -12201,7 +12212,6 @@ pub fn collect_repository_diagnostics(
             context,
             workflows,
         ))
-        findings.append_move(collect_prefer_eslint_concurrency_repository(context))
     }
     if has_js_ecosystem || context.package_scripts.len() > 0 {
         findings.append_move(collect_avoid_eslint_plugin_prettier_repository(context))
@@ -12217,7 +12227,6 @@ pub fn collect_repository_diagnostics(
             context,
             workflows,
         ))
-        findings.append_move(collect_prefer_eslint_concurrency_repository(context))
         findings.append_move(collect_recommend_rspack_over_webpack_repository(context))
         findings.append_move(collect_tailwind_content_config_repository(context))
         findings.append_move(collect_setup_node_cache_dependency_path_unset_repository(
@@ -12318,5 +12327,6 @@ pub fn collect_repository_diagnostics(
         workflows,
     ))
     findings.append_move(collect_deploy_config_repository_diagnostics(context))
+    rd_emit_collector_warnings(mut context, findings, workflows)
     findings
 }

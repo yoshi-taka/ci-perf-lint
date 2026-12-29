@@ -58,3 +58,59 @@ test "consider-rust-nightly abstains when shell configuration is written" {
     let w = crn_wf(crn_nightly_step(), "", "echo RUSTFLAGS=1; cargo build")?
     assert check_consider_rust_nightly_parallel_frontend(w, RuleContext.new()).len() == 0
 }
+
+fn crn_wf_with_step(step_body: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: dtolnay/rust-toolchain@nightly\n      - run: cargo test\n$step_body",
+    )?
+}
+
+test "consider-rust-nightly respects .cargo config frontend flags in ancestor directories" {
+    let w = crn_wf_with_step("        working-directory: nested\n")?
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.known_paths.insert("nested/.cargo/config.toml")
+    let _ = scan.text_cache.insert(
+        "nested/.cargo/config.toml",
+        "[build]\nrustflags = [\"-Z\", \"threads=0\"]\n",
+    )
+    let context = RuleContext.new()
+    context.scan_context = .Some(scan)
+    assert check_consider_rust_nightly_parallel_frontend(w, context).len() == 0
+
+    for rel in [".cargo/config.toml", ".cargo/config", "nested/.cargo/config.toml"] {
+        let wf = crn_wf_with_step("        working-directory: nested\n")?
+        let scan2 = RepositoryScanContext.new(".")
+        let _ = scan2.known_paths.insert(rel.clone())
+        let _ = scan2.text_cache.insert(
+            rel.clone(),
+            "[build]\nrustflags = [\"-Z\", \"threads=0\"]\n",
+        )
+        let ctx = RuleContext.new()
+        ctx.scan_context = .Some(scan2)
+        assert check_consider_rust_nightly_parallel_frontend(wf, ctx).len() == 0
+    }
+}
+
+test "consider-rust-nightly ignores config comments and share-generics flags" {
+    let w = crn_wf_with_step("")?
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.known_paths.insert(".cargo/config.toml")
+    let _ = scan.text_cache.insert(
+        ".cargo/config.toml",
+        "# rustflags = [\"-Zthreads=0\"]\n[build]\nrustflags = [\"-Zshare-generics=y\"]\n",
+    )
+    let context = RuleContext.new()
+    context.scan_context = .Some(scan)
+    assert check_consider_rust_nightly_parallel_frontend(w, context).len() == 1
+}
+
+test "consider-rust-nightly abstains when a config file cannot be read" {
+    let w = crn_wf_with_step("")?
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.known_paths.insert(".cargo/config")
+    let context = RuleContext.new()
+    context.scan_context = .Some(scan)
+    assert check_consider_rust_nightly_parallel_frontend(w, context).len() == 0
+}

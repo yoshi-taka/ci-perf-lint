@@ -1,0 +1,187 @@
+namespace actions_performance_lint
+
+// Port of src/repository-diagnostics/shared-diagnostics.ts.
+
+const SD_MIN_SHARED_WORKFLOWS: u64 = 2
+
+pub struct SharedDiagnosticsResult {
+    pub shared: Vec<SharedDiagnostic>
+    pub unique: Vec<Diagnostic>
+}
+
+struct SdSharedEntry {
+    diagnostic: SharedDiagnostic
+    mass: f64
+    index: u64
+}
+
+fn sd_compute_cluster_confidence(cluster: PropagationCluster) -> Confidence {
+    let high_count: u64 = 0
+    let medium_count: u64 = 0
+
+    if cluster.member_count >= 5u64 {
+        high_count += 1
+    } else if cluster.member_count >= 2u64 {
+        medium_count += 1
+    }
+
+    if cluster.source_confidence == .High {
+        high_count += 1
+    } else if cluster.source_confidence == .Medium {
+        medium_count += 1
+    }
+
+    let edge_count = cluster.similarity_edges.len()
+    let max_edges: u64 = if cluster.member_count >= 2u64 {
+        cluster.member_count * (cluster.member_count - 1u64) / 2u64
+    } else {
+        0u64
+    }
+    let edge_density = if max_edges > 0u64 {
+        edge_count.to_f64() / max_edges.to_f64()
+    } else {
+        0.0
+    }
+    if edge_density >= 0.5 {
+        high_count += 1
+    } else if edge_density >= 0.3 || (edge_count > 0u64 && max_edges > 0u64) {
+        medium_count += 1
+    }
+
+    if cluster.metrics.propagation_depth >= 1u64 {
+        high_count += 1
+    }
+
+    if high_count >= 1u64 {
+        return .High
+    }
+    if medium_count >= 2u64 {
+        return .Medium
+    }
+    if medium_count >= 1u64 {
+        return .Medium
+    }
+    .Low
+}
+
+fn sd_is_safe_to_share(cluster: PropagationCluster) -> bool {
+    if cluster.member_count < SD_MIN_SHARED_WORKFLOWS {
+        return false
+    }
+    let confidence = sd_compute_cluster_confidence(cluster)
+    if confidence == .Low {
+        return false
+    }
+    true
+}
+
+fn sd_select_representative(
+    cluster: PropagationCluster,
+    diagnostics_by_workflow: Map<str, Vec<Diagnostic>>,
+) -> Option<Diagnostic> {
+    let best: Option<Diagnostic> = .None
+    for wf in cluster.member_workflows {
+        match diagnostics_by_workflow.lookup(wf.clone()) {
+            .Some(diags) => {
+                for d in diags {
+                    if d.rule_id == cluster.rule_id {
+                        let replace = match best.clone() {
+                            .Some(existing) => d.score > existing.score,
+                            .None => true,
+                        }
+                        if replace {
+                            best = .Some(d.clone())
+                        }
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    best
+}
+
+fn sd_compare_entries(a: SdSharedEntry, b: SdSharedEntry) -> Ordering {
+    if a.mass > b.mass {
+        .Less
+    } else if a.mass < b.mass {
+        .Greater
+    } else if a.index < b.index {
+        .Less
+    } else if a.index > b.index {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+pub fn aggregate_shared_diagnostics(
+    diagnostics: Vec<Diagnostic>,
+    clusters: Vec<PropagationCluster>,
+) -> SharedDiagnosticsResult {
+    let diagnostics_by_workflow: Map<str, Vec<Diagnostic>> = Map.new()
+    for diag in diagnostics {
+        let wf_path = diag.workflow.clone()
+        let list: Vec<Diagnostic> = diagnostics_by_workflow.get(wf_path.clone()) ?? Vec.new()
+        list.push(diag.clone())
+        let _ = diagnostics_by_workflow.insert(wf_path, list)
+    }
+
+    let shared_set = Set.new()
+    let entries: Vec<SdSharedEntry> = Vec.new()
+
+    for cluster in clusters {
+        if !sd_is_safe_to_share(cluster) {
+            continue
+        }
+
+        let confidence = sd_compute_cluster_confidence(cluster)
+        let representative_opt = sd_select_representative(cluster, diagnostics_by_workflow)
+        let representative = match representative_opt {
+            .Some(d) => d,
+            .None => continue,
+        }
+
+        let why = "found in ${cluster.member_count} workflows via ${cluster.source_reason}"
+        let mass = cluster.metrics.weighted_diffusion_mass
+        entries.push(SdSharedEntry {
+            diagnostic: SharedDiagnostic {
+                rule_id: cluster.rule_id.clone(),
+                source_rule_id: cluster.rule_id.clone(),
+                member_workflows: cluster.member_workflows.clone(),
+                confidence,
+                representative_workflow: representative.workflow.clone(),
+                representative_location: representative.location.clone(),
+                representative_message: representative.message.clone(),
+                severity: representative.severity,
+                score: mass,
+                why,
+                suggestion: representative.suggestion.clone(),
+                measurement_hint: representative.measurement_hint.clone(),
+                docs_path: representative.docs_path.clone(),
+            },
+            mass,
+            index: entries.len(),
+        })
+
+        for wf in cluster.member_workflows {
+            let _ = shared_set.insert("${wf}::${cluster.rule_id}")
+        }
+    }
+
+    entries.sort_by { a, b => sd_compare_entries(a, b) }
+    let shared: Vec<SharedDiagnostic> = Vec.new()
+    for entry in entries {
+        shared.push(entry.diagnostic.clone())
+    }
+
+    let unique: Vec<Diagnostic> = Vec.new()
+    for diag in diagnostics {
+        let key = "${diag.workflow}::${diag.rule_id}"
+        if !shared_set.contains(key.clone()) {
+            unique.push(diag.clone())
+        }
+    }
+
+    SharedDiagnosticsResult { shared, unique }
+}

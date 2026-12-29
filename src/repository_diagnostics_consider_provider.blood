@@ -419,6 +419,10 @@ pub fn collect_github_consider_faster_ci_provider(workflows: Vec<WorkflowDocumen
             diagnostic.measurement_hint = "Compare median queue time, job wall-clock time, and cost per run for the same workload on both providers. Verify cache, artifact, secret, networking, and hardware requirements before migrating."
             diagnostic.ai_handoff = "Review ${workflow.relative_path} job \"${job.id}\" and its runner labels. Confirm whether the labels are larger or genuinely unclassified before recommending a provider migration. Do not change required checks or runner-specific steps blindly; compare queue time, wall-clock time, and cost.".clone()
             diagnostic.score = 30
+            diagnostic.source = .Some(DiagnosticSource.workflow_source(
+                workflow.relative_path,
+                SourceLocation.dupe(diagnostic.location),
+            ))
             findings.push(diagnostic)
         }
     }

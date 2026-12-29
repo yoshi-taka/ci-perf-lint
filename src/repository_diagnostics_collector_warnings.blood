@@ -1,0 +1,271 @@
+namespace actions_performance_lint
+
+// TS repositoryDiagnosticCollectors metadata (ids, gates, emitted rule ids) used
+// to reproduce gate-skipped and empty-result warnings and skippedGates.
+
+fn rd_collector_defs_text() -> str {
+    "avoid-eslint-plugin-prettier|hasJavaScriptHeavyWorkflow avoid-prettier-eslint|hasJavaScriptHeavyWorkflow prefer-azurite-3-36|hasJavaScriptHeavyWorkflow prefer-prisma-4-minor-performance-milestone|hasJavaScriptHeavyWorkflow prefer-prisma-5-minor-performance-milestone|hasJavaScriptHeavyWorkflow prefer-prisma-6-minor-performance-milestone|hasJavaScriptHeavyWorkflow prefer-prisma-7-minor-performance-milestone|hasJavaScriptHeavyWorkflow prefer-eslint-concurrency|hasJavaScriptLinting prefer-eslint-plugin-import-x|hasJavaScriptLinting prefer-bun-fmt-over-prettier|hasJavaScriptHeavyWorkflow prefer-oxfmt-over-prettier|hasJavaScriptHeavyWorkflow prefer-oxlint-over-eslint|hasJavaScriptLinting detected-large-barrel-file|hasJavaScriptHeavyWorkflow playwright-config-uses-npm-run|hasJavaScriptTooling playwright-route-disables-http-cache|hasPlaywright cypress-github-action-uses-npm-run|hasJavaScriptTooling prefer-aws-cdk-cli-2-1125-for-hotswap|hasJavaScriptPackageScripts prefer-cdk-express-mode-in-development|hasJavaScriptPackageScripts prefer-cdk-method-direct-in-development|hasJavaScriptPackageScripts prefer-msw-2-memory-fixes|hasJavaScriptHeavyWorkflow prefer-nock-memory-fixes|hasJavaScriptHeavyWorkflow prefer-node-run-over-npm-run|hasJavaScriptPackageScripts prefer-oxlint-type-check-over-tsc|hasJavaScriptLinting prefer-tsrs-over-tsgolint|hasJavaScriptLinting prefer-pnpm-12-10|hasJavaScriptTooling prefer-explicit-import-extensions|hasJavaScriptHeavyWorkflow large-jest-snapshot|hasJavaScriptHeavyWorkflow restricted-import-diagnostics|hasJavaScriptHeavyWorkflow testcontainers-node-fixed-sleep-after-start|hasJavaScriptHeavyWorkflow setup-node-cache-dependency-path-unset|hasJavaScriptHeavyWorkflow consider-eslint-warning-rules-off-in-ci|hasJavaScriptLinting consider-msw-3-upgrade|hasJavaScriptTooling consider-oxlint-warning-rules-off-in-ci|hasJavaScriptLinting prefer-vitest-performance-milestone|hasJavaScriptTooling recommend-modern-test-runner|hasJavaScriptTooling prefer-typescript-5-performance-milestone|hasJavaScriptTooling prefer-typescript-7-native-compiler|hasJavaScriptHeavyWorkflow prefer-unused-code-check-in-ci|hasJavaScriptTooling recommend-webpack-4-latest-patch|hasJavaScriptBuildConfig recommend-webpack-5-latest-patch|hasJavaScriptBuildConfig prefer-turborepo-over-npm-workspaces|hasJavaScriptBuildConfig recommend-rspack-over-webpack|hasJavaScriptBuildConfig recommend-swc-over-babel|hasJavaScriptBuildConfig ts-loader-fork-ts-checker|hasJavaScriptBuildConfig tailwind-content-config|hasJavaScriptHeavyWorkflow renovate-rebase-when-unconfigured|hasRenovateConfig renovate-aws-sdk-grouping|hasRenovateConfig renovate-cdk-deps-grouping|hasRenovateConfig outdated-husky-version|hasHusky prefer-lefthook-for-complex-git-hooks|OR_HUSKY_TOOLING redundant-bootstrap-in-husky-hook|hasHusky prefer-jest-30-for-jest-29|hasJavaScriptFrameworks prefer-nextjs-12-minor-performance-milestone|hasJavaScriptFrameworks prefer-nextjs-13-minor-performance-milestone|hasJavaScriptFrameworks prefer-nextjs-14-minor-performance-milestone|hasJavaScriptFrameworks prefer-storybook-6-minor-performance-milestone|hasJavaScriptFrameworks prefer-storybook-7-minor-performance-milestone|hasJavaScriptFrameworks prefer-tailwind-v4-upgrade-tool|hasJavaScriptFrameworks prefer-nextest-for-heavy-rust-tests|hasRust prefer-cargo-shear-in-ci|hasRust vercel-json-commands|hasJavaScriptPackageScripts wrangler-toml-commands|hasJavaScriptPackageScripts amplify-yml-commands|hasJavaScriptPackageScripts docker-build-diagnostics|hasDockerHeavyWorkflow docker-image-metadata-diagnostics|hasDockerHeavyWorkflow avoid-chown-after-copy-add|hasDockerHeavyWorkflow dockerfile-extracts-copied-archive|hasDockerHeavyWorkflow dockerfile-runtime-copies-builder-rootfs|hasDockerHeavyWorkflow dockerfile-runtime-image-uses-heavy-base|hasDockerHeavyWorkflow dockerfile-runtime-inherits-build-environment|hasDockerHeavyWorkflow detected-large-files|hasLargeFiles datadog-lambda-extension-diagnostics|hasDatadogHeavyWorkflow terraform-github-app-auth|hasTerraformHeavyWorkflow terraform-github-parallel-requests|hasTerraformHeavyWorkflow terraform-lockfile-missing|hasTerraformHeavyWorkflow terraform-parallelism-unconfigured|hasTerraformHeavyWorkflow terraform-github-slow-resources|hasTerraformHeavyWorkflow terraform-pagerduty-team-membership-version|hasTerraformHeavyWorkflow async-test-uses-sync-testclient|hasPytest pytest-diagnostics|hasPytest pytest-xdist-installed-but-not-used|hasPytest avoid-mypy-production-bundle|hasPythonHeavyWorkflow consider-faster-python-type-checker|* consider-mypy-2-upgrade|hasPythonHeavyWorkflow outdated-pydantic-v2|hasPythonHeavyWorkflow prefer-moto-5-1-21|hasPythonHeavyWorkflow prefer-mypy-2-performance-milestone|hasPythonHeavyWorkflow prefer-mypy-num-workers|hasPythonHeavyWorkflow prefer-mypy-performance-milestone|hasPythonHeavyWorkflow prefer-numpy-2-5|hasPythonHeavyWorkflow prefer-pandas-3-1|hasPythonHeavyWorkflow prefer-pandas-v2-or-polars|hasPythonHeavyWorkflow prefer-polars-2-1|hasPythonHeavyWorkflow prefer-pydantic-v2|hasPythonHeavyWorkflow prefer-pyright-performance-milestone|hasPythonHeavyWorkflow prefer-ruff-format-over-black|* prefer-ruff-import-sorting-over-isort|* prefer-scipy-1-18|hasPythonHeavyWorkflow prefer-uv-0-12|hasPythonHeavyWorkflow pyramid-config-scan-unrestricted|hasPythonHeavyWorkflow hatch-without-uv-installer|* nox-without-uv-backend|hasPythonHeavyWorkflow pdm-without-use-uv|* python-top-level-heavy-client-init|hasPythonHeavyWorkflow prefer-python-3-11|* tox-without-tox-uv|hasPythonHeavyWorkflow cdk-bucket-deployment-memory-unconfigured|hasJavaScriptTooling prefer-cdk-asset-build-concurrency|hasJavaScriptTooling prefer-aws-cdk-lib-2-267|hasJavaScriptTooling prefer-aws-cdk-lib-offline-validation|hasJavaScriptTooling prefer-cdk-version-reporting-disabled|hasJavaScriptTooling cdk-asset-waste-files|hasCdkManifest cdk-duplicate-asset-hash|hasCdkManifest elixir-otp-version-performance|hasElixirHeavyWorkflow prefer-elixir-parallel-deps-compile|hasElixirHeavyWorkflow prefer-mise-over-asdf|* bundler-external-subpath-leak|hasJavaScriptTooling consider-testcontainers-shared-lifecycle|hasJvm gradle-build-cache-not-configured|hasGradle gradle-formatter-apply-in-compile|hasGradle gradle-parallel-not-enabled|hasGradle gradle-repositories-without-content-filter|hasGradle jvm-cds-opportunity-for-repeated-startup|hasJvm maven-parallel-not-enabled|hasJvm consider-faster-ci-provider|* prefer-inner-loop-checks|* testcontainers-fixed-sleep-after-start|hasJvm"
+}
+
+pub fn rd_repository_collector_ids() -> Vec<str> {
+    let ids: Vec<str> = Vec.new()
+    for entry in rd_collector_defs_text().split(" ") {
+        let bar = entry.find("|") ?? entry.len()
+        ids.push(entry[..bar].clone())
+    }
+    ids
+}
+
+fn rd_collector_gate_name(entry: str) -> str {
+    let bar = entry.find("|") ?? entry.len()
+    if bar >= entry.len() { return "*" }
+    entry[bar + 1..].clone()
+}
+
+fn rd_collector_rule_ids(collector_id: str) -> Vec<str> {
+    match collector_id {
+        "restricted-import-diagnostics" => {
+            "avoid-mui-barrel-imports prefer-direct-material-ui-v4-imports prefer-direct-mui-core-imports avoid-lucide-dynamic-icon avoid-lucide-angular-icons-registry avoid-svg-component-imports prefer-direct-date-fns-imports prefer-direct-lodash-es-imports prefer-direct-ramda-imports prefer-direct-antd-imports prefer-direct-ant-design-icons-imports prefer-direct-tabler-icons-imports prefer-direct-react-bootstrap-imports prefer-direct-headlessui-react-imports prefer-direct-headlessui-float-react-imports prefer-direct-heroicons-imports prefer-direct-visx-imports prefer-direct-tremor-imports prefer-direct-rxjs-imports prefer-direct-recharts-imports prefer-direct-react-use-imports prefer-direct-react-icons-imports prefer-direct-effect-imports prefer-direct-angular-material-imports prefer-direct-font-awesome-imports".split(" ")
+        }
+        "docker-build-diagnostics" => {
+            "docker-cache-copy-path-mismatch dockerignore-misses-noisy-build-context-paths missing-dockerignore-for-build-context dockerfile-copies-all-before-deps dockerfile-copy-link-without-cache-benefit dockerfile-cargo-install-without-locked dockerfile-final-stage-copies-broad-context dockerfile-add-without-clear-need dockerfile-apk-add-without-no-cache-or-cache-mount dockerfile-apt-install-without-no-install-recommends dockerfile-apt-install-without-version-pin dockerfile-apt-upgrade dockerfile-base-image-uses-floating-tag dockerfile-bun-install-without-cleanup-or-cache-mount dockerfile-bun-install-without-frozen-lockfile dockerfile-bundle-install-without-cache-mount dockerfile-cargo-build-release-without-cache-mount dockerfile-compiled-build-copies-source-layer dockerfile-consecutive-run-instructions dockerfile-go-build-without-cache-mount dockerfile-go-mod-download-without-cache-mount dockerfile-gradle-build-without-cache-mount dockerfile-gradle-dependencies-without-cache-mount dockerfile-maven-build-without-cache-mount dockerfile-maven-go-offline-without-cache-mount dockerfile-npm-install-without-cleanup-or-cache-mount dockerfile-pip-install-without-no-cache-or-cache-mount dockerfile-pnpm-install-without-cleanup-or-cache-mount dockerfile-pnpm-install-without-frozen-lockfile dockerfile-run-cd-instead-of-workdir dockerfile-unused-build-stage dockerfile-uses-npm-install-with-lockfile dockerfile-uv-install-without-no-cache-or-cache-mount dockerfile-uv-sync-without-frozen-lockfile dockerfile-yarn-install-without-cleanup-or-cache-mount dockerfile-yarn-install-without-immutable-lockfile jvm-production-image-uses-jdk-runtime".split(" ")
+        }
+        "docker-image-metadata-diagnostics" => {
+            "dockerfile-apt-install-without-cleanup-or-cache-mount dockerfile-rpm-install-without-cleanup-or-cache-mount dockerfile-useradd-high-uid-without-no-log-init".split(" ")
+        }
+        "gradle-build-cache-not-configured" => {
+            "missing-gradle-build-cache".split(" ")
+        }
+        "datadog-lambda-extension-diagnostics" => {
+            "outdated-datadog-lambda-extension".split(" ")
+        }
+        "pytest-diagnostics" => {
+            "pytest-testpaths-unconfigured pytest-norecursedirs-override".split(" ")
+        }
+        "vercel-json-commands" => {
+            "redundant-npx-or-bootstrap prefer-node-run-over-npm-run missing-make-j-flag prefer-uv-pip-over-pip".split(" ")
+        }
+        "wrangler-toml-commands" => {
+            "redundant-npx-or-bootstrap prefer-node-run-over-npm-run missing-make-j-flag prefer-uv-pip-over-pip".split(" ")
+        }
+        "amplify-yml-commands" => {
+            "redundant-npx-or-bootstrap prefer-node-run-over-npm-run missing-make-j-flag".split(" ")
+        }
+        "terraform-github-parallel-requests" => {
+            "terraform-github-parallel-requests terraform-github-parallelism-unconfigured".split(" ")
+        }
+        _ => {
+            let out: Vec<str> = Vec.new()
+            out.push(collector_id.clone())
+            out
+        }
+    }
+}
+
+pub fn rd_collector_pair_score(collector_id: str, selected: Set<str>) -> u64 {
+    if (collector_id == "prefer-oxlint-over-eslint" && selected.contains("avoid-eslint-plugin-prettier"))
+        || (collector_id == "avoid-eslint-plugin-prettier" && selected.contains("prefer-oxlint-over-eslint"))
+    {
+        50
+    } else if (collector_id == "prefer-ruff-format-over-black" && selected.contains("prefer-ruff-import-sorting-over-isort"))
+        || (collector_id == "prefer-ruff-import-sorting-over-isort" && selected.contains("prefer-ruff-format-over-black"))
+    {
+        40
+    } else if (collector_id == "prefer-oxfmt-over-prettier" && selected.contains("avoid-prettier-eslint"))
+        || (collector_id == "avoid-prettier-eslint" && selected.contains("prefer-oxfmt-over-prettier"))
+    {
+        30
+    } else {
+        0
+    }
+}
+
+fn rd_collector_path_base(path: str) -> str {
+    let slash = path.rfind("/") ?? path.len()
+    if slash < path.len() { path[slash + 1..].clone() } else { path.clone() }
+}
+
+fn rd_collector_matches_finding(collector_id: str, f: Diagnostic) -> bool {
+    let rid = f.rule_id.clone()
+    let base = rd_collector_path_base(f.location.path)
+    if collector_id == "vercel-json-commands" {
+        return base == "vercel.json"
+            && (rid == "redundant-npx-or-bootstrap" || rid == "prefer-node-run-over-npm-run"
+                || rid == "missing-make-j-flag" || rid == "prefer-uv-pip-over-pip")
+    }
+    if collector_id == "wrangler-toml-commands" {
+        return base == "wrangler.toml"
+            && (rid == "redundant-npx-or-bootstrap" || rid == "prefer-node-run-over-npm-run"
+                || rid == "missing-make-j-flag" || rid == "prefer-uv-pip-over-pip")
+    }
+    if collector_id == "amplify-yml-commands" {
+        return (base == "amplify.yml" || base == "amplify.yaml")
+            && (rid == "redundant-npx-or-bootstrap" || rid == "prefer-node-run-over-npm-run"
+                || rid == "missing-make-j-flag")
+    }
+    if collector_id == "prefer-node-run-over-npm-run" {
+        if base == "vercel.json" || base == "wrangler.toml" || base == "amplify.yml" || base == "amplify.yaml" {
+            return false
+        }
+        return rid == "prefer-node-run-over-npm-run"
+    }
+    for rule_id in rd_collector_rule_ids(collector_id) {
+        if rid == rule_id {
+            return true
+        }
+    }
+    false
+}
+
+fn rd_collector_has_findings(collector_id: str, findings: Vec<Diagnostic>) -> bool {
+    for f in findings {
+        if rd_collector_matches_finding(collector_id, f) {
+            return true
+        }
+    }
+    false
+}
+
+struct RdApplicableCollector {
+    id: str
+    score: u64
+}
+
+fn rd_tracker_skip_gate(mut context: RuleContext, rule_id: str) {
+    let tracker_opt = context.measure_completeness.clone()
+    if tracker_opt is .Some(t) {
+        let tracker = t.clone()
+        let _ = tracker.skipped_gates.insert(rule_id.clone())
+        context.measure_completeness = .Some(tracker)
+    }
+}
+
+pub fn rd_emit_collector_warnings(
+    mut context: RuleContext,
+    findings: Vec<Diagnostic>,
+    workflows: Vec<WorkflowDocument>,
+) needs { std.sys.Fs } {
+    let gates = rd_compute_gate_results(context, workflows)
+    let applicable_ids: Vec<str> = Vec.new()
+    for entry in rd_collector_defs_text().split(" ") {
+        let bar = entry.find("|") ?? entry.len()
+        let id = entry[..bar].clone()
+        let gate = rd_collector_gate_name(entry)
+        let mut_applicable = false
+        let mut_skipped_reason: Option<str> = .None
+        if gate == "*" {
+            mut_applicable = true
+        } else if gate == "OR_HUSKY_TOOLING" {
+            let husky = rd_gate_results_true(gates, "hasHusky")
+            let tooling = rd_gate_results_true(gates, "hasJavaScriptTooling")
+            mut_applicable = husky || tooling
+        } else {
+            match rd_gate_results_skipped_reason(gates, gate) {
+                .Some(reason) => {
+                    mut_applicable = false
+                    mut_skipped_reason = .Some(reason)
+                }
+                .None => {
+                    mut_applicable = rd_gate_results_true(gates, gate)
+                }
+            }
+        }
+        if mut_applicable {
+            applicable_ids.push(id.clone())
+        } else {
+            rd_tracker_skip_gate(mut context, id)
+            let message = match mut_skipped_reason {
+                .Some(reason) => "Collector ${id} was not run: ${reason}".clone(),
+                .None => "Collector ${id} was not run because its gate resolved false.".clone()
+            }
+            context.analysis_warnings.push(AnalysisWarning.new(
+                .GateSkipped,
+                id,
+                message,
+            ))
+        }
+    }
+    match context.scan_context.clone() {
+        .Some(scan) => {
+            for w in scan.python_workspace_warnings.clone() {
+                context.analysis_warnings.push(w.clone())
+            }
+        }
+        .None => {}
+    }
+    if rd_gate_results_true(gates, "hasDockerHeavyWorkflow")
+        || rd_gate_results_true(gates, "hasDatadogHeavyWorkflow")
+    {
+        match context.scan_context.clone() {
+            .Some(scan) => {
+                for w in scan.docker_target_warnings.clone() {
+                    context.analysis_warnings.push(w.clone())
+                }
+            }
+            .None => {}
+        }
+    }
+    let selected: Set<str> = Set.new()
+    for id in applicable_ids.clone() {
+        let _ = selected.insert(id.clone())
+    }
+    let applicable: Vec<RdApplicableCollector> = Vec.new()
+    for id in applicable_ids.clone() {
+        applicable.push(RdApplicableCollector {
+            id: id.clone(),
+            score: rd_collector_pair_score(id, selected),
+        })
+    }
+    if applicable.len() > 1 {
+        applicable.sort_by { a, b =>
+            if a.score > b.score {
+                .Less
+            } else if a.score < b.score {
+                .Greater
+            } else if a.id < b.id {
+                .Less
+            } else if a.id > b.id {
+                .Greater
+            } else {
+                .Equal
+            }
+        }
+    }
+    for collector in applicable {
+        if !rd_collector_has_findings(collector.id, findings) {
+            context.analysis_warnings.push(AnalysisWarning.new(
+                .EmptyResult,
+                collector.id,
+                "Collector ${collector.id} ran and found nothing.".clone(),
+            ))
+        }
+    }
+}
+
+pub fn rd_applicable_collector_ids(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+) -> Set<str> needs { std.sys.Fs } {
+    let gates = rd_compute_gate_results(context, workflows)
+    let out: Set<str> = Set.new()
+    for entry in rd_collector_defs_text().split(" ") {
+        let bar = entry.find("|") ?? entry.len()
+        let id = entry[..bar].clone()
+        let gate = rd_collector_gate_name(entry)
+        let applicable = if gate == "*" {
+            true
+        } else if gate == "OR_HUSKY_TOOLING" {
+            rd_gate_results_true(gates, "hasHusky")
+                || rd_gate_results_true(gates, "hasJavaScriptTooling")
+        } else {
+            match rd_gate_results_skipped_reason(gates, gate) {
+                .Some(_) => false,
+                .None => rd_gate_results_true(gates, gate)
+            }
+        }
+        if applicable {
+            let _ = out.insert(id.clone())
+        }
+    }
+    out
+}

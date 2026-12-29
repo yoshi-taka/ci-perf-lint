@@ -104,9 +104,10 @@ pub fn check_docker_cache_export_without_import(workflow: WorkflowDocument) -> V
     let edits: Vec<SuggestedEdit> = Vec.new()
 
     if unmatched.len() == 1 && !first.has_backend_identity && first_step.with_node is .Some(_) {
-        let text = workflow.doc.src.clone()
         match first_step.with_node {
             .Some(with_id) => {
+                let text = se_edit_text(workflow.doc, with_id, workflow.doc.src)
+                let edit_path = se_edit_path(workflow.doc, with_id, workflow.relative_path)
                 let items = workflow.doc.len(with_id)
                 let has_cache_from = false
                 let k: u64 = 0
@@ -164,7 +165,7 @@ pub fn check_docker_cache_export_without_import(workflow: WorkflowDocument) -> V
                                         end,
                                         indent,
                                         content,
-                                        workflow.relative_path,
+                                        edit_path,
                                     ) {
                                         .Some(edit) => edits.push(edit),
                                         .None => {}

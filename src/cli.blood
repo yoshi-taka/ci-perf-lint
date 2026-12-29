@@ -187,6 +187,131 @@ fn cli_scan_gitlab_docs(
     }
 }
 
+fn cli_bk_value_has_generator_dependencies(value: YamlValue) -> bool {
+    match value {
+        .Map(pairs) => {
+            for pair in pairs {
+                if pair.key == "source_file_dependencies" {
+                    return true
+                }
+                if pair.key == "steps" && cli_bk_value_has_generator_dependencies(YamlValue.dupe(pair.value)) {
+                    return true
+                }
+            }
+            false
+        }
+        .Seq(items) => {
+            for item in items {
+                if cli_bk_value_has_generator_dependencies(YamlValue.dupe(item)) {
+                    return true
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+fn cli_bk_is_step_item(value: YamlValue) -> bool {
+    match value {
+        .Str(s) => {
+            let lowered = ascii_lower(s)
+            lowered == "wait" || lowered.is_empty()
+        }
+        .Null => true,
+        .Map(pairs) => {
+            for pair in pairs {
+                if in_strs([
+                    "command",
+                    "commands",
+                    "wait",
+                    "block",
+                    "input",
+                    "trigger",
+                    "group",
+                    "plugins",
+                ], pair.key) {
+                    return true
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+fn cli_bk_looks_like_pipeline(path: str) -> bool needs { std.sys.Fs } {
+    let slash = path.rfind("/") ?? path.len()
+    let base = if slash < path.len() { path[slash + 1..].clone() } else { path.clone() }
+    let lower = ascii_lower(base)
+    if lower.ends_with(".rayci.yml") || lower.ends_with(".rayci.yaml") {
+        return false
+    }
+    let canonical = lower.starts_with("pipeline.")
+        && (lower.ends_with(".yml") || lower.ends_with(".yaml") || lower.ends_with(".json"))
+    let stat_opt = try std.sys.Fs.stat(path)
+    let size: u64 = match stat_opt {
+        .Ok(st) => st.len,
+        .Err(_) => 0
+    }
+    if size > 5_000_000 {
+        return canonical
+    }
+    let source = std.sys.Fs.read_text(path) ?? { return canonical }
+    let parsed_opt = try YamlDoc.parse(source)
+    let parsed = match parsed_opt {
+        .Ok(doc) => doc,
+        .Err(_) => {
+            if !canonical {
+                let mut_has_steps = for line in source.split("\n") {
+                    let trimmed = line.trim_start()
+                    if trimmed.starts_with("steps") {
+                        let rest = trimmed[5..].trim_start()
+                        if rest.starts_with(":") {
+                            break true
+                        }
+                    }
+                } else {
+                    false
+                }
+                return mut_has_steps
+            }
+            return true
+        }
+    }
+    let root_opt = parsed.root()
+    let .Some(root) = root_opt else { return canonical }
+    let value = parsed.value(root)
+    if cli_bk_value_has_generator_dependencies(value) {
+        return false
+    }
+    if canonical {
+        return true
+    }
+    match value {
+        .Map(pairs) => {
+            for pair in pairs {
+                if pair.key == "steps" && pair.value is .Seq(_) {
+                    return true
+                }
+            }
+            false
+        }
+        .Seq(items) => {
+            if items.len() == 0 {
+                return false
+            }
+            for item in items {
+                if !cli_bk_is_step_item(YamlValue.dupe(item)) {
+                    return false
+                }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
 fn cli_walk_buildkite(dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
     let entries = std.sys.Fs.list(dir) ?? { return }
     for entry in entries {
@@ -201,7 +326,10 @@ fn cli_walk_buildkite(dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
                     || entry.name.ends_with(".json"))
                     && !entry.name.contains(".rayci.")
                 {
-                    out.push(cli_join(dir, entry.name))
+                    let candidate = cli_join(dir, entry.name)
+                    if cli_bk_looks_like_pipeline(candidate) {
+                        out.push(candidate)
+                    }
                 }
             }
             _ => {}
@@ -291,10 +419,32 @@ fn cli_discover_circleci_configs(
     (configs, warnings)
 }
 
+fn cli_parse_error_message(detail: str) -> str {
+    "Failed to parse workflow: $detail".clone()
+}
+
+fn cli_record_parse_error(
+    mut warnings: Vec<AnalysisWarning>,
+    mut failures: Vec<str>,
+    path: str,
+    detail: str,
+) {
+    warnings.push(AnalysisWarning.new(
+        .ParserError,
+        path,
+        cli_parse_error_message(detail),
+    ))
+    if !failures.contains(path.clone()) {
+        failures.push(path.clone())
+    }
+}
+
 fn cli_parse_circleci_inputs(
     inputs: Vec<CircleciConfigInput>,
     repo_root: str,
-) -> CliCircleCiParsedDocs needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    mut warnings: Vec<AnalysisWarning>,
+    mut failures: Vec<str>,
+) -> CliCircleCiParsedDocs needs { std.sys.Fs, std.sys.Clock } {
     let docs: Vec<CircleCiDocument> = Vec.new()
     let parse_ms: u64 = 0
     for input in inputs {
@@ -322,20 +472,24 @@ fn cli_parse_circleci_inputs(
                         ri += 1
                     }
                     let plural = if doc.unresolved_orbs.len() == 1 { "" } else { "s" }
-                    std.sys.Stdio.eprintln("Warning: CircleCI orb source was not fetched; ${doc.unresolved_orbs.len()} orb reference${plural} remain opaque (${refs}). Docker and Gradle findings may be incomplete.")
+                    warnings.push(AnalysisWarning.new(
+                        .OrbUnresolved,
+                        doc.relative_path.clone(),
+                        "CircleCI orb source was not fetched; ${doc.unresolved_orbs.len()} orb reference${plural} remain opaque (${refs}). Docker and Gradle findings may be incomplete.".clone(),
+                    ))
                 }
                 if input.discovered {
                     let prep_warnings: Vec<AnalysisWarning> = Vec.new()
                     let prepared = prepare_discovered_circleci_config(doc, mut prep_warnings)
                     for w in prep_warnings {
-                        std.sys.Stdio.eprintln("Warning: ${w.source}: ${w.message}")
+                        warnings.push(w.clone())
                     }
                     docs.push(prepared)
                 } else {
                     docs.push(doc)
                 }
             }
-            .Err(e) => std.sys.Stdio.eprintln(e.message)
+            .Err(e) => cli_record_parse_error(mut warnings, mut failures, input.path, e.message)
         }
     }
     CliCircleCiParsedDocs { docs, parse_ms }
@@ -344,7 +498,9 @@ fn cli_parse_circleci_inputs(
 fn cli_parse_gitlab_docs(
     paths: Vec<str>,
     repo_root: str,
-) -> (Vec<GitlabCiDocument>, u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    mut warnings: Vec<AnalysisWarning>,
+    mut failures: Vec<str>,
+) -> (Vec<GitlabCiDocument>, u64) needs { std.sys.Fs, std.sys.Clock } {
     let docs: Vec<GitlabCiDocument> = Vec.new()
     let parse_ms: u64 = 0
     for path in paths {
@@ -354,7 +510,7 @@ fn cli_parse_gitlab_docs(
         parse_ms += timer.elapsed_ms()
         match parsed {
             .Ok(doc) => docs.push(doc),
-            .Err(e) => std.sys.Stdio.eprintln(e.message)
+            .Err(e) => cli_record_parse_error(mut warnings, mut failures, path, e.message)
         }
     }
     (docs, parse_ms)
@@ -363,7 +519,9 @@ fn cli_parse_gitlab_docs(
 fn cli_parse_buildkite_docs(
     paths: Vec<str>,
     repo_root: str,
-) -> (Vec<BuildkitePipeline>, u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    mut warnings: Vec<AnalysisWarning>,
+    mut failures: Vec<str>,
+) -> (Vec<BuildkitePipeline>, u64) needs { std.sys.Fs, std.sys.Clock } {
     let docs: Vec<BuildkitePipeline> = Vec.new()
     let parse_ms: u64 = 0
     for path in paths {
@@ -373,7 +531,7 @@ fn cli_parse_buildkite_docs(
         parse_ms += timer.elapsed_ms()
         match parsed {
             .Ok(doc) => docs.push(doc),
-            .Err(e) => std.sys.Stdio.eprintln(e.message)
+            .Err(e) => cli_record_parse_error(mut warnings, mut failures, path, e.message)
         }
     }
     (docs, parse_ms)
@@ -719,22 +877,25 @@ fn cli_primary_path(current: Option<str>, candidate: str) -> Option<str> {
     }
 }
 
-fn cli_scan_paths(
+priv fn cli_scan_paths(
     paths: Vec<str>,
     repo_root: str,
     other_ci_paths: Vec<str>,
     visibility: Option<str>,
     workflow_only: bool,
+    repository_only: bool,
     circleci_docs: Vec<CircleCiDocument>,
     gitlab_docs: Vec<GitlabCiDocument>,
     buildkite_docs: Vec<BuildkitePipeline>,
-) -> CliScanResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env, std.tasks.Tasks } {
+) -> CliScanResult needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.tasks.Tasks } {
     let findings: Vec<Diagnostic> = Vec.new()
     let workflows: Vec<WorkflowDocument> = Vec.new()
     let workflow_count: u64 = 0
     let parse_ms: u64 = 0
     let eval_ms: u64 = 0
     let total_timer = std.time.Timer.start()
+    let parse_warnings: Vec<AnalysisWarning> = Vec.new()
+    let parser_failures: Vec<str> = Vec.new()
     for wf_path in paths {
         let source = std.sys.Fs.read_text(wf_path) ?? { continue }
         let parse_timer = std.time.Timer.start()
@@ -746,7 +907,12 @@ fn cli_scan_paths(
                 workflows.push(workflow)
             }
             .Err(e) => {
-                std.sys.Stdio.eprintln(e.message)
+                cli_record_parse_error(
+                    mut parse_warnings,
+                    mut parser_failures,
+                    wf_path,
+                    e.message,
+                )
             }
         }
     }
@@ -801,6 +967,45 @@ fn cli_scan_paths(
         primary_path,
     )
     context.repository_visibility = visibility.clone()
+    context.analysis_warnings_enabled = match std.sys.Env.var("CI_PERF_LINT_DUMP_STATE") {
+        .Some(value) => value == "1",
+        .None => false,
+    }
+    for w in parse_warnings.clone() {
+        context.analysis_warnings.push(w.clone())
+    }
+    match context.scan_context.clone() {
+        .Some(existing_scan) => {
+            for w in existing_scan.warnings.clone() {
+                context.analysis_warnings.push(w.clone())
+            }
+            if !workflow_only {
+                for w in existing_scan.workspace_discovery_warnings.clone() {
+                    context.analysis_warnings.push(w.clone())
+                }
+            }
+        }
+        .None => {}
+    }
+    let total_workflows = workflow_count
+        + circleci_docs.len()
+        + gitlab_docs.len()
+        + buildkite_docs.len()
+    let tracker = MeasureCompletenessTracker.new(total_workflows)
+    for p in parser_failures.clone() {
+        let _ = tracker.parser_failures.insert(p.clone())
+    }
+    if !repository_only {
+        for doc in circleci_docs.clone() {
+            let _ = tracker.evaluated_workflow_paths.insert(doc.relative_path.clone())
+        }
+        for doc in gitlab_docs.clone() {
+            let _ = tracker.evaluated_workflow_paths.insert(doc.relative_path.clone())
+        }
+        for doc in buildkite_docs.clone() {
+            let _ = tracker.evaluated_workflow_paths.insert(doc.relative_path.clone())
+        }
+    }
     let scan_opt: Option<RepositoryScanContext> = std.mem.replace<Option<RepositoryScanContext>>(mut context.scan_context, .None)
     match scan_opt {
         .Some(scan) => {
@@ -815,14 +1020,24 @@ fn cli_scan_paths(
                     mut target_warnings,
                 )
                 scan.docker_build_targets = .Some(targets)
-                for w in target_warnings {
-                    std.sys.Stdio.eprintln("Warning: ${w.source}: ${w.message}")
-                }
+                scan.docker_target_warnings = target_warnings.clone()
             }
             context.scan_context = .Some(scan)
         }
         .None => {}
     }
+    if workflow_only {
+        context.analysis_warnings.push(AnalysisWarning.new(
+            .WorkflowOnly,
+            "collectRepositoryDiagnostics",
+            "Repository diagnostics were skipped because workflowOnly=true.",
+        ))
+        tracker.skipped_repository_diagnostics = true
+        for collector_id in rd_repository_collector_ids() {
+            let _ = tracker.workflow_only_rules.insert(collector_id.clone())
+        }
+    }
+    context.measure_completeness = .Some(tracker)
     if !workflow_only {
         let activity = collect_prefer_inner_loop_activity(context, workflows)
         context.inner_loop_activity = .Some(activity)
@@ -837,19 +1052,45 @@ fn cli_scan_paths(
         plan: prefetch_plan,
         results: prefetched_results,
     })
+    let eval_order: Vec<u64> = Vec.new()
+    let eval_push: u64 = 0
+    while eval_push < workflows.len() {
+        eval_order.push(eval_push)
+        eval_push += 1
+    }
+    eval_order.sort_by { a, b =>
+        let sa = workflows[a].doc.src.len()
+        let sb = workflows[b].doc.src.len()
+        if sa < sb { .Less }
+        else if sa > sb { .Greater }
+        else if a < b { .Less }
+        else if a > b { .Greater }
+        else { .Equal }
+    }
+    for eval_i in eval_order {
+        let wf = workflows[eval_i]
+        let eval_timer = std.time.Timer.start()
+        let workflow_findings = evaluate_workflow_non_precheck_rules(
+            mut wf,
+            mut context,
+            repository_only,
+        )
+        eval_ms += eval_timer.elapsed_ms()
+        findings.append_move(workflow_findings)
+    }
+    if !repository_only {
+        let precheck_timer = std.time.Timer.start()
+        let prechecked = evaluate_precheck_rules_across_workflows(
+            workflows.clone(),
+            mut context,
+        )
+        eval_ms += precheck_timer.elapsed_ms()
+        findings.append_move(prechecked)
+    }
     let repo_diagnostics: Vec<Diagnostic> = if workflow_only {
         Vec.new()
     } else {
         collect_repository_diagnostics(mut context, workflows)
-    }
-    for workflow in mut workflows {
-        let eval_timer = std.time.Timer.start()
-        let workflow_findings = evaluate_all_workflow_rules_with_context(
-            mut workflow,
-            mut context,
-        )
-        eval_ms += eval_timer.elapsed_ms()
-        findings.append_move(workflow_findings)
     }
     findings.append_move(repo_diagnostics)
     CliScanResult {
@@ -863,158 +1104,446 @@ fn cli_scan_paths(
     }
 }
 
-fn cli_render_report(
-    options: CliOptions,
-    workflow_count: u64,
-    filtered: Vec<Diagnostic>,
-) -> str {
-    let display_findings: Vec<Diagnostic> = if options.findings_only {
-        if options.top_specified {
-            cli_limit_top(filtered, options.top)
-        } else {
-            filtered.clone()
-        }
-    } else {
-        cli_limit_top(filtered, options.top)
+fn cli_tty_formatting_enabled() -> bool needs { std.sys.Env, std.sys.Stdio } {
+    let no_color = match std.sys.Env.var("NO_COLOR") {
+        .Some(value) => !value.is_empty(),
+        .None => false,
     }
+    std.sys.Stdio.is_tty(1) && !no_color
+}
+
+fn cli_make_render_options(options: CliOptions, allow_tty: bool) -> RenderOptions needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let render_options = RenderOptions.new()
+    render_options.findings_only = options.findings_only
+    render_options.top_count = .Some(options.top)
+    render_options.top_count_explicit = options.top_specified
+    render_options.mode = if options.mode == "exploratory" { .Exploratory } else { .Strict }
+    render_options.show_all_locations = options.show_all_locations
+    if allow_tty && cli_tty_formatting_enabled() {
+        render_options.colors = true
+        render_options.hyperlinks = true
+        let cwd = std.sys.Fs.resolve(".") ?? ""
+        if !cwd.is_empty() {
+            render_options.cwd = .Some(cwd)
+        }
+    }
+    render_options
+}
+
+fn cli_render_report(options: CliOptions, report: ReportData) -> str needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     let format = options.format
+    let allow_tty = format != "markdown" && format != "json" && format != "sarif"
+        && format != "github" && format != "gitlab"
+    let render_options = cli_make_render_options(options, allow_tty)
     if format == "json" {
         if options.findings_only {
-            return render_findings_json(display_findings)
+            return render_findings_json(cli_findings_only_list(report, render_options))
         }
-        return render_json(filtered, workflow_count)
+        return render_json(report)
     }
     if format == "github" {
-        let target = if options.top_specified {
-            cli_limit_top(filtered, options.top)
-        } else {
-            filtered.clone()
-        }
-        return render_github_annotations(target)
+        return render_github_annotations(cli_findings_only_list(report, render_options))
     }
     if format == "gitlab" {
-        let target = if options.top_specified {
-            cli_limit_top(filtered, options.top)
-        } else {
-            filtered.clone()
-        }
-        return render_gitlab_code_quality(target)
+        return render_gitlab_code_quality(cli_findings_only_list(report, render_options))
     }
     if format == "sarif" {
-        let target = if options.top_specified {
-            cli_limit_top(filtered, options.top)
-        } else {
-            filtered.clone()
-        }
-        return render_sarif(target)
+        return render_sarif(cli_findings_only_list(report, render_options))
     }
-    if format == "markdown" || format == "handoff" || format == "text" {
-        let report = cli_build_report_data(
-            options.target_path,
-            workflow_count,
-            filtered,
-            display_findings,
-            options.mode,
-            options.show_all_locations,
-        )
-        let render_options = RenderOptions.new()
-        render_options.findings_only = options.findings_only
-        render_options.top_count = .Some(options.top)
-        render_options.top_count_explicit = options.top_specified
-        render_options.mode = if options.mode == "exploratory" { .Exploratory } else { .Strict }
-        render_options.show_all_locations = options.show_all_locations
-        if format == "markdown" {
-            if options.findings_only {
-                return render_findings_only_markdown(report, render_options)
-            }
-            return render_markdown(report, render_options)
+    if format == "markdown" {
+        if options.findings_only {
+            return render_findings_only_markdown(report, render_options)
         }
-        if format == "handoff" {
-            if options.findings_only {
-                return render_findings_only_handoff(report, render_options)
-            }
-            return render_handoff(report, render_options)
+        return render_markdown(report, render_options)
+    }
+    if format == "handoff" {
+        if options.findings_only {
+            return render_findings_only_handoff(report, render_options)
         }
+        return render_handoff(report, render_options)
+    }
+    if format == "text" {
         if options.findings_only {
             return render_findings_only_text(report, render_options)
         }
+        return render_text(report, render_options)
     }
-    render_text(display_findings, workflow_count)
+    ""
 }
 
-fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env, std.tasks.Tasks } {
-    if options.version {
-        std.sys.Stdio.write_out("${cli_version()}\n") ?? { return 2 }
-        return 0
+fn cli_now_iso() -> str needs { std.sys.Clock } {
+    let raw = std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
+    if !raw.ends_with("Z") {
+        return raw
     }
-    for alias in options.resolved_aliases.clone() {
-        std.sys.Stdio.eprintln("Resolved option ${alias.input} as ${alias.resolved}")
+    let body = raw[..raw.len() - 1].clone()
+    if !body.contains(".") {
+        return "${body}.000Z"
     }
-    if !cli_target_exists(options.target_path) {
-        std.sys.Stdio.eprintln("Target path not found: ${cli_display_target_path(options.target_path)}")
-        return 2
+    let dot = body.find(".") ?? 0
+    let whole = body[..dot].clone()
+    let fraction = body[dot + 1..].clone()
+    let millis = ""
+    let i: u64 = 0
+    while i < 3 {
+        if i < fraction.len() {
+            push_char_at(mut millis, fraction, i)
+        } else {
+            millis.push("0")
+        }
+        i += 1
     }
+    "${whole}.${millis}Z"
+}
 
-    let paths: Vec<str> = Vec.new()
+fn cli_basename(path: str) -> str {
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == 47 {
+        end -= 1
+    }
+    if end == 0 {
+        return ""
+    }
+    let trimmed = path[..end].clone()
+    let slash = trimmed.rfind("/") ?? trimmed.len()
+    if slash < trimmed.len() {
+        trimmed[slash + 1..].clone()
+    } else {
+        trimmed
+    }
+}
+
+fn cli_dirname(path: str) -> str {
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == 47 {
+        end -= 1
+    }
+    if end == 0 {
+        return "."
+    }
+    let trimmed = path[..end].clone()
+    let slash = trimmed.rfind("/") ?? trimmed.len()
+    if slash >= trimmed.len() {
+        return "."
+    }
+    if slash == 0 {
+        return "/"
+    }
+    let parent = trimmed[..slash].clone()
+    if parent.is_empty() { "/" } else { parent }
+}
+
+fn cli_list_workflow_files(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new()
+    let entries = std.sys.Fs.list(dir) ?? { return out }
+    for entry in entries {
+        match entry.kind {
+            .File => {
+                if cli_is_workflow_yaml(entry.name) {
+                    out.push(cli_join(dir, entry.name))
+                }
+            }
+            _ => {}
+        }
+    }
+    out.sort()
+    out
+}
+
+fn cli_has_git_entry(dir: str) -> bool needs { std.sys.Fs } {
+    cli_target_exists(cli_join(dir, ".git"))
+}
+
+fn cli_is_inside_git_repo(target: str) -> bool needs { std.sys.Fs } {
+    let current = target.clone()
+    let running = true
+    while running {
+        if cli_has_git_entry(current) {
+            return true
+        }
+        let parent = cli_dirname(current)
+        if parent == current {
+            return false
+        }
+        current = parent
+    }
+    false
+}
+
+fn cli_discover_workspace_repositories(target: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new()
+    if !cli_target_is_dir(target) || cli_is_inside_git_repo(target) {
+        return out
+    }
+    let entries = std.sys.Fs.list(target) ?? { return out }
+    for entry in entries {
+        match entry.kind {
+            .Dir => {
+                if !entry.name.starts_with(".") {
+                    let candidate = cli_join(target, entry.name)
+                    if cli_has_git_entry(candidate) {
+                        out.push(candidate)
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out.sort()
+    out
+}
+
+fn cli_find_buildkite_dir(path: str) -> Option<str> {
+    let current = path.clone()
+    let running = true
+    while running {
+        let base = cli_basename(current)
+        if base == ".buildkite" || base == "buildkite" {
+            return .Some(current.clone())
+        }
+        let parent = cli_dirname(current)
+        if parent == current {
+            return .None
+        }
+        current = parent
+    }
+    .None
+}
+
+fn cli_list_buildkite_files(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new()
+    cli_walk_buildkite(dir, mut out)
+    out.sort()
+    out
+}
+
+struct CliResolvedTarget {
+    repo_root: str
+    workflow_paths: Vec<str>
+    gitlab_paths: Vec<str>
+    buildkite_paths: Vec<str>
+    circleci_paths: Vec<str>
+}
+
+fn cli_add_dir_workflows(base: str, rel: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let dir = cli_join(base, rel)
+    if cli_target_is_dir(dir) {
+        for file in cli_list_workflow_files(dir) {
+            out.push(file.clone())
+        }
+    }
+}
+
+fn cli_resolve_target(target: str) -> CliResolvedTarget needs { std.sys.Fs } {
+    let base = cli_basename(target)
+    let parent_dir = cli_dirname(target)
+    let parent = cli_basename(parent_dir)
+    let grand_dir = cli_dirname(parent_dir)
+    let grand = cli_basename(grand_dir)
+    let target_is_dir = cli_target_is_dir(target)
+    let target_is_file = !target_is_dir && cli_target_exists(target)
+    let workflow_paths: Vec<str> = Vec.new()
     let gitlab_paths: Vec<str> = Vec.new()
     let buildkite_paths: Vec<str> = Vec.new()
     let circleci_paths: Vec<str> = Vec.new()
-    if cli_target_is_dir(options.target_path) {
-        paths = cli_collect_workflow_paths(options.target_path)
-        gitlab_paths = cli_collect_gitlab_paths(options.target_path)
-        buildkite_paths = cli_collect_buildkite_paths(options.target_path)
-        circleci_paths = cli_collect_circleci_paths(options.target_path)
-    } else if options.target_path.ends_with(".gitlab-ci.yml") || options.target_path.ends_with(".gitlab-ci.yaml") {
-        gitlab_paths = cli_collect_gitlab_paths(options.target_path)
-    } else if cli_collect_circleci_paths(options.target_path).len() > 0 {
-        circleci_paths = cli_collect_circleci_paths(options.target_path)
-    } else if cli_collect_buildkite_paths(options.target_path).len() > 0 {
-        buildkite_paths = cli_collect_buildkite_paths(options.target_path)
-    } else {
-        paths.push(options.target_path.clone())
+
+    // GitHub / Depot / Avrea workflows directory
+    if target_is_dir && base == "workflows"
+        && (parent == ".github" || parent == ".depot" || parent == ".avrea")
+    {
+        workflow_paths = cli_list_workflow_files(target)
+        return CliResolvedTarget {
+            repo_root: grand_dir,
+            workflow_paths,
+            gitlab_paths,
+            buildkite_paths,
+            circleci_paths,
+        }
+    }
+    if target_is_dir && (base == ".github" || base == ".depot" || base == ".avrea") {
+        workflow_paths = cli_list_workflow_files(cli_join(target, "workflows"))
+        return CliResolvedTarget {
+            repo_root: parent_dir,
+            workflow_paths,
+            gitlab_paths,
+            buildkite_paths,
+            circleci_paths,
+        }
+    }
+    if target_is_file && parent == "workflows"
+        && (grand == ".github" || grand == ".depot" || grand == ".avrea")
+        && cli_is_workflow_yaml(base)
+    {
+        workflow_paths.push(target.clone())
+        return CliResolvedTarget {
+            repo_root: cli_dirname(cli_dirname(parent_dir)),
+            workflow_paths,
+            gitlab_paths,
+            buildkite_paths,
+            circleci_paths,
+        }
     }
 
-    let repo_root = cli_repo_root(options.target_path)
-    if !cli_target_is_dir(options.target_path) && (gitlab_paths.len() > 0 || buildkite_paths.len() > 0 || circleci_paths.len() > 0) {
-        let slash = options.target_path.rfind("/") ?? options.target_path.len()
-        if slash < options.target_path.len() {
-            repo_root = options.target_path[..slash].clone()
-        } else {
-            repo_root = "."
+    // CircleCI direct config / directory
+    if target_is_file && (base == "config.yml" || base == "config.yaml") && parent == ".circleci" {
+        circleci_paths.push(target.clone())
+        return CliResolvedTarget {
+            repo_root: grand_dir,
+            workflow_paths,
+            gitlab_paths,
+            buildkite_paths,
+            circleci_paths,
         }
-        if circleci_paths.len() > 0 {
-            if options.target_path.starts_with(".circleci/") {
-                repo_root = "."
-            } else {
-                let marker = options.target_path.find("/.circleci/") ?? options.target_path.len()
-                if marker < options.target_path.len() {
-                    repo_root = options.target_path[..marker].clone()
+    }
+    if target_is_dir && base == ".circleci" {
+        for name in ["config.yml", "config.yaml"] {
+            let candidate = cli_join(target, name)
+            if cli_target_exists(candidate) {
+                circleci_paths.push(candidate)
+            }
+        }
+        return CliResolvedTarget {
+            repo_root: parent_dir,
+            workflow_paths,
+            gitlab_paths,
+            buildkite_paths,
+            circleci_paths,
+        }
+    }
+
+    // GitLab CI direct file
+    if target_is_file && (base.ends_with(".gitlab-ci.yml") || base.ends_with(".gitlab-ci.yaml")) {
+        gitlab_paths.push(target.clone())
+        return CliResolvedTarget {
+            repo_root: parent_dir,
+            workflow_paths,
+            gitlab_paths,
+            buildkite_paths,
+            circleci_paths,
+        }
+    }
+
+    // Buildkite directory or file
+    let buildkite_dir_opt = cli_find_buildkite_dir(target)
+    if buildkite_dir_opt is .Some(buildkite_dir) {
+        if target_is_dir {
+            buildkite_paths = cli_list_buildkite_files(target)
+            return CliResolvedTarget {
+                repo_root: parent_dir,
+                workflow_paths,
+                gitlab_paths,
+                buildkite_paths,
+                circleci_paths,
+            }
+        }
+        if target_is_file && cli_is_workflow_yaml(base) || target_is_file && base.ends_with(".json") {
+            buildkite_paths.push(target.clone())
+            return CliResolvedTarget {
+                repo_root: cli_dirname(buildkite_dir),
+                workflow_paths,
+                gitlab_paths,
+                buildkite_paths,
+                circleci_paths,
+            }
+        }
+    }
+
+    // Default: repository root
+    if target_is_dir {
+        cli_add_dir_workflows(target, ".github/workflows", mut workflow_paths)
+        cli_add_dir_workflows(target, ".depot/workflows", mut workflow_paths)
+        cli_add_dir_workflows(target, ".avrea/workflows", mut workflow_paths)
+        for dir_name in [".buildkite", "buildkite"] {
+            let dir = cli_join(target, dir_name)
+            if cli_target_is_dir(dir) {
+                for file in cli_list_buildkite_files(dir) {
+                    buildkite_paths.push(file.clone())
                 }
             }
         }
-        if buildkite_paths.len() > 0 {
-            if options.target_path.starts_with(".buildkite/") || options.target_path.starts_with("buildkite/") {
-                repo_root = "."
-            } else {
-                let dot_dir = options.target_path.find("/.buildkite/") ?? options.target_path.len()
-                let plain_dir = options.target_path.find("/buildkite/") ?? options.target_path.len()
-                let marker = if dot_dir < plain_dir { dot_dir } else { plain_dir }
-                if marker < options.target_path.len() {
-                    repo_root = options.target_path[..marker].clone()
-                }
+        for name in [".gitlab-ci.yml", ".gitlab-ci.yaml"] {
+            let candidate = cli_join(target, name)
+            if cli_target_exists(candidate) {
+                gitlab_paths.push(candidate)
             }
         }
+        for name in [".circleci/config.yml", ".circleci/config.yaml"] {
+            let candidate = cli_join(target, name)
+            if cli_target_exists(candidate) {
+                circleci_paths.push(candidate)
+            }
+        }
+        return CliResolvedTarget {
+            repo_root: target.clone(),
+            workflow_paths,
+            gitlab_paths,
+            buildkite_paths,
+            circleci_paths,
+        }
     }
-    if options.show_workflows {
-        let selection = cli_render_workflow_selection_with_root(paths, repo_root)
-        std.sys.Stdio.write_out(selection) ?? { return 2 }
-        return 0
+    if target_is_file {
+        workflow_paths.push(target.clone())
+    }
+    CliResolvedTarget {
+        repo_root: parent_dir,
+        workflow_paths,
+        gitlab_paths,
+        buildkite_paths,
+        circleci_paths,
+    }
+}
+
+fn cli_run_workspace(options: CliOptions, repos: Vec<str>) -> ReportData needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env, std.tasks.Tasks } {
+    let reports: Vec<ReportData> = Vec.new()
+    for repo in repos.clone() {
+        let child = options.clone()
+        child.target_path = repo.clone()
+        reports.push(cli_analyze_target(child))
+    }
+    cli_merge_workspace_reports(
+        options.target_path,
+        repos,
+        reports,
+        options.top,
+        cli_now_iso(),
+    )
+}
+
+fn cli_analyze_target(opts: CliOptions) -> ReportData needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env, std.tasks.Tasks } {
+    let workspace_repos = cli_discover_workspace_repositories(opts.target_path)
+    if workspace_repos.len() > 0 {
+        return cli_run_workspace(opts, workspace_repos)
+    }
+    let resolved = cli_resolve_target(opts.target_path)
+    let paths = resolved.workflow_paths.clone()
+    let gitlab_paths = resolved.gitlab_paths.clone()
+    let buildkite_paths = resolved.buildkite_paths.clone()
+    let buildkite_file_count = buildkite_paths.len()
+    let circleci_paths = resolved.circleci_paths.clone()
+    let repo_root = resolved.repo_root.clone()
+    let mut_workflow_only = opts.workflow_only
+    if !opts.repository_only && !mut_workflow_only {
+        let scan_root_for_count = if repo_root.trim().len() == 0 { "." } else { repo_root.clone() }
+        let count_scan = RepositoryScanContext.new(scan_root_for_count)
+        match count_scan.estimate_visible_file_count() {
+            .Some(file_count) => {
+                if file_count > 80000u64 {
+                    mut_workflow_only = true
+                    let approximate_k = (file_count + 500u64) / 1000u64
+                    std.sys.Stdio.eprintln("[repo] Large repository detected (~${approximate_k}k files). Falling back to workflow-only analysis. Use --repository-only to force repository-wide diagnostics.")
+                }
+            }
+            .None => {}
+        }
     }
 
+    let analysis_warnings: Vec<AnalysisWarning> = Vec.new()
+    let parser_failures: Vec<str> = Vec.new()
     let discovery = cli_discover_circleci_configs(circleci_paths, repo_root)
     let circleci_inputs = discovery.0.clone()
-    for w in discovery.1 {
-        std.sys.Stdio.eprintln("Warning: ${w.source}: ${w.message}")
+    let circleci_file_count = circleci_inputs.len()
+    for w in discovery.1.clone() {
+        analysis_warnings.push(w.clone())
     }
     let circleci_config_paths: Vec<str> = Vec.new()
     for input in circleci_inputs.clone() {
@@ -1025,21 +1554,55 @@ fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
     for p in buildkite_paths.clone() { other_ci_paths.push(p.clone()) }
     for p in circleci_config_paths.clone() { other_ci_paths.push(p.clone()) }
     let has_bake_file = cli_repo_has_bake_file(repo_root)
-    let gitlab_parsed = cli_parse_gitlab_docs(gitlab_paths, repo_root)
-    let gitlab_docs = gitlab_parsed.0.clone()
-    let gitlab_parse_ms = gitlab_parsed.1
-    let buildkite_parsed = cli_parse_buildkite_docs(buildkite_paths, repo_root)
+    let gitlab_expanded: Vec<str> = Vec.new()
+    let gitlab_seen: Vec<str> = Vec.new()
+    for root_path in gitlab_paths.clone() {
+        for inc in collect_gitlab_local_includes(root_path, repo_root, mut analysis_warnings) {
+            if !gitlab_seen.contains(inc.clone()) {
+                gitlab_seen.push(inc.clone())
+                gitlab_expanded.push(inc.clone())
+            }
+        }
+    }
+    gitlab_expanded.sort()
+    let gitlab_paths = gitlab_expanded
+    let gitlab_file_count_pre = gitlab_paths.len()
+    let gitlab_parse_result = cli_parse_gitlab_docs(
+        gitlab_paths,
+        repo_root,
+        mut analysis_warnings,
+        mut parser_failures,
+    )
+    let gitlab_docs = prepare_gitlab_include_documents(
+        gitlab_parse_result.0,
+        mut analysis_warnings,
+    )
+    let gitlab_parse_ms = gitlab_parse_result.1
+    let buildkite_parsed = cli_parse_buildkite_docs(
+        buildkite_paths,
+        repo_root,
+        mut analysis_warnings,
+        mut parser_failures,
+    )
     let buildkite_docs = buildkite_parsed.0.clone()
     let buildkite_parse_ms = buildkite_parsed.1
-    let circleci_parsed = cli_parse_circleci_inputs(circleci_inputs, repo_root)
+    let circleci_parsed = cli_parse_circleci_inputs(
+        circleci_inputs,
+        repo_root,
+        mut analysis_warnings,
+        mut parser_failures,
+    )
     let circleci_docs = circleci_parsed.docs.clone()
     let circleci_parse_ms = circleci_parsed.parse_ms
+    let gha_file_count = paths.len()
+    let gitlab_file_count = gitlab_file_count_pre
     let scan = cli_scan_paths(
         paths,
         repo_root,
         other_ci_paths,
-        options.assume_visibility,
-        options.workflow_only,
+        opts.assume_visibility,
+        mut_workflow_only,
+        opts.repository_only,
         circleci_docs,
         gitlab_docs,
         buildkite_docs,
@@ -1066,11 +1629,73 @@ fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         repo_ctx,
         circleci_parse_ms,
     )
-    let combined_findings = scan.findings
-    combined_findings.append_move(gitlab_scan.findings)
-    combined_findings.append_move(buildkite_scan.findings)
-    combined_findings.append_move(circleci_scan.findings)
-    if options.workflow_only || options.repository_only {
+    let gitlab_findings_for_drift = gitlab_scan.findings.clone()
+    let buildkite_findings_for_drift = buildkite_scan.findings.clone()
+    let circleci_findings_for_drift = circleci_scan.findings.clone()
+    let combined_findings = scan.findings.clone()
+    for f in gitlab_scan.findings {
+        combined_findings.push(cli_ensure_workflow_source(f))
+    }
+    for f in buildkite_scan.findings {
+        combined_findings.push(cli_ensure_workflow_source(f))
+    }
+    for f in circleci_scan.findings {
+        combined_findings.push(cli_ensure_workflow_source(f))
+    }
+    let nongha_drifts: Vec<AnalysisWarning> = Vec.new()
+    if !opts.repository_only {
+        for w in cli_non_gha_drift_warnings(gitlab_findings_for_drift) {
+            nongha_drifts.push(w.clone())
+        }
+        for w in cli_non_gha_drift_warnings(buildkite_findings_for_drift) {
+            nongha_drifts.push(w.clone())
+        }
+        for w in cli_non_gha_drift_warnings(circleci_findings_for_drift) {
+            nongha_drifts.push(w.clone())
+        }
+    }
+    let has_provider_finding = cli_findings_have_rule(combined_findings, "consider-faster-ci-provider")
+    let has_python_type_checker_finding = cli_findings_have_rule(combined_findings, "consider-faster-python-type-checker")
+    let context_warnings = cli_sort_gha_drift_warnings(
+        scan.context.analysis_warnings,
+        scan.context.all_workflows,
+    )
+    if mut_workflow_only {
+        for w in context_warnings.clone() {
+            if w.kind == .WorkflowOnly {
+                analysis_warnings.push(w.clone())
+            }
+        }
+        for w in nongha_drifts.clone() {
+            analysis_warnings.push(w.clone())
+        }
+        for w in context_warnings {
+            if w.kind == .WorkflowOnly {
+                continue
+            }
+            if w.kind == .EmptyResult && w.source == "consider-faster-ci-provider" && has_provider_finding {
+                continue
+            }
+            if w.kind == .EmptyResult && w.source == "consider-faster-python-type-checker" && has_python_type_checker_finding {
+                continue
+            }
+            analysis_warnings.push(w.clone())
+        }
+    } else {
+        for w in nongha_drifts.clone() {
+            analysis_warnings.push(w.clone())
+        }
+        for w in context_warnings {
+            if w.kind == .EmptyResult && w.source == "consider-faster-ci-provider" && has_provider_finding {
+                continue
+            }
+            if w.kind == .EmptyResult && w.source == "consider-faster-python-type-checker" && has_python_type_checker_finding {
+                continue
+            }
+            analysis_warnings.push(w.clone())
+        }
+    }
+    if mut_workflow_only || opts.repository_only {
         let kept: Vec<Diagnostic> = Vec.new()
         for f in combined_findings {
             if f.rule_id != "consider-faster-ci-provider" {
@@ -1079,62 +1704,281 @@ fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         }
         combined_findings = kept
     }
-    let combined_count = scan.workflow_count + gitlab_scan.workflow_count + buildkite_scan.workflow_count + circleci_scan.workflow_count
-    let promoted = cli_apply_severity_promotion(combined_findings, options.mode)
-    let filtered_unsorted = cli_filter_findings(
-        promoted,
-        options.mode,
-        options.workflow_only,
-        options.repository_only,
+    let combined_count = scan.workflow_count + gitlab_scan.workflow_count
+        + buildkite_scan.workflow_count + circleci_scan.workflow_count
+    let scoped_all = cli_scope_filter_findings(
+        combined_findings,
+        mut_workflow_only,
+        opts.repository_only,
     )
-    let prioritized = cli_apply_limited_actions_priority(filtered_unsorted)
-    let filtered = cli_sort_findings(mut prioritized)
-    if options.fix || options.diff {
-        let fix_root = if repo_root.trim().len() == 0 || repo_root == "." {
-            "."
+    let compatibility_findings: Vec<Diagnostic> = Vec.new()
+    let actionable: Vec<Diagnostic> = Vec.new()
+    for f in scoped_all {
+        if f.compatibility_test.is_some() {
+            compatibility_findings.push(f.clone())
         } else {
-            repo_root.clone()
+            actionable.push(f.clone())
         }
-        let outcome = apply_suggested_edits(filtered, fix_root, options.fix)
-        if options.diff {
+    }
+    let sorted_compat = cli_sort_compatibility_findings(mut compatibility_findings)
+    let scoped_fixed = cli_apply_repository_scope_fix(actionable)
+    let applicable_collectors = rd_applicable_collector_ids(
+        scan.context,
+        scan.context.all_workflows,
+    )
+    let all_findings = cli_order_findings_for_report(actionable, applicable_collectors)
+    let promoted = cli_apply_severity_promotion(scoped_fixed, opts.mode)
+    let mode_filtered = cli_mode_filter_findings(promoted, opts.mode)
+    let prioritized = cli_apply_limited_actions_priority(mode_filtered)
+    let filtered = cli_sort_findings(mut prioritized)
+
+    let unique_warnings = cli_unique_analysis_warnings(analysis_warnings)
+
+    let completeness_opt: Option<MeasureCompleteness> = .None
+    match scan.context.measure_completeness.clone() {
+        .Some(tracker_value) => {
+            let tracker = tracker_value.clone()
+            tracker.total_workflows = gha_file_count + gitlab_file_count
+                + buildkite_file_count + circleci_file_count
+            for p in parser_failures.clone() {
+                let _ = tracker.parser_failures.insert(p.clone())
+            }
+            if gitlab_scan.workflow_count > 0 {
+                for id in "avoid-duplicate-prettier-check avoid-prisma-migrate-dev-in-ci consider-caching-os-packages-or-using-a-custom-image consider-dynamodb-local-in-memory docker-bake-file-unused-in-ci docker-build-cache-disabled-in-ci docker-build-load-true-unnecessary docker-build-without-layer-cache missing-dependency-cache missing-gradle-build-cache missing-timeout-in-minutes-gitlab-ci npm-audit-in-ci prefer-buildx-build-over-docker-build prefer-dynamodb-local-3-1 prefer-frozen-lockfile prefer-mise-over-nvm-in-ci prefer-node-run-over-npm-run prefer-prek-over-pre-commit redundant-npx-or-bootstrap repeated-install-in-same-job unnecessary-npm-global-upgrade-before-npm-install wasteful-npm-global-install".split(" ") {
+                    let _ = tracker.skipped_gates.insert(id.clone())
+                }
+            }
+            if buildkite_scan.workflow_count > 0 {
+                for id in "avoid-duplicate-prettier-check avoid-prisma-migrate-dev-in-ci buildkite-docker-compose-run-without-prebuild buildkite-node-modules-cache-with-npm-ci buildkite-parallelism-without-test-splitting consider-caching-os-packages-or-using-a-custom-image consider-dynamodb-local-in-memory docker-bake-file-unused-in-ci docker-build-cache-disabled-in-ci docker-build-load-true-unnecessary docker-build-without-layer-cache missing-cancel-on-build-failing missing-dependency-cache missing-dependency-cache-buildkite missing-gradle-build-cache missing-if-changed missing-timeout-in-minutes-buildkite npm-audit-in-ci prefer-buildx-build-over-docker-build prefer-dynamodb-local-3-1 prefer-frozen-lockfile prefer-mise-over-nvm-in-ci prefer-node-run-over-npm-run prefer-prek-over-pre-commit redundant-npx-or-bootstrap repeated-install-in-same-job skip-checkout-on-annotation-steps unnecessary-npm-global-upgrade-before-npm-install wasteful-npm-global-install".split(" ") {
+                    let _ = tracker.skipped_gates.insert(id.clone())
+                }
+            }
+            if circleci_scan.workflow_count > 0 {
+                for id in "avoid-duplicate-prettier-check avoid-prisma-migrate-dev-in-ci circleci-checkout-uses-full-clone circleci-checkout-with-full-workspace circleci-duplicate-test-across-jobs circleci-jest-without-max-workers circleci-legacy-convenience-image circleci-node-modules-cache-with-npm-ci circleci-parallelism-without-test-splitting circleci-unnecessary-setup-remote-docker consider-caching-os-packages-or-using-a-custom-image consider-dynamodb-local-in-memory docker-bake-file-unused-in-ci docker-build-cache-disabled-in-ci docker-build-load-true-unnecessary docker-build-without-layer-cache missing-dependency-cache missing-gradle-build-cache npm-audit-in-ci prefer-buildx-build-over-docker-build prefer-dynamodb-local-3-1 prefer-frozen-lockfile prefer-mise-over-nvm-in-ci prefer-node-run-over-npm-run prefer-prek-over-pre-commit redundant-npx-or-bootstrap repeated-install-in-same-job unnecessary-npm-global-upgrade-before-npm-install wasteful-npm-global-install".split(" ") {
+                    let _ = tracker.skipped_gates.insert(id.clone())
+                }
+            }
+            completeness_opt = .Some(tracker.finish())
+        }
+        .None => {}
+    }
+
+    let remediation_checks = compute_registered_implied_checks(all_findings)
+    let propagation_clusters = build_propagation_clusters(
+        all_findings,
+        scan.context.all_workflows,
+        repo_root,
+    )
+    let shared_enabled = match std.sys.Env.var("CI_PERF_LINT_SHARED_DIAGNOSTICS") {
+        .Some(value) => value == "1",
+        .None => false,
+    }
+    let shared_diagnostics: Vec<SharedDiagnostic> = if shared_enabled {
+        aggregate_shared_diagnostics(all_findings, propagation_clusters).shared
+    } else {
+        Vec.new()
+    }
+
+    let summaries = cli_build_workflow_summaries(
+        scan.context.all_workflows,
+        filtered,
+    )
+    for doc in circleci_docs.clone() {
+        let matched: Vec<Diagnostic> = Vec.new()
+        for f in filtered {
+            if f.workflow == doc.relative_path {
+                matched.push(f.clone())
+            }
+        }
+        summaries.push(WorkflowSummary {
+            path: doc.relative_path.clone(),
+            name: .None,
+            findings: matched,
+        })
+    }
+    for doc in gitlab_docs.clone() {
+        let matched: Vec<Diagnostic> = Vec.new()
+        for f in filtered {
+            if f.workflow == doc.relative_path {
+                matched.push(f.clone())
+            }
+        }
+        summaries.push(WorkflowSummary {
+            path: doc.relative_path.clone(),
+            name: .None,
+            findings: matched,
+        })
+    }
+    for doc in buildkite_docs.clone() {
+        let matched: Vec<Diagnostic> = Vec.new()
+        for f in filtered {
+            if f.workflow == doc.relative_path {
+                matched.push(f.clone())
+            }
+        }
+        summaries.push(WorkflowSummary {
+            path: doc.relative_path.clone(),
+            name: .None,
+            findings: matched,
+        })
+    }
+    summaries.sort_by { a, b =>
+        if a.path < b.path { .Less } else if a.path > b.path { .Greater } else { .Equal }
+    }
+
+    let report = cli_build_full_report(CliReportBuildInput {
+        target_path: opts.target_path.clone(),
+        workflow_count: combined_count,
+        scanned_at: cli_now_iso(),
+        workflows: summaries,
+        findings: filtered,
+        compatibility_findings: sorted_compat,
+        analysis_warnings: unique_warnings,
+        measure_completeness: completeness_opt.clone(),
+        propagation_clusters,
+        shared_diagnostics,
+        remediation_checks,
+        top: opts.top,
+    })
+    report.include_shared_diagnostics = shared_enabled
+    let dump_state = match std.sys.Env.var("CI_PERF_LINT_DUMP_STATE") {
+        .Some(value) => value == "1",
+        .None => false,
+    }
+    if dump_state {
+        let kinds = "{"
+        let first_kind = true
+        if scan.workflow_count > 0 {
+            kinds.push("\"github-actions\":${scan.workflow_count}")
+            first_kind = false
+        }
+        if gitlab_scan.workflow_count > 0 {
+            if !first_kind { kinds.push(",") }
+            kinds.push("\"gitlab-ci\":${gitlab_scan.workflow_count}")
+            first_kind = false
+        }
+        if buildkite_scan.workflow_count > 0 {
+            if !first_kind { kinds.push(",") }
+            kinds.push("\"buildkite\":${buildkite_scan.workflow_count}")
+            first_kind = false
+        }
+        if circleci_scan.workflow_count > 0 {
+            if !first_kind { kinds.push(",") }
+            kinds.push("\"circleci\":${circleci_scan.workflow_count}")
+            first_kind = false
+        }
+        kinds.push("}")
+        std.sys.Stdio.eprintln("{\"type\":\"repo-analysis-state\",\"workflowOnly\":${json_bool(mut_workflow_only)},\"repositoryOnly\":${json_bool(opts.repository_only)},\"findingCount\":${report.findings.len()},\"measureCompleteness\":${json_bool(completeness_opt.is_some())},\"normalizationMetadata\":{\"totalWorkflows\":${report.workflow_count},\"workflowDocKinds\":$kinds}}")
+    }
+    report
+}
+
+fn cli_timings_enabled() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("CI_PERF_LINT_TIMINGS") {
+        .Some(value) => value == "1",
+        .None => false,
+    }
+}
+
+fn cli_format_timing_ms(ns: u64) -> str {
+    let tenths = (ns + 50000u64) / 100000u64
+    "${tenths / 10u64}.${tenths % 10u64}ms"
+}
+
+fn cli_emit_timing(label: str, timer: std.time.Timer) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    if !cli_timings_enabled() {
+        return false
+    }
+    let elapsed = cli_format_timing_ms(timer.elapsed_ns())
+    std.sys.Stdio.eprintln("[timing] ${label}=${elapsed}")
+    true
+}
+
+fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env, std.tasks.Tasks } {
+    let run_timer = std.time.Timer.start()
+    if options.version {
+        std.sys.Stdio.write_out("${cli_version()}\n") ?? { return 2 }
+        return 0
+    }
+    let opts = options.clone()
+    for alias in opts.resolved_aliases.clone() {
+        std.sys.Stdio.eprintln("Resolved option ${alias.input} as ${alias.resolved}")
+    }
+    if !cli_target_exists(opts.target_path) {
+        std.sys.Stdio.eprintln("Target path not found: ${cli_display_target_path(opts.target_path)}")
+        return 2
+    }
+    let resolved_target = std.sys.Fs.resolve(opts.target_path) ?? opts.target_path.clone()
+    opts.target_path = resolved_target
+    if opts.show_workflows {
+        let show_timer = std.time.Timer.start()
+        let resolved = cli_resolve_target(opts.target_path)
+        let show_warnings: Vec<AnalysisWarning> = Vec.new()
+        let all_paths: Vec<str> = Vec.new()
+        for p in resolved.workflow_paths.clone() { all_paths.push(p.clone()) }
+        for root_path in resolved.gitlab_paths.clone() {
+            for inc in collect_gitlab_local_includes(root_path, resolved.repo_root, mut show_warnings) {
+                if !all_paths.contains(inc.clone()) { all_paths.push(inc.clone()) }
+            }
+        }
+        for p in resolved.buildkite_paths.clone() { all_paths.push(p.clone()) }
+        let cc_disc = cli_discover_circleci_configs(resolved.circleci_paths, resolved.repo_root)
+        for input in cc_disc.0 {
+            if !all_paths.contains(input.path.clone()) { all_paths.push(input.path.clone()) }
+        }
+        all_paths.sort()
+        let selection = cli_render_workflow_selection_with_root(all_paths, resolved.repo_root)
+        std.sys.Stdio.write_out(selection) ?? { return 2 }
+        let _ = cli_emit_timing("show-workflows", show_timer)
+        let _ = cli_emit_timing("runCli", run_timer)
+        return 0
+    }
+
+    let analyze_timer = std.time.Timer.start()
+    let report = cli_analyze_target(opts)
+    if cli_timings_enabled() {
+        let elapsed = cli_format_timing_ms(analyze_timer.elapsed_ns())
+        std.sys.Stdio.eprintln("[timing] analyzeRepository total=${elapsed}")
+    }
+    for w in report.analysis_warnings.clone() {
+        if w.kind == .ParserError || w.kind == .OrbUnresolved {
+            std.sys.Stdio.eprintln("Warning: ${w.message}")
+        }
+    }
+
+    if opts.fix || opts.diff {
+        let fix_root = cli_resolve_target(opts.target_path).repo_root
+        if fix_root.trim().len() == 0 {
+            fix_root = "."
+        }
+        let outcome = apply_suggested_edits(report.findings, fix_root, opts.fix)
+        if opts.diff {
             let diff_text = if outcome.diff.is_empty() {
                 "No fixable findings."
             } else {
                 outcome.diff.clone()
             }
-            std.sys.Stdio.write_out("$diff_text\n") ?? { return 2 }
-            let diff_should_fail = cli_fails_on_findings(filtered, options.fail_on)
+            std.sys.Stdio.write_out("${diff_text}\n") ?? { return 2 }
+            let _ = cli_emit_timing("runCli", run_timer)
+            let diff_should_fail = cli_fails_on_findings(report.findings, opts.fail_on)
             return if diff_should_fail { 1 } else { 0 }
         }
         if outcome.applied > 0 {
-            let rerun = options.clone()
+            let rerun = opts.clone()
             rerun.fix = false
             rerun.diff = false
             return cli_run_options(rerun)
         }
     }
-    let should_fail = cli_fails_on_findings(filtered, options.fail_on)
-    let output = cli_render_report(options, combined_count, filtered)
-    std.sys.Stdio.write_out(output) ?? { return 2 }
+    let should_fail = cli_fails_on_findings(report.findings, opts.fail_on)
+    let output = cli_render_report(opts, report)
+    std.sys.Stdio.write_out("${output}\n") ?? { return 2 }
+    let _ = cli_emit_timing("runCli", run_timer)
     if should_fail { 1 } else { 0 }
 }
 
-fn cli_display_target_path(target: str) -> str needs { std.sys.Env } {
-    if target.starts_with("/") {
-        return target.clone()
-    }
-    match std.sys.Env.var("PWD") {
-        .Some(dir) => {
-            if target == "." {
-                dir.clone()
-            } else if dir.ends_with("/") {
-                "$dir$target"
-            } else {
-                "$dir/$target"
-            }
-        }
-        .None => target.clone()
-    }
+fn cli_display_target_path(target: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.resolve(target) ?? target.clone()
 }
 
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
@@ -1149,4 +1993,87 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Proc
         }
         .Options(options) => cli_run_options(options)
     }
+}
+
+struct CliGhaDriftItem {
+    pos: u64
+    steps: u64
+    warning: AnalysisWarning
+}
+
+fn cli_is_gha_workflow_source(source: str) -> bool {
+    source.starts_with(".github/workflows/")
+        || source.starts_with(".depot/workflows/")
+        || source.starts_with(".avrea/workflows/")
+}
+
+pub fn cli_sort_gha_drift_warnings(
+    warnings: Vec<AnalysisWarning>,
+    workflows: Vec<WorkflowDocument>,
+) -> Vec<AnalysisWarning> {
+    let block_start: Option<u64> = .None
+    let block_end: u64 = 0
+    let pos: u64 = 0
+    for w in warnings.clone() {
+        let is_gha_drift = w.kind == .RemediationDrift
+            && cli_is_gha_workflow_source(w.source)
+        if is_gha_drift {
+            if block_start.is_none() {
+                block_start = .Some(pos)
+            }
+            block_end = pos + 1
+        } else if block_start.is_some() && block_end == pos {
+            break
+        }
+        pos += 1
+    }
+    let .Some(first_idx) = block_start else { return warnings.clone() }
+    let items: Vec<CliGhaDriftItem> = Vec.new()
+    let i: u64 = first_idx
+    while i < block_end {
+        let w = warnings[i].clone()
+        if w.kind == .RemediationDrift && cli_is_gha_workflow_source(w.source) {
+            let mut_steps: u64 = 0
+            for wf in workflows {
+                if wf.relative_path == w.source {
+                    for job in wf.jobs.clone() {
+                        mut_steps += job.steps.len()
+                    }
+                }
+            }
+            items.push(CliGhaDriftItem {
+                pos: i,
+                steps: mut_steps,
+                warning: w.clone(),
+            })
+        }
+        i += 1
+    }
+    if items.len() <= 1 {
+        return warnings.clone()
+    }
+    items.sort_by { a, b =>
+        if a.steps < b.steps { .Less }
+        else if a.steps > b.steps { .Greater }
+        else if a.warning.source < b.warning.source { .Less }
+        else if a.warning.source > b.warning.source { .Greater }
+        else if a.pos < b.pos { .Less }
+        else if a.pos > b.pos { .Greater }
+        else { .Equal }
+    }
+    let out: Vec<AnalysisWarning> = Vec.new()
+    let k: u64 = 0
+    while k < first_idx {
+        out.push(warnings[k].clone())
+        k += 1
+    }
+    for item in items {
+        out.push(item.warning.clone())
+    }
+    k = block_end
+    while k < warnings.len() {
+        out.push(warnings[k].clone())
+        k += 1
+    }
+    out
 }

@@ -54,3 +54,30 @@ test "ungated heavy job respects trigger filters, job filters and concurrency sc
     assert agg.len() == 1
     assert agg[0].message.contains("Job \"setup\" looks heavy")
 }
+
+test "ungated heavy job adds stacked diff context and score bonus" {
+    let wf = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n",
+    )?
+    let ctx = uhj_ctx()
+    ctx.repository.stacked_diffs.likely_used = true
+    ctx.repository.stacked_diffs.provider = .Some("graphite")
+    ctx.repository.stacked_diffs.evidence.push(".graphite directory is present")
+    let findings = check_ungated_heavy_job(wf, ctx)
+    assert findings.len() == 1
+    assert findings[0].score == 86
+    assert findings[0].why.contains("stacked diffs")
+    assert findings[0].why.contains("Graphite/stacked diff evidence: .graphite directory is present.")
+    assert findings[0].ai_handoff.contains("always-on fast check")
+    assert findings[0].ai_handoff.contains("required-check semantics")
+
+    let no_evidence = uhj_ctx()
+    no_evidence.repository.stacked_diffs.likely_used = true
+    no_evidence.repository.stacked_diffs.provider = .Some("github")
+    let f = check_ungated_heavy_job(wf, no_evidence)
+    assert f.len() == 1
+    assert f[0].score == 86
+    assert f[0].why.contains("GitHub gh-stack evidence was found.")
+}

@@ -1,0 +1,258 @@
+namespace actions_performance_lint
+
+// Focused port of v1.7.0 test/shared-diagnostics.test.ts.
+
+fn sd_test_diag(rule_id: str, workflow: str, score: u64, message: str) -> Diagnostic {
+    let location = SourceLocation.new(workflow, 1, 1)
+    let finding = Diagnostic.new(rule_id, .Warning, workflow, location, message)
+    finding.confidence = .High
+    finding.docs_path = "docs/rules/${rule_id}.md".clone()
+    finding.why = "test reason"
+    finding.suggestion = "fix it"
+    finding.measurement_hint = "measure this"
+    finding.ai_handoff = "handoff text"
+    finding.score = score
+    finding
+}
+
+fn sd_test_edge(source: str, target: str, similarity: f64) -> SimilarityEdge {
+    SimilarityEdge { source: source.clone(), target: target.clone(), similarity }
+}
+
+fn sd_test_cluster(
+    rule_id: str,
+    source_workflow: str,
+    members: Vec<str>,
+    source_confidence: Confidence,
+    source_reason: str,
+    edges: Vec<SimilarityEdge>,
+    weighted_diffusion_mass: f64,
+) -> PropagationCluster {
+    let member_count = members.len()
+    PropagationCluster {
+        rule_id: rule_id.clone(),
+        source_workflow: source_workflow.clone(),
+        source_confidence,
+        source_reason: source_reason.clone(),
+        member_workflows: members.clone(),
+        member_count,
+        similarity_edges: edges.clone(),
+        metrics: DiffusionMetrics {
+            diffusion_coefficient: member_count.to_f64() / 10.0,
+            weighted_diffusion_mass,
+            propagation_depth: if member_count > 2 { 2u64 } else { 0u64 },
+            workflow_centrality: 0.5,
+        },
+    }
+}
+
+fn sd_test_default_cluster(
+    rule_id: str,
+    source_workflow: str,
+    members: Vec<str>,
+    source_confidence: Confidence,
+    source_reason: str,
+    edges: Vec<SimilarityEdge>,
+) -> PropagationCluster {
+    let mass = members.len().to_f64() * 10.0
+    sd_test_cluster(
+        rule_id,
+        source_workflow,
+        members,
+        source_confidence,
+        source_reason,
+        edges,
+        mass,
+    )
+}
+
+test "shared-diagnostics: groups diagnostics by ruleId across workflows" {
+    let diagnostics: Vec<Diagnostic> = Vec.new()
+    diagnostics.push(sd_test_diag("missing-timeout-minutes", "wf1.yml", 5, "test finding"))
+    diagnostics.push(sd_test_diag("missing-timeout-minutes", "wf2.yml", 7, "test finding"))
+    diagnostics.push(sd_test_diag("missing-timeout-minutes", "wf3.yml", 3, "test finding"))
+
+    let edges: Vec<SimilarityEdge> = Vec.new()
+    edges.push(sd_test_edge("wf1.yml", "wf2.yml", 0.8))
+    edges.push(sd_test_edge("wf2.yml", "wf3.yml", 0.7))
+    let clusters: Vec<PropagationCluster> = Vec.new()
+    clusters.push(sd_test_default_cluster(
+        "missing-timeout-minutes",
+        "wf1.yml",
+        ["wf1.yml", "wf2.yml", "wf3.yml"].to_vec(),
+        .High,
+        "oldest workflow",
+        edges,
+    ))
+
+    let result = aggregate_shared_diagnostics(diagnostics, clusters)
+    assert result.shared.len() == 1
+    assert result.shared[0].rule_id == "missing-timeout-minutes"
+    assert result.shared[0].member_workflows == ["wf1.yml", "wf2.yml", "wf3.yml"]
+    assert result.shared[0].confidence == .High
+    assert result.unique.len() == 0
+}
+
+test "shared-diagnostics: excludes clusters with fewer than 2 workflows" {
+    let diagnostics: Vec<Diagnostic> = Vec.new()
+    diagnostics.push(sd_test_diag("missing-timeout-minutes", "wf1.yml", 5, "test finding"))
+    let clusters: Vec<PropagationCluster> = Vec.new()
+    clusters.push(sd_test_default_cluster(
+        "missing-timeout-minutes",
+        "wf1.yml",
+        ["wf1.yml"].to_vec(),
+        .High,
+        "oldest workflow",
+        Vec.new(),
+    ))
+
+    let result = aggregate_shared_diagnostics(diagnostics, clusters)
+    assert result.shared.len() == 0
+    assert result.unique.len() == 1
+}
+
+test "shared-diagnostics: keeps unique diagnostics that are not in clusters" {
+    let diagnostics: Vec<Diagnostic> = Vec.new()
+    diagnostics.push(sd_test_diag("missing-timeout-minutes", "wf1.yml", 5, "test finding"))
+    diagnostics.push(sd_test_diag("missing-timeout-minutes", "wf2.yml", 3, "test finding"))
+    diagnostics.push(sd_test_diag("different-rule", "wf3.yml", 10, "test finding"))
+    let clusters: Vec<PropagationCluster> = Vec.new()
+    clusters.push(sd_test_default_cluster(
+        "missing-timeout-minutes",
+        "wf1.yml",
+        ["wf1.yml", "wf2.yml"].to_vec(),
+        .High,
+        "oldest workflow",
+        Vec.new(),
+    ))
+
+    let result = aggregate_shared_diagnostics(diagnostics, clusters)
+    assert result.shared.len() == 1
+    assert result.unique.len() == 1
+    assert result.unique[0].rule_id == "different-rule"
+}
+
+test "shared-diagnostics: selects highest score diagnostic as representative" {
+    let diagnostics: Vec<Diagnostic> = Vec.new()
+    diagnostics.push(sd_test_diag("missing-timeout-minutes", "wf1.yml", 5, "test finding"))
+    diagnostics.push(sd_test_diag("missing-timeout-minutes", "wf2.yml", 15, "higher score"))
+    diagnostics.push(sd_test_diag("missing-timeout-minutes", "wf3.yml", 10, "test finding"))
+    let clusters: Vec<PropagationCluster> = Vec.new()
+    clusters.push(sd_test_default_cluster(
+        "missing-timeout-minutes",
+        "wf1.yml",
+        ["wf1.yml", "wf2.yml", "wf3.yml"].to_vec(),
+        .High,
+        "oldest workflow",
+        Vec.new(),
+    ))
+
+    let result = aggregate_shared_diagnostics(diagnostics, clusters)
+    assert result.shared[0].representative_workflow == "wf2.yml"
+    assert result.shared[0].representative_message == "higher score"
+}
+
+test "shared-diagnostics: representative keeps first diagnostic on score ties" {
+    let diagnostics: Vec<Diagnostic> = Vec.new()
+    diagnostics.push(sd_test_diag("missing-timeout-minutes", "wf1.yml", 9, "first"))
+    diagnostics.push(sd_test_diag("missing-timeout-minutes", "wf2.yml", 9, "second"))
+    let clusters: Vec<PropagationCluster> = Vec.new()
+    clusters.push(sd_test_default_cluster(
+        "missing-timeout-minutes",
+        "wf1.yml",
+        ["wf1.yml", "wf2.yml"].to_vec(),
+        .High,
+        "oldest workflow",
+        Vec.new(),
+    ))
+
+    let result = aggregate_shared_diagnostics(diagnostics, clusters)
+    assert result.shared[0].representative_workflow == "wf1.yml"
+    assert result.shared[0].representative_message == "first"
+}
+
+test "shared-diagnostics: computes correct confidence from multiple factors" {
+    let diagnostics: Vec<Diagnostic> = Vec.new()
+    diagnostics.push(sd_test_diag("rule-a", "wf1.yml", 5, "test finding"))
+    diagnostics.push(sd_test_diag("rule-a", "wf2.yml", 5, "test finding"))
+    diagnostics.push(sd_test_diag("rule-a", "wf3.yml", 5, "test finding"))
+    diagnostics.push(sd_test_diag("rule-a", "wf4.yml", 5, "test finding"))
+    diagnostics.push(sd_test_diag("rule-a", "wf5.yml", 5, "test finding"))
+    let edges: Vec<SimilarityEdge> = Vec.new()
+    edges.push(sd_test_edge("wf1.yml", "wf2.yml", 0.8))
+    edges.push(sd_test_edge("wf2.yml", "wf3.yml", 0.7))
+    edges.push(sd_test_edge("wf3.yml", "wf4.yml", 0.6))
+    edges.push(sd_test_edge("wf4.yml", "wf5.yml", 0.5))
+    let clusters: Vec<PropagationCluster> = Vec.new()
+    clusters.push(sd_test_default_cluster(
+        "rule-a",
+        "wf1.yml",
+        ["wf1.yml", "wf2.yml", "wf3.yml", "wf4.yml", "wf5.yml"].to_vec(),
+        .High,
+        "oldest workflow",
+        edges,
+    ))
+
+    let result = aggregate_shared_diagnostics(diagnostics, clusters)
+    assert result.shared[0].confidence == .High
+}
+
+test "shared-diagnostics: sorts shared diagnostics by score descending stably" {
+    let diagnostics: Vec<Diagnostic> = Vec.new()
+    diagnostics.push(sd_test_diag("rule-a", "wf1.yml", 5, "test finding"))
+    diagnostics.push(sd_test_diag("rule-b", "wf2.yml", 20, "test finding"))
+    diagnostics.push(sd_test_diag("rule-c", "wf3.yml", 10, "test finding"))
+    let clusters: Vec<PropagationCluster> = Vec.new()
+    clusters.push(sd_test_cluster(
+        "rule-a",
+        "wf1.yml",
+        ["wf1.yml", "wf2.yml"].to_vec(),
+        .High,
+        "oldest workflow",
+        Vec.new(),
+        20.0,
+    ))
+    clusters.push(sd_test_cluster(
+        "rule-b",
+        "wf2.yml",
+        ["wf2.yml", "wf3.yml", "wf4.yml"].to_vec(),
+        .High,
+        "oldest workflow",
+        Vec.new(),
+        30.0,
+    ))
+    clusters.push(sd_test_cluster(
+        "rule-c",
+        "wf3.yml",
+        ["wf3.yml", "wf1.yml"].to_vec(),
+        .High,
+        "oldest workflow",
+        Vec.new(),
+        20.0,
+    ))
+
+    let result = aggregate_shared_diagnostics(diagnostics, clusters)
+    assert result.shared.len() == 3
+    assert result.shared[0].rule_id == "rule-b"
+    assert result.shared[1].rule_id == "rule-a"
+    assert result.shared[2].rule_id == "rule-c"
+}
+
+test "shared-diagnostics: includes correct why message with member count and source reason" {
+    let diagnostics: Vec<Diagnostic> = Vec.new()
+    diagnostics.push(sd_test_diag("timeout-rule", "wf1.yml", 5, "test finding"))
+    diagnostics.push(sd_test_diag("timeout-rule", "wf2.yml", 5, "test finding"))
+    let clusters: Vec<PropagationCluster> = Vec.new()
+    clusters.push(sd_test_default_cluster(
+        "timeout-rule",
+        "wf1.yml",
+        ["wf1.yml", "wf2.yml"].to_vec(),
+        .Medium,
+        "template-like naming",
+        Vec.new(),
+    ))
+
+    let result = aggregate_shared_diagnostics(diagnostics, clusters)
+    assert result.shared[0].why.contains("found in 2 workflows")
+    assert result.shared[0].why.contains("template-like naming")
+}

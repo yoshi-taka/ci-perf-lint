@@ -63,3 +63,79 @@ test "missing make -j judges commands with a single dollar" {
     let substitution = mmj_test_wf("make -f $$(echo Makefile)")?
     assert check_missing_make_j_flag(substitution).len() == 0
 }
+
+fn mmj_test_ctx(files: Vec<(str, str)>) -> RuleContext {
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    for pair in files {
+        let _ = scan.known_paths.insert(pair.0.clone())
+        let _ = scan.text_cache.insert(pair.0.clone(), pair.1.clone())
+    }
+    ctx.scan_context = .Some(scan.clone())
+    ctx
+}
+
+fn mmj_scan_check(wf: WorkflowDocument, files: Vec<(str, str)>) -> u64 {
+    check_missing_make_j_flag_with_context(wf, mmj_test_ctx(files)).len()
+}
+
+test "missing make -j uses makefile recipe-chain evidence from scan context" {
+    let go_makefile = "test:\n\tgo test ./...\n"
+    assert mmj_scan_check(
+        mmj_test_wf("make -C app test")?,
+        [("app/Makefile", go_makefile.clone())],
+    ) == 0
+
+    let defaults_wf = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: app\n    steps:\n      - run: make test\n",
+    )?
+    assert mmj_scan_check(defaults_wf, [("app/Makefile", go_makefile.clone())]) == 0
+
+    assert mmj_scan_check(
+        mmj_test_wf("make -C app test")?,
+        [
+            ("Makefile", "test:\n\tgo test ./...\n"),
+            ("app/Makefile", "test:\n\tgcc main.c\n"),
+        ],
+    ) == 1
+
+    assert mmj_scan_check(
+        mmj_test_wf("make -f other.mk test")?,
+        [
+            ("Makefile", "test:\n\tgo test ./...\n"),
+            ("other.mk", "test:\n\tgcc main.c\n"),
+        ],
+    ) == 1
+    assert mmj_scan_check(
+        mmj_test_wf("make -f other.mk test")?,
+        [("other.mk", "test:\n\tgo test ./...\n")],
+    ) == 0
+}
+
+test "missing make -j follows aliases, sub-makes, variables and tool wrappers" {
+    let alias = "all: app\napp: .build/app\n.build/app:\n\t$(EXPORTS) cargo build --release\n"
+    assert mmj_scan_check(mmj_test_wf("make all")?, [("Makefile", alias)]) == 0
+
+    let variables = "GOCMD = go\nGOTEST = $(GOCMD) test\n.PHONY: test\ntest:\n\t$(GOTEST) -race ./...\n"
+    assert mmj_scan_check(mmj_test_wf("make test")?, [("Makefile", variables)]) == 0
+
+    let submake = "gotest:\n\t@$(MAKE) for-all-target TARGET=\"test\"\nfor-all-target:\n\t@$(MAKE) test\ntest:\n\tgo test ./...\n"
+    assert mmj_scan_check(mmj_test_wf("make gotest")?, [("Makefile", submake)]) == 0
+
+    let wrapper = "test:\n\tpnpm exec turbo run build\n"
+    assert mmj_scan_check(mmj_test_wf("make test")?, [("Makefile", wrapper)]) == 0
+
+    let bootstrap = "test:\n\tnpx jest\n"
+    assert mmj_scan_check(mmj_test_wf("make test")?, [("Makefile", bootstrap)]) == 0
+
+    let unused_var = "GOTEST = go test\nbuild:\n\tgcc main.c\n"
+    assert mmj_scan_check(mmj_test_wf("make build")?, [("Makefile", unused_var)]) == 1
+
+    let echoed = "build:\n\techo 'go test'\n\tgcc main.c\n"
+    assert mmj_scan_check(mmj_test_wf("make build")?, [("Makefile", echoed)]) == 1
+
+    let missing = mmj_test_ctx(Vec.new())
+    assert check_missing_make_j_flag_with_context(mmj_test_wf("make test")?, missing).len() == 1
+}

@@ -1,0 +1,68 @@
+namespace actions_performance_lint
+
+fn t_read_metadata(text: str) -> PythonProjectMetadata fails { WorkflowParseError } {
+    match read_python_project_metadata(text, false, "") {
+        .Some(value) => value,
+        .None => fail WorkflowParseError.new("expected metadata")
+    }
+}
+
+test "python metadata reads multiline workspace arrays comments and requirements" {
+    let value = t_read_metadata(
+        "[project]\r\nname = \"root\"\r\nrequires-python = \">=3.9,<3.11\"\r\n[tool.uv.workspace]\r\nmembers = [\r\n  \"packages/*\", # comment\r\n  'apps/{a,b}',\r\n]\r\nexclude = [\"packages/old\"]"
+    )?
+    assert value.project_name == .Some("root")
+    assert value.members == ["packages/*", "apps/{a,b}"].to_vec()
+    assert value.exclude == ["packages/old"].to_vec()
+    assert value.managed
+    assert value.requires_python == .Some((">=3.9,<3.11", 3))
+}
+
+test "python metadata ignores multiline descriptions and comments" {
+    let value = t_read_metadata(
+        "[project]\nname = \"example\"\ndescription = '''\n[tool.uv.workspace]\nmembers = [\"fake/*\"]\nrequires-python = \"==3.10\"\n'''\n# requires-python = \"==3.9\"\nrequires-python = \">=3.12\"\n"
+    )?
+    assert value.members.len() == 0
+    assert value.requires_python == .Some((">=3.12", 9))
+}
+
+test "python metadata distinguishes quoted dotted keys" {
+    let value = t_read_metadata(
+        "\"tool.uv.workspace.members\" = [\"fake/*\"]\n\"project.requires-python\" = \"==3.9\"\nproject.name = \"app\"\nproject.requires-python = \">=3.12\"\n[project.entry-points.\"my.plugin\"]\nname = \"example:main\"\n[\"tool\".\"uv\".\"workspace\"]\n\"members\" = [\"packages/*\"]\n"
+    )?
+    assert value.members == ["packages/*"].to_vec()
+    assert value.project_name == .Some("app")
+    assert value.requires_python == .Some((">=3.12", 4))
+}
+
+test "python metadata skips inline and array values and decodes escapes" {
+    let value = t_read_metadata(
+        "[project]\nname = \"app\"\nauthors = [{name = \"test\", email = \"test@example.invalid\"}]\ndependencies = [\"package>=1\", \"literal[brackets]\"]\n[[tool.uv.index]]\nname = \"internal\"\nurl = \"https://example.invalid/\"\n[tool.uv.workspace]\nmembers = [\"packages/\\u0061pp\"]\n"
+    )?
+    assert value.members == ["packages/app"].to_vec()
+}
+
+test "python metadata rejects unsupported or invalid targeted metadata" {
+    let inputs = [
+        "[tool.uv.workspace]\nmembers = [5]\n",
+        "[tool.uv.workspace]\nmembers = [\"x\", \"y\"\n",
+        "[tool.uv.workspace]\nmembers = [\"x\"]\nmembers = [\"y\"]\n",
+        "[tool.uv.workspace]\nmembers = [\"x\"]\n[tool.uv.workspace]\nexclude=[]\n",
+        "[tool.uv]\nworkspace = { members = [\"x\"] }\n",
+        "tool = {uv = {workspace = {members = [\"x\"]}}}\n",
+        "[project]\nname=\"app\"\nrequires-python = [\"==3.10\"]\n",
+        "[project]\nname=\"app\"\ndescription = \"unclosed\n",
+        "[[tool.uv.workspace]]\nmembers=[]\n",
+        "[tool.uv.workspace]\nmembers = [\"packages/\\U00000061\"]\n",
+        " ".repeat(262145),
+    ]
+    for input in inputs {
+        assert read_python_project_metadata(input, false, "").is_none()
+    }
+}
+
+test "python metadata managed false and string rejection" {
+    let value = t_read_metadata("[tool.uv]\nmanaged = false\n")?
+    assert !value.managed
+    assert read_python_project_metadata("[tool.uv]\nmanaged = \"false\"\n", false, "").is_none()
+}

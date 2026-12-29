@@ -1,0 +1,488 @@
+namespace actions_performance_lint
+
+fn agg_test_finding(
+    rule_id: str,
+    workflow: str,
+    path: str,
+    line: u64,
+    column: u64,
+    message: str,
+) -> Diagnostic {
+    let f = Diagnostic.new(
+        rule_id,
+        .Warning,
+        workflow,
+        SourceLocation.new(path, line, column),
+        message,
+    )
+    f.confidence = .Medium
+    f.docs_path = "docs/rules/${rule_id}.md"
+    f.why = "Hung jobs can waste runner time."
+    f.suggestion = "Set a job-level timeout-minutes that matches the expected duration and failure budget for this job."
+    f.measurement_hint = "Force or simulate a hung run and confirm the job is terminated at the configured timeout."
+    f.ai_handoff = "Review the finding."
+    f.score = 80
+    f
+}
+
+fn agg_test_timeout(workflow: str, job: str, line: u64) -> Diagnostic {
+    let message = ""
+    message.push("Job \"")
+    message.push(job)
+    message.push("\" does not define job-level timeout-minutes.")
+    let f = agg_test_finding(
+        "missing-timeout-minutes",
+        workflow,
+        workflow,
+        line,
+        3,
+        message,
+    )
+    let handoff = "Review "
+    handoff.push(workflow)
+    handoff.push(" job \"")
+    handoff.push(job)
+    handoff.push("\" and add a sensible timeout-minutes value.")
+    f.ai_handoff = handoff
+    f
+}
+
+fn agg_test_aggregated(rule_id: str, scope: Option<DiagnosticScope>) -> AggregatedFinding {
+    AggregatedFinding {
+        rule_id: rule_id.clone(),
+        workflow: ".github/workflows/ci.yml",
+        workflows: Vec.new(),
+        docs_path: "docs/rules/${rule_id}.md",
+        scope,
+        source_kinds: Vec.new(),
+        messages: Vec.new(),
+        ai_handoffs: Vec.new(),
+        locations: Vec.new(),
+        jobs: Vec.new(),
+        why: "why text",
+        suggestion: "fix it",
+        measurement_hint: "measure it",
+        first_index: 0,
+        repair: .None,
+    }
+}
+
+fn agg_test_scope_is_repository(scope: Option<DiagnosticScope>) -> bool {
+    match scope {
+        .Some(s) => s == .Repository
+        .None => false
+    }
+}
+
+fn agg_test_distinct_case(scope_mode: u64, field_kind: u64, reversed: bool) {
+    let first = agg_test_finding(
+        "prefer-frozen-lockfile",
+        ".github/workflows/ci.yml",
+        ".github/workflows/ci.yml",
+        7,
+        1,
+        "Job \"pnpm\" uses pnpm without a frozen lockfile.",
+    )
+    let second = agg_test_finding(
+        "prefer-frozen-lockfile",
+        ".github/workflows/ci.yml",
+        ".github/workflows/ci.yml",
+        11,
+        1,
+        "Job \"pnpm\" uses pnpm without a frozen lockfile.",
+    )
+    if scope_mode == 0 {
+        first.scope = .Some(.Workflow)
+        second.scope = .Some(.Workflow)
+    } else if scope_mode == 1 {
+        first.scope = .Some(.Repository)
+        second.scope = .Some(.Repository)
+    } else {
+        first.scope = .Some(.Repository)
+        second.scope = .Some(.Workflow)
+    }
+    if field_kind == 0 {
+        second.suggestion = "Different suggestion"
+    } else if field_kind == 1 {
+        second.measurement_hint = "Different measurementHint"
+    } else {
+        second.docs_path = "Different docsPath"
+    }
+
+    let input: Vec<Diagnostic> = Vec.new()
+    if reversed {
+        input.push(second.clone())
+        input.push(first.clone())
+    } else {
+        input.push(first.clone())
+        input.push(second.clone())
+    }
+    let expected0 = if reversed { second.clone() } else { first.clone() }
+    let expected1 = if reversed { first.clone() } else { second.clone() }
+
+    let result = aggregate_findings_with_members(input)
+    assert result.aggregated_findings.len() == 2
+    assert result.member_findings.len() == 2
+    assert result.aggregated_findings[0].first_index == 0
+    assert result.aggregated_findings[1].first_index == 1
+    assert result.aggregated_findings[0].docs_path == expected0.docs_path
+    assert result.aggregated_findings[0].suggestion == expected0.suggestion
+    assert result.aggregated_findings[0].measurement_hint == expected0.measurement_hint
+    assert result.aggregated_findings[1].docs_path == expected1.docs_path
+    assert result.aggregated_findings[1].suggestion == expected1.suggestion
+    assert result.aggregated_findings[1].measurement_hint == expected1.measurement_hint
+    assert result.member_findings[0].len() == 1
+    assert result.member_findings[1].len() == 1
+    assert result.member_findings[0][0].docs_path == expected0.docs_path
+    assert result.member_findings[0][0].suggestion == expected0.suggestion
+    assert result.member_findings[0][0].measurement_hint == expected0.measurement_hint
+    assert result.member_findings[0][0].location.line == expected0.location.line
+    assert result.member_findings[1][0].docs_path == expected1.docs_path
+    assert result.member_findings[1][0].suggestion == expected1.suggestion
+    assert result.member_findings[1][0].measurement_hint == expected1.measurement_hint
+    assert result.member_findings[1][0].location.line == expected1.location.line
+}
+
+test "aggregation extract_quoted_job_name parses job markers" {
+    let first = extract_quoted_job_name("Job \"build-layer\" does not define timeout.")
+    assert first == .Some("build-layer")
+    let uppercase = extract_quoted_job_name("JOB \"build-layer\" does not define timeout.")
+    assert uppercase == .Some("build-layer")
+    let lowercase = extract_quoted_job_name("job \"build-layer\" does not define timeout.")
+    assert lowercase == .Some("build-layer")
+    let no_boundary = extract_quoted_job_name("Rejob \"build-layer\" does not define timeout.")
+    assert no_boundary.is_none()
+    let empty = extract_quoted_job_name("job \"\" does not define timeout.")
+    assert empty.is_none()
+    let second = extract_quoted_job_name("first job \"a\" then job \"b\"")
+    assert second == .Some("a")
+}
+
+test "aggregation merges job findings across workflows" {
+    let findings: Vec<Diagnostic> = Vec.new()
+    findings.push(agg_test_timeout(
+        ".github/workflows/release-layer-java.yml",
+        "build-layer",
+        23,
+    ))
+    findings.push(agg_test_timeout(
+        ".github/workflows/release-layer-python.yml",
+        "build-layer",
+        23,
+    ))
+    let result = aggregate_findings_with_members(findings)
+    assert result.aggregated_findings.len() == 1
+    let group = result.aggregated_findings[0]
+    assert group.rule_id == "missing-timeout-minutes"
+    assert group.jobs.len() == 1
+    assert group.jobs[0] == "build-layer"
+    assert group.workflows.len() == 2
+    assert group.workflows[0] == ".github/workflows/release-layer-java.yml"
+    assert group.workflows[1] == ".github/workflows/release-layer-python.yml"
+    assert group.locations.len() == 2
+    assert group.locations[0] == ".github/workflows/release-layer-java.yml:23:3"
+    assert group.locations[1] == ".github/workflows/release-layer-python.yml:23:3"
+    assert group.first_index == 0
+    assert result.member_findings.len() == 1
+    assert result.member_findings[0].len() == 2
+}
+
+test "aggregation merges uppercase JOB markers across workflows" {
+    let findings: Vec<Diagnostic> = Vec.new()
+    findings.push(agg_test_timeout(
+        ".github/workflows/release-layer-java.yml",
+        "build-layer",
+        23,
+    ))
+    let ruby = agg_test_timeout(
+        ".github/workflows/release-layer-ruby.yml",
+        "build-layer",
+        23,
+    )
+    ruby.message = "JOB \"build-layer\" does not define job-level timeout-minutes."
+    findings.push(ruby)
+    let result = aggregate_findings_with_members(findings)
+    assert result.aggregated_findings.len() == 1
+    let group = result.aggregated_findings[0]
+    assert group.jobs.len() == 1
+    assert group.jobs[0] == "build-layer"
+    assert group.workflows.len() == 2
+    assert group.workflows[0] == ".github/workflows/release-layer-java.yml"
+    assert group.workflows[1] == ".github/workflows/release-layer-ruby.yml"
+}
+
+test "aggregation merges no-job findings at the same location across workflows" {
+    let message = "The repository uses Husky ^1.0.1, which is at or below 9.1.1."
+    let findings: Vec<Diagnostic> = Vec.new()
+    findings.push(agg_test_finding(
+        "outdated-husky-version",
+        ".github/workflows/ci.yml",
+        "package.json",
+        130,
+        5,
+        message,
+    ))
+    findings.push(agg_test_finding(
+        "outdated-husky-version",
+        ".github/workflows/release.yml",
+        "package.json",
+        130,
+        5,
+        message,
+    ))
+    let result = aggregate_findings_with_members(findings)
+    assert result.aggregated_findings.len() == 1
+    let group = result.aggregated_findings[0]
+    assert group.locations.len() == 1
+    assert group.locations[0] == "package.json:130:5"
+    assert group.workflows.len() == 2
+    assert group.workflows[0] == ".github/workflows/ci.yml"
+    assert group.workflows[1] == ".github/workflows/release.yml"
+    assert group.jobs.len() == 0
+}
+
+test "aggregation deduplicates repository findings preserving first occurrence order" {
+    let msg_a = "Embedded Oxlint scan flagged an extensionless import in src/a.ts."
+    let msg_b = "Embedded Oxlint scan flagged an extensionless import in src/b.ts."
+    let a = agg_test_finding(
+        "prefer-explicit-import-extensions",
+        ".github/workflows/ci.yml",
+        "src/a.ts",
+        1,
+        1,
+        msg_a,
+    )
+    a.scope = .Some(.Repository)
+    let b = agg_test_finding(
+        "prefer-explicit-import-extensions",
+        ".github/workflows/ci.yml",
+        "src/b.ts",
+        2,
+        2,
+        msg_b,
+    )
+    b.scope = .Some(.Repository)
+    let findings: Vec<Diagnostic> = Vec.new()
+    findings.push(a.clone())
+    findings.push(a.clone())
+    findings.push(b.clone())
+    findings.push(b.clone())
+    let result = aggregate_findings_with_members(findings)
+    assert result.aggregated_findings.len() == 1
+    let group = result.aggregated_findings[0]
+    assert group.first_index == 0
+    assert group.locations.len() == 2
+    assert group.locations[0] == "src/a.ts:1:1"
+    assert group.locations[1] == "src/b.ts:2:2"
+    assert group.messages.len() == 2
+    assert group.messages[0] == msg_a
+    assert group.messages[1] == msg_b
+    assert result.member_findings.len() == 1
+    assert result.member_findings[0].len() == 4
+
+    let reversed: Vec<Diagnostic> = Vec.new()
+    reversed.push(b.clone())
+    reversed.push(b.clone())
+    reversed.push(a.clone())
+    reversed.push(a.clone())
+    let reversed_result = aggregate_findings_with_members(reversed)
+    let reversed_group = reversed_result.aggregated_findings[0]
+    assert reversed_group.first_index == 0
+    assert reversed_group.locations[0] == "src/b.ts:2:2"
+    assert reversed_group.locations[1] == "src/a.ts:1:1"
+    assert reversed_group.messages[0] == msg_b
+    assert reversed_group.messages[1] == msg_a
+}
+
+test "aggregation preserves distinct remediation guidance" {
+    let scope_mode: u64 = 0
+    while scope_mode < 3 {
+        let field_kind: u64 = 0
+        while field_kind < 3 {
+            agg_test_distinct_case(scope_mode, field_kind, false)
+            agg_test_distinct_case(scope_mode, field_kind, true)
+            field_kind += 1
+        }
+        scope_mode += 1
+    }
+}
+
+test "aggregation merges repository with only compatible workflow groups" {
+    let order: u64 = 0
+    while order < 2 {
+        let repository = agg_test_finding(
+            "prefer-node-run-over-npm-run",
+            "package.json",
+            "package.json",
+            60,
+            5,
+            "Repository-wide finding.",
+        )
+        repository.scope = .Some(.Repository)
+        let workflow = agg_test_finding(
+            "prefer-node-run-over-npm-run",
+            ".github/workflows/ci.yml",
+            ".github/workflows/ci.yml",
+            10,
+            3,
+            "Job \"build\" has an issue.",
+        )
+        let other = agg_test_finding(
+            "prefer-node-run-over-npm-run",
+            ".github/workflows/other.yml",
+            ".github/workflows/other.yml",
+            12,
+            3,
+            "Job \"check\" has an issue.",
+        )
+        other.suggestion = "Use bun ci."
+        let compatible = agg_test_finding(
+            "prefer-node-run-over-npm-run",
+            ".github/workflows/release.yml",
+            ".github/workflows/release.yml",
+            14,
+            3,
+            "Job \"release\" has an issue.",
+        )
+        let input: Vec<Diagnostic> = Vec.new()
+        if order == 0 {
+            input.push(repository.clone())
+            input.push(workflow.clone())
+            input.push(other.clone())
+            input.push(compatible.clone())
+        } else {
+            input.push(compatible.clone())
+            input.push(other.clone())
+            input.push(workflow.clone())
+            input.push(repository.clone())
+        }
+        let result = aggregate_findings_with_members(input)
+        assert result.aggregated_findings.len() == 2
+        let merged_idx: u64 = if result.aggregated_findings[0].suggestion == repository.suggestion {
+            0
+        } else {
+            1
+        }
+        let other_idx: u64 = if merged_idx == 0 { 1 } else { 0 }
+        let merged = result.aggregated_findings[merged_idx]
+        assert merged.scope == .Some(.Repository)
+        assert merged.workflows.len() == 3
+        assert merged.workflows.contains("package.json")
+        assert merged.workflows.contains(".github/workflows/ci.yml")
+        assert merged.workflows.contains(".github/workflows/release.yml")
+        assert result.member_findings[merged_idx].len() == 3
+        assert result.member_findings[other_idx].len() == 1
+        assert result.member_findings[merged_idx].len() + result.member_findings[other_idx].len() == 4
+        let other_group = result.aggregated_findings[other_idx]
+        assert other_group.suggestion == "Use bun ci."
+        assert !agg_test_scope_is_repository(other_group.scope)
+        order += 1
+    }
+}
+
+test "ai handoff renders shared instruction and repository location summaries" {
+    let finding = agg_test_aggregated("prefer-explicit-import-extensions", .Some(.Repository))
+    finding.locations.push("package.json:1:1")
+    finding.locations.push("packages/a/package.json:1:1")
+    finding.locations.push("src/a.ts:1:1")
+    let findings: Vec<AggregatedFinding> = Vec.new()
+    findings.push(finding)
+    let lines = build_ai_handoff(findings)
+    assert lines.len() == 2
+    assert lines[0] == "Before making repository or workflow changes, inspect recent git history to understand change risk. Also review related pull requests and issues when available."
+    assert lines[1] == "Review repeated prefer-explicit-import-extensions findings across 2 packages and 1 workflow/source location (3 locations total), starting with `package.json:1:1`, `packages/a/package.json:1:1`, `src/a.ts:1:1`. Apply one consistent fix pattern where appropriate."
+
+    let plural = agg_test_aggregated("prefer-explicit-import-extensions", .Some(.Repository))
+    plural.locations.push("package.json:1:1")
+    plural.locations.push("packages/a/package.json:1:1")
+    plural.locations.push("src/a.ts:1:1")
+    plural.locations.push("src/b.ts:2:1")
+    let plural_findings: Vec<AggregatedFinding> = Vec.new()
+    plural_findings.push(plural)
+    let plural_lines = build_ai_handoff(plural_findings)
+    assert plural_lines.len() == 2
+    assert plural_lines[1] == "Review repeated prefer-explicit-import-extensions findings across 2 packages and 2 workflow/source locations (4 locations total), starting with `package.json:1:1`, `packages/a/package.json:1:1`, `src/a.ts:1:1`, `src/b.ts:2:1`. Apply one consistent fix pattern where appropriate."
+
+    let fallback = agg_test_aggregated("prefer-frozen-lockfile", .Some(.Repository))
+    fallback.locations.push("package.json:7:1")
+    fallback.ai_handoffs.push("Fallback repository handoff.")
+    let fallback_findings: Vec<AggregatedFinding> = Vec.new()
+    fallback_findings.push(fallback)
+    let fallback_lines = build_ai_handoff(fallback_findings)
+    assert fallback_lines.len() == 2
+    assert fallback_lines[1] == "Fallback repository handoff."
+}
+
+test "ai handoff renders repeated workflow and job summaries" {
+    let finding = agg_test_aggregated("missing-timeout-minutes", .Some(.Workflow))
+    finding.workflows.push(".github/workflows/release-layer-java.yml")
+    finding.workflows.push(".github/workflows/release-layer-python.yml")
+    finding.jobs.push("build-layer")
+    finding.locations.push(".github/workflows/release-layer-java.yml:23:3")
+    finding.locations.push(".github/workflows/release-layer-python.yml:23:3")
+    let findings: Vec<AggregatedFinding> = Vec.new()
+    findings.push(finding)
+    let lines = build_ai_handoff(findings)
+    assert lines.len() == 2
+    assert lines[1] == "Review repeated missing-timeout-minutes findings for jobs \"build-layer\" across workflows `.github/workflows/release-layer-java.yml`, `.github/workflows/release-layer-python.yml`. Apply one consistent fix pattern where appropriate instead of treating each workflow separately."
+
+    let jobs = agg_test_aggregated("missing-timeout-minutes", .Some(.Workflow))
+    jobs.workflows.push(".github/workflows/ci.yml")
+    jobs.jobs.push("build")
+    jobs.jobs.push("publish")
+    let jobs_findings: Vec<AggregatedFinding> = Vec.new()
+    jobs_findings.push(jobs)
+    let jobs_lines = build_ai_handoff(jobs_findings)
+    assert jobs_lines.len() == 2
+    assert jobs_lines[1] == "Review .github/workflows/ci.yml for repeated missing-timeout-minutes findings affecting jobs \"build\", \"publish\". Apply one consistent fix pattern where appropriate instead of treating each job in isolation."
+
+    let shared_location = agg_test_aggregated("missing-timeout-minutes", .Some(.Workflow))
+    shared_location.workflows.push(".github/workflows/ci.yml")
+    shared_location.workflows.push(".github/workflows/release.yml")
+    shared_location.locations.push("src/a.ts:1:1")
+    let shared_findings: Vec<AggregatedFinding> = Vec.new()
+    shared_findings.push(shared_location)
+    let shared_lines = build_ai_handoff(shared_findings)
+    assert shared_lines.len() == 2
+    assert shared_lines[1] == "Review src/a.ts:1:1 for repeated missing-timeout-minutes findings surfaced across workflows `.github/workflows/ci.yml`, `.github/workflows/release.yml`. Apply one consistent fix pattern where appropriate instead of treating each workflow separately."
+}
+
+test "ai handoff renders structured repair handoff and fallback lines" {
+    let repaired = agg_test_aggregated("missing-timeout-minutes", .Some(.Workflow))
+    let repair = RepairOp.new(.Review, .Workflow, "timeout-minutes")
+    repair.detail = .Some("Add timeout-minutes.")
+    repaired.repair = .Some(repair)
+    repaired.ai_handoffs.push("Fallback should not be used.")
+    let repaired_findings: Vec<AggregatedFinding> = Vec.new()
+    repaired_findings.push(repaired)
+    let repaired_lines = build_ai_handoff(repaired_findings)
+    assert repaired_lines.len() == 2
+    assert repaired_lines[1] == "Review `.github/workflows/ci.yml` for missing-timeout-minutes. Add timeout-minutes."
+
+    let plain = agg_test_aggregated("missing-concurrency", .Some(.Workflow))
+    plain.workflows.push(".github/workflows/ci.yml")
+    plain.locations.push(".github/workflows/ci.yml:5:1")
+    let plain_findings: Vec<AggregatedFinding> = Vec.new()
+    plain_findings.push(plain)
+    let plain_lines = build_ai_handoff(plain_findings)
+    assert plain_lines.len() == 2
+    assert plain_lines[1] == "Review missing-concurrency and apply the suggested action."
+}
+
+test "ai handoff deduplicates lines preserving first occurrence order" {
+    let a = agg_test_aggregated("rule-a", .Some(.Workflow))
+    a.ai_handoffs.push("First handoff.")
+    let b = agg_test_aggregated("rule-b", .Some(.Workflow))
+    b.ai_handoffs.push("Second handoff.")
+    let c = agg_test_aggregated("rule-c", .Some(.Workflow))
+    c.ai_handoffs.push("First handoff.")
+    let findings: Vec<AggregatedFinding> = Vec.new()
+    findings.push(a)
+    findings.push(b)
+    findings.push(c)
+    let lines = build_ai_handoff(findings)
+    assert lines.len() == 3
+    assert lines[0] == "Before making repository or workflow changes, inspect recent git history to understand change risk. Also review related pull requests and issues when available."
+    assert lines[1] == "First handoff."
+    assert lines[2] == "Second handoff."
+}

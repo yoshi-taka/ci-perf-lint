@@ -1,7 +1,8 @@
 namespace actions_performance_lint
 
-// Port of src/rules/missing-gradle-build-cache.ts (GitHub Actions path;
-// CircleCI branches wait for the other CI document models).
+// Port of src/rules/missing-gradle-build-cache.ts (GitHub Actions path with
+// repository scan-context root/cache resolution; CircleCI orb inference lives
+// with the cross-CI branches in cross_ci_more_rules.blood).
 
 struct MgPending {
     job_name: str
@@ -27,9 +28,19 @@ fn mgbc_task_is_lifecycle(task: str) -> bool {
         }
         if task.starts_with(p) {
             let rest = task[p.len()..]
-            if rest.len() > 0 {
-                let b = rest.byte(0)
-                if b >= 65 && b <= 90 {
+            if rest.len() > 0 && rest.byte(0) >= 65 && rest.byte(0) <= 90 {
+                let valid = true
+                let i: u64 = 0
+                while i < rest.len() {
+                    let b = rest.byte(i)
+                    let word = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+                        || (b >= 48 && b <= 57) || b == 95
+                    if !word {
+                        valid = false
+                    }
+                    i += 1
+                }
+                if valid {
                     return true
                 }
             }
@@ -67,7 +78,7 @@ fn mgbc_has_gradle_build_file(context: RuleContext) -> bool {
             let candidates = "settings.gradle|settings.gradle.kts|build.gradle|build.gradle.kts"
                 .split("|")
             for name in candidates {
-                if scan.cached_has(name) {
+                if scan.cached_has(name) || scan.cached_has_text(name) {
                     return true
                 }
             }

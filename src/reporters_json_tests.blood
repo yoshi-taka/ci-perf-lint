@@ -1,22 +1,448 @@
 namespace actions_performance_lint
 
-test "json report renders diagnostic fields" {
-    let w = parse_workflow("wf.yml", "", "name: CI\non:\n  pull_request:\n    paths:\n      - src/**\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: npm test\n")?
-    let findings = evaluate_all_workflow_rules(mut w)
-    assert findings.len() == 1
-    let json = render_json(findings, 1)
-    assert json.contains("\"workflowCount\": 1")
+fn json_test_repair() -> RepairOp {
+    let op = RepairOp.new(.Add, .Job, "concurrency")
+    op.value = .Some("group: ci")
+    op.detail = .Some("cancel superseded runs")
+    op
+}
+
+fn json_test_diagnostic(rule_id: str) -> Diagnostic {
+    let f = Diagnostic.new(
+        rule_id,
+        .Warning,
+        ".github/workflows/ci.yml",
+        SourceLocation.new("src/file.ts", 12, 5),
+        "quote \" slash \\ newline\n unicode ✓",
+    )
+    f.confidence = .High
+    f.scope = .Some(.Repository)
+    f.docs_path = "docs/rules/${rule_id}.md"
+    f.why = "why text"
+    f.suggestion = "fix it"
+    f.measurement_hint = "measure it"
+    f.ai_handoff = "handoff it"
+    f.score = 88
+    f.repair = .Some(json_test_repair())
+    f.source = .Some(DiagnosticSource.repository_source(
+        "src/file.ts",
+        SourceLocation.new("src/file.ts", 12, 5),
+    ))
+    f.edits.push(SuggestedEdit {
+        path: "src/file.ts",
+        start: 10,
+        end: 20,
+        replacement: "SECRET_EDIT",
+    })
+    let versions: Vec<str> = ["5.8.3", "5.9.3"].to_vec()
+    f.compatibility_test = .Some(CompatibilityTestEvidence {
+        tool: "typescript",
+        workflow: ".github/workflows/ci.yml",
+        job: "compatibility",
+        versions: versions,
+    })
+    f
+}
+
+fn json_test_empty_report() -> ReportData {
+    let top_findings: Vec<Diagnostic> = Vec.new()
+    let top_aggregated: Vec<AggregatedFinding> = Vec.new()
+    let findings: Vec<Diagnostic> = Vec.new()
+    let workflows: Vec<WorkflowSummary> = Vec.new()
+    let compatibility: Vec<Diagnostic> = Vec.new()
+    let fix_first: Vec<str> = Vec.new()
+    let ai_handoff: Vec<str> = Vec.new()
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    let clusters: Vec<PropagationCluster> = Vec.new()
+    let shared: Vec<SharedDiagnostic> = Vec.new()
+    let checks: Vec<ImpliedCheck> = Vec.new()
+    ReportData {
+        target_path: "/repo",
+        workflow_count: 0,
+        scanned_at: "2026-04-20T00:00:00.000Z",
+        top_findings: top_findings,
+        top_aggregated_findings: top_aggregated,
+        findings: findings,
+        workflows: workflows,
+        compatibility_findings: compatibility,
+        fix_first: fix_first,
+        ai_handoff: ai_handoff,
+        analysis_warnings: warnings,
+        measure_completeness: .None,
+        propagation_clusters: clusters,
+        shared_diagnostics: shared,
+        include_shared_diagnostics: false,
+        remediation_checks: checks,
+    }
+}
+
+fn json_test_report() -> ReportData {
+    let report = json_test_empty_report()
+    report.workflow_count = 3
+
+    let diagnostic = json_test_diagnostic("missing-concurrency")
+    report.top_findings.push(diagnostic.clone())
+    report.findings.push(diagnostic.clone())
+
+    let workflows: Vec<str> = [".github/workflows/ci.yml", ".github/workflows/release.yml"].to_vec()
+    let messages: Vec<str> = ["missing concurrency", "repeat missing concurrency"].to_vec()
+    let handoffs: Vec<str> = ["handoff it"].to_vec()
+    let locations: Vec<str> = ["src/file.ts:12:5"].to_vec()
+    let jobs: Vec<str> = ["build"].to_vec()
+    let kinds: Vec<DiagnosticSourceKind> = [
+        DiagnosticSourceKind.Workflow,
+        DiagnosticSourceKind.Repository,
+        DiagnosticSourceKind.Composite,
+    ].to_vec()
+    report.top_aggregated_findings.push(AggregatedFinding {
+        rule_id: "missing-concurrency",
+        workflow: ".github/workflows/ci.yml",
+        workflows: workflows,
+        docs_path: "docs/rules/missing-concurrency.md",
+        scope: .Some(.Repository),
+        source_kinds: kinds,
+        messages: messages,
+        ai_handoffs: handoffs,
+        locations: locations,
+        jobs: jobs,
+        why: "aggregate why",
+        suggestion: "aggregate fix",
+        measurement_hint: "aggregate measure",
+        first_index: 2,
+        repair: .Some(json_test_repair()),
+    })
+
+    let wf_findings: Vec<Diagnostic> = Vec.new()
+    wf_findings.push(diagnostic.clone())
+    report.workflows.push(WorkflowSummary {
+        path: ".github/workflows/ci.yml",
+        name: .Some("CI"),
+        findings: wf_findings,
+    })
+
+    report.compatibility_findings.push(json_test_diagnostic("compat-rule"))
+    report.fix_first = ["Add concurrency.", "Re-run lint."].to_vec()
+    report.ai_handoff = ["Review workflow triggers."].to_vec()
+    report.analysis_warnings.push(AnalysisWarning.new(
+        .RuleError,
+        "missing-concurrency",
+        "rule failed",
+    ))
+
+    let abstentions: Vec<RuleAbstention> = Vec.new()
+    abstentions.push(RuleAbstention {
+        rule_id: "opaque-rule",
+        job_id: "build",
+        reason: .OpaqueBody,
+        detail: .Some("script uses echo"),
+        epistemic_status: .Unknown,
+    })
+    abstentions.push(RuleAbstention {
+        rule_id: "condition-rule",
+        job_id: "test",
+        reason: .ConditionNotMet,
+        detail: .None,
+        epistemic_status: .KnownAbsent,
+    })
+    report.measure_completeness = .Some(MeasureCompleteness {
+        total_workflows: 3,
+        evaluated_workflows: 2,
+        skipped_repository_diagnostics: true,
+        skipped_gates: ["repository-gate"].to_vec(),
+        max_findings_hit_rules: ["missing-concurrency"].to_vec(),
+        parser_failures: ["broken.yml"].to_vec(),
+        workflow_only_rules: ["workflow-only-rule"].to_vec(),
+        abstentions: abstentions,
+    })
+
+    let edges: Vec<SimilarityEdge> = Vec.new()
+    edges.push(SimilarityEdge {
+        source: "ci.yml",
+        target: "release.yml",
+        similarity: 0.75,
+    })
+    report.propagation_clusters.push(PropagationCluster {
+        rule_id: "missing-concurrency",
+        source_workflow: "ci.yml",
+        source_confidence: .High,
+        source_reason: "shared concurrency group",
+        member_workflows: ["ci.yml", "release.yml"].to_vec(),
+        member_count: 2,
+        similarity_edges: edges,
+        metrics: DiffusionMetrics {
+            diffusion_coefficient: 1.0,
+            weighted_diffusion_mass: 0.5,
+            propagation_depth: 2,
+            workflow_centrality: 0.25,
+        },
+    })
+
+    report.shared_diagnostics.push(SharedDiagnostic {
+        rule_id: "shared-rule",
+        source_rule_id: "source-rule",
+        member_workflows: ["ci.yml", "nightly.yml"].to_vec(),
+        confidence: .Medium,
+        representative_workflow: "ci.yml",
+        representative_location: SourceLocation.new("ci.yml", 4, 3),
+        representative_message: "shared issue",
+        severity: .Warning,
+        score: 61.0,
+        why: "why shared",
+        suggestion: "fix shared",
+        measurement_hint: "measure shared",
+        docs_path: "docs/rules/shared-rule.md",
+    })
+
+    report.remediation_checks.push(ImpliedCheck {
+        source_rule_id: "fix-a",
+        implied_rule_id: "exposes-b",
+        reason: "fix shifts load",
+    })
+
+    report
+}
+
+test "json report renders full sanitized report" {
+    let report = json_test_report()
+    let json = render_json(report)
+
+    let parsed = std.json.Value.parse(json) ?? .Null
+    assert parsed.is_object()
+
+    assert json.contains("\"targetPath\": \"/repo\",")
+    assert json.contains("\"workflowCount\": 3,")
+    assert json.contains("\"scannedAt\": \"2026-04-20T00:00:00.000Z\",")
+    assert json.contains("\"topFindings\": [")
+    assert json.contains("\"topAggregatedFindings\": [")
+    assert json.contains("\"findings\": [")
+    assert json.contains("\"workflows\": [")
+    assert json.contains("\"compatibilityFindings\": [")
+    assert json.contains("\"fixFirst\": [")
+    assert json.contains("\"aiHandoff\": [")
+    assert json.contains("\"analysisWarnings\": [")
+    assert json.contains("\"measureCompleteness\": {")
+    assert json.contains("\"propagationClusters\": [")
+    assert json.contains("\"sharedDiagnostics\": [")
+    assert json.contains("\"remediationChecks\": [")
+
     assert json.contains("\"ruleId\": \"missing-concurrency\"")
     assert json.contains("\"severity\": \"warning\"")
     assert json.contains("\"confidence\": \"high\"")
-    assert json.contains("\"location\": {\"path\": \"wf.yml\"")
+    assert json.contains("\"scope\": \"repository\"")
+    assert json.contains("\"docsPath\": \"docs/rules/missing-concurrency.md\"")
+    assert json.contains("\"workflow\": \".github/workflows/ci.yml\"")
+    assert json.contains("\"location\": {")
+    assert json.contains("\"path\": \"src/file.ts\",")
+    assert json.contains("\"line\": 12,")
+    assert json.contains("\"column\": 5")
+    assert json.contains("quote \\\" slash \\\\ newline\\n unicode ✓")
+    assert json.contains("\"why\": \"why text\"")
+    assert json.contains("\"suggestion\": \"fix it\"")
+    assert json.contains("\"measurementHint\": \"measure it\"")
+    assert json.contains("\"aiHandoff\": \"handoff it\"")
+    assert json.contains("\"score\": 88,")
+    assert json.contains("\"repair\": {")
+    assert json.contains("\"action\": \"add\"")
+    assert json.contains("\"scope\": \"job\"")
+    assert json.contains("\"target\": \"concurrency\"")
+    assert json.contains("\"value\": \"group: ci\"")
+    assert json.contains("\"detail\": \"cancel superseded runs\"")
+    assert json.contains("\"compatibilityTest\": {")
+    assert json.contains("\"tool\": \"typescript\"")
+    assert json.contains("\"job\": \"compatibility\"")
+    assert json.contains("\"versions\": [")
+    assert json.contains("\"5.8.3\"")
+    assert json.contains("\"5.9.3\"")
+
+    assert !json.contains("\"source\": {")
+    assert !json.contains("\"workflow_path\"")
+    assert !json.contains("\"edits\":")
+    assert !json.contains("SECRET_EDIT")
+
+    assert json.contains("\"sourceKinds\": [")
+    assert json.contains("\"workflow\",")
+    assert json.contains("\"repository\",")
+    assert json.contains("\"composite\"")
+    assert json.contains("\"messages\": [")
+    assert json.contains("\"missing concurrency\"")
+    assert json.contains("\"aiHandoffs\": [")
+    assert json.contains("\"locations\": [")
+    assert json.contains("\"jobs\": [")
+    assert json.contains("\"firstIndex\": 2,")
+    assert json.contains("\"aggregate why\"")
+    assert json.contains("\"aggregate fix\"")
+    assert json.contains("\"aggregate measure\"")
+
+    assert json.contains("\"workflows\": [\n    {\n      \"path\": \".github/workflows/ci.yml\",")
+    assert json.contains("\"name\": \"CI\"")
+    assert json.contains("\"findings\": [")
+
+    assert json.contains("\"kind\": \"rule-error\"")
+    assert json.contains("\"source\": \"missing-concurrency\"")
+    assert json.contains("\"message\": \"rule failed\"")
+
+    assert json.contains("\"totalWorkflows\": 3,")
+    assert json.contains("\"evaluatedWorkflows\": 2,")
+    assert json.contains("\"skippedRepositoryDiagnostics\": true,")
+    assert json.contains("\"skippedGates\": [")
+    assert json.contains("\"repository-gate\"")
+    assert json.contains("\"maxFindingsHitRules\": [")
+    assert json.contains("\"parserFailures\": [")
+    assert json.contains("\"broken.yml\"")
+    assert json.contains("\"workflowOnlyRules\": [")
+    assert json.contains("\"workflow-only-rule\"")
+    assert json.contains("\"abstentions\": [")
+    assert json.contains("\"ruleId\": \"opaque-rule\"")
+    assert json.contains("\"jobId\": \"build\"")
+    assert json.contains("\"reason\": \"opaque-body\"")
+    assert json.contains("\"detail\": \"script uses echo\"")
+    assert json.contains("\"epistemicStatus\": \"unknown\"")
+    assert json.contains("\"reason\": \"condition-not-met\"")
+    assert json.contains("\"epistemicStatus\": \"known-absent\"")
+
+    assert json.contains("\"sourceWorkflow\": \"ci.yml\"")
+    assert json.contains("\"sourceConfidence\": \"high\"")
+    assert json.contains("\"sourceReason\": \"shared concurrency group\"")
+    assert json.contains("\"memberWorkflows\": [")
+    assert json.contains("\"memberCount\": 2,")
+    assert json.contains("\"similarityEdges\": [")
+    assert json.contains("\"source\": \"ci.yml\",")
+    assert json.contains("\"target\": \"release.yml\",")
+    assert json.contains("\"similarity\": 0.75")
+    assert json.contains("\"metrics\": {")
+    assert json.contains("\"diffusionCoefficient\": 1,")
+    assert !json.contains("\"diffusionCoefficient\": 1.0")
+    assert json.contains("\"weightedDiffusionMass\": 0.5,")
+    assert json.contains("\"propagationDepth\": 2,")
+    assert json.contains("\"workflowCentrality\": 0.25")
+
+    assert json.contains("\"kind\": \"shared\"")
+    assert json.contains("\"ruleId\": \"shared-rule\"")
+    assert json.contains("\"sourceRuleId\": \"source-rule\"")
+    assert json.contains("\"representativeWorkflow\": \"ci.yml\"")
+    assert json.contains("\"representativeMessage\": \"shared issue\"")
+    assert json.contains("\"why\": \"why shared\"")
+    assert json.contains("\"suggestion\": \"fix shared\"")
+    assert json.contains("\"measurementHint\": \"measure shared\"")
+
+    assert json.contains("\"impliedRuleId\": \"exposes-b\"")
+    assert json.contains("\"reason\": \"fix shifts load\"")
+}
+
+test "json report omits absent optional sections and keeps aggregated empty arrays" {
+    let report = json_test_empty_report()
+    report.top_aggregated_findings.push(AggregatedFinding {
+        rule_id: "missing-concurrency",
+        workflow: "wf.yml",
+        workflows: Vec.new(),
+        docs_path: "docs/rules/missing-concurrency.md",
+        scope: .None,
+        source_kinds: Vec.new(),
+        messages: Vec.new(),
+        ai_handoffs: Vec.new(),
+        locations: Vec.new(),
+        jobs: Vec.new(),
+        why: "why",
+        suggestion: "fix",
+        measurement_hint: "measure",
+        first_index: 0,
+        repair: .None,
+    })
+    let json = render_json(report)
+    let parsed = std.json.Value.parse(json) ?? .Null
+    assert parsed.is_object()
+    assert json.contains("\"workflowCount\": 0")
+    assert json.contains("\"targetPath\": \"/repo\"")
+    assert !json.contains("\"compatibilityFindings\"")
+    assert !json.contains("\"measureCompleteness\"")
+    assert !json.contains("\"sharedDiagnostics\"")
+    assert json.contains("\"sourceKinds\": []")
+    assert json.contains("\"aiHandoffs\": []")
+}
+
+test "json measure completeness omits empty optional arrays" {
+    let report = json_test_empty_report()
+    report.measure_completeness = .Some(MeasureCompleteness {
+        total_workflows: 1,
+        evaluated_workflows: 1,
+        skipped_repository_diagnostics: false,
+        skipped_gates: Vec.new(),
+        max_findings_hit_rules: Vec.new(),
+        parser_failures: Vec.new(),
+        workflow_only_rules: Vec.new(),
+        abstentions: Vec.new(),
+    })
+    let json = render_json(report)
+    assert json.contains("\"measureCompleteness\": {")
+    assert json.contains("\"skippedRepositoryDiagnostics\": false")
+    assert !json.contains("\"parserFailures\"")
+    assert !json.contains("\"workflowOnlyRules\"")
+    assert !json.contains("\"abstentions\"")
+}
+
+test "json findings-only renders sanitized diagnostics array" {
+    let report = json_test_report()
+    let json = render_findings_json(report.findings)
+    let parsed = std.json.Value.parse(json) ?? .Null
+    assert parsed.is_array()
+    assert json.contains("\"ruleId\": \"missing-concurrency\"")
+    assert json.contains("\"severity\": \"warning\"")
+    assert json.contains("\"confidence\": \"high\"")
+    assert json.contains("\"location\": {")
+    assert json.contains("\"score\": 88")
+    assert json.contains("\"measurementHint\": \"measure it\"")
+    assert json.contains("\"repair\": {")
+    assert json.contains("\"compatibilityTest\": {")
+    assert !json.contains("\"source\":")
+    assert !json.contains("\"edits\":")
+    assert !json.contains("SECRET_EDIT")
+
+    let empty = render_findings_json(Vec.new())
+    let parsed_empty = std.json.Value.parse(empty) ?? .Null
+    assert parsed_empty.is_array()
+    assert empty.contains("[]")
+}
+
+test "json report renders evaluated diagnostic" {
+    let w = parse_workflow("wf.yml", "", "name: CI\non:\n  pull_request:\n    paths:\n      - src/**\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: npm test\n")?
+    let findings = evaluate_all_workflow_rules(mut w)
+    assert findings.len() == 1
+    let json = render_findings_json(findings)
+    assert json.contains("\"ruleId\": \"missing-concurrency\"")
+    assert json.contains("\"severity\": \"warning\"")
+    assert json.contains("\"confidence\": \"high\"")
+    assert json.contains("\"location\": {")
+    assert json.contains("\"path\": \"wf.yml\",")
+    assert json.contains("\"column\": 3")
     assert json.contains("\"score\": 58")
     assert json.contains("\"measurementHint\":")
+    assert !json.contains("\"scope\":")
+    assert !json.contains("\"repair\":")
+    assert !json.contains("\"compatibilityTest\":")
+    assert !json.contains("\"source\":")
+    assert !json.contains("\"edits\":")
+}
+
+test "json enum labels match serialized values" {
+    assert json_scope_label(.Workflow) == "workflow"
+    assert json_scope_label(.Repository) == "repository"
+    assert json_abstention_reason_label(.OpaqueBody) == "opaque-body"
+    assert json_abstention_reason_label(.DynamicValue) == "dynamic-value"
+    assert json_abstention_reason_label(.ExternalDependency) == "external-dependency"
+    assert json_abstention_reason_label(.CrossBoundary) == "cross-boundary"
+    assert json_abstention_reason_label(.ConditionNotMet) == "condition-not-met"
+    assert json_abstention_reason_label(.RecursionDepthExceeded) == "recursion-depth-exceeded"
+    assert json_epistemic_status_label(.KnownAbsent) == "known-absent"
+    assert json_epistemic_status_label(.Unknown) == "unknown"
 }
 
 test "json escaping" {
     assert json_escape("a\"b\\c\nd") == "a\\\"b\\\\c\\nd"
-    let text = render_json(Vec.new(), 0)
+    assert json_escape("unicode ✓") == "unicode ✓"
+    assert json_str("a\"b") == "\"a\\\"b\""
+    let report = json_test_empty_report()
+    let text = render_json(report)
     assert text.contains("\"workflowCount\": 0")
     assert text.contains("\"findings\": []")
+    assert text.contains("\"topAggregatedFindings\": []")
 }

@@ -114,15 +114,19 @@ job on `windows-2025` (pinned LLVM 21.1.8, PowerShell installer). All jobs run
 compiler cache), then `blood check`, `blood test` (Linux/Windows),
 `blood build --release --lto full --strip-blame`, and a `--version` + workflow-only self-audit smoke run. `--strip-blame` removes the `__blood_loc` and `__blood_blame` sections (source paths/line metadata), trimming the release binary by about 0.82 MB on macOS arm64.
 
-The macOS arm64 job (`macos-latest`) is build-test only and opt-in via
+The optional macOS arm64 job (`macos-latest`) is build-test only and opt-in via
 `workflow_dispatch` input `macos=true`: GitHub-hosted macOS arm64 standard
 runners are capacity-constrained and repeatedly cancel after the 15-minute
 queue wait. Run the macOS verification locally or enable that input when a
-runner is available. The Linux toolchain is cached under `~/.blood`, the
-Windows toolchain under `D:\blood-toolchain`.
+runner is available. The release build and macOS arm64 build use Linux
+cross-compilation: `blood-macos-zig` / `build-darwin` with Zig (`zig cc`) and
+`blood-windows-xwin` / `build-windows-arm` with Clang + `xwin`. The Linux
+toolchain is cached under `~/.blood`, the Windows toolchain under
+`D:\blood-toolchain`.
 
-Supported release matrix is native Linux x86_64/arm64, macOS arm64, and Windows
-x86_64, plus Windows arm64 cross-built on Linux with Clang + `xwin` and checked
-as a PE32+ AArch64 binary (not executed in CI; Blood marks Windows arm64
-cross-compile as experimental). Optional `TARGET` cross-compilation still
-requires a target linker and sysroot (e.g. `lld`/mold and glibc/musl or `xwin`).
+Supported release matrix is native Linux x86_64/arm64, macOS arm64 cross-built
+on Linux with Zig, native Windows x86_64, and Windows arm64 cross-built on Linux
+with Clang + `xwin`. Cross-built binaries are verified as Mach-O arm64 or
+PE32+ (x64/AArch64) in CI; Windows arm64 is marked experimental by Blood and is
+not executed in CI. Optional `TARGET` cross-compilation still requires a target
+linker and sysroot (e.g. `lld`/mold and glibc/musl or `xwin`).

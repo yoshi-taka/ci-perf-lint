@@ -2050,28 +2050,15 @@ fn rsc_collect_prettier(scan: RepositoryScanContext, pkg: YamlValue, pkg_text: s
     p
 }
 
-fn rsc_collect_python(scan: RepositoryScanContext, pkg_text: str) -> PythonSignals needs { std.sys.Fs } {
-    let py = PythonSignals { uses_black: false, uses_ruff: false, uses_isort: false, uses_nox: false }
-    let mut_text = ascii_lower(pkg_text)
-    let signal_files = "pyproject.toml|requirements.txt|requirements-dev.txt|dev-requirements.txt|setup.cfg|tox.ini|.pre-commit-config.yaml|.pre-commit-config.yml"
-        .split("|")
-    for name in signal_files {
-        match rsc_read_root(scan, name) {
-            .Some(text) => {
-                mut_text.push(ascii_lower(text))
-            }
-            .None => {}
-        }
+fn rsc_collect_python(scan: RepositoryScanContext, pkg_text: str) -> PythonSignals {
+    let _ = pkg_text
+    let result = pws_collect_python_signals(scan, ".")
+    PythonSignals {
+        uses_black: result.uses_black,
+        uses_ruff: result.uses_ruff,
+        uses_isort: result.uses_isort,
+        uses_nox: result.uses_nox,
     }
-    py.uses_black = rsc_text_has_word(mut_text, "black")
-        || mut_text.contains("[tool.black]")
-    py.uses_ruff = rsc_text_has_word(mut_text, "ruff")
-    py.uses_isort = rsc_text_has_word(mut_text, "isort")
-    py.uses_nox = rsc_text_has_word(mut_text, "nox")
-        || scan.cached_has("noxfile.py")
-        || scan.cached_has_text("noxfile.py")
-        || scan.path_exists(scan.resolve("noxfile.py"))
-    py
 }
 
 fn rsc_parse_u64_slice(text: str, start: u64, end: u64) -> Option<u64> {
@@ -2902,8 +2889,8 @@ fn rsc_tw_has_config_plugins(text: str) -> bool {
 
 fn rsc_collect_tailwind(scan: RepositoryScanContext, pkg: YamlValue, pkg_text: str) -> TailwindSignals needs { std.sys.Fs } {
     let t = TailwindSignals.new()
-    let text_lower = ascii_lower(pkg_text)
-    t.uses_tailwind = text_lower.contains("tailwindcss") || text_lower.contains("tailwind")
+    t.uses_tailwind = rsc_dep_has(pkg, "tailwindcss")
+        || rsc_pkg_quoted_value_mentions_word(pkg_text, "tailwindcss")
     let spec = rsc_locked_spec(scan, pkg, "tailwindcss".split("|"))
     match spec {
         .Some(s) => {
@@ -3243,29 +3230,74 @@ pub fn finish_repository_context(
     reusable_workflow_job_count: u64,
     primary_workflow_path: Option<str>,
 ) -> RuleContext needs { std.sys.Fs } {
-    let ws_manifests = scan.workspace_package_json_paths()
-    scan.workspace_manifests = ws_manifests.clone()
+    let ws_discovery = ws_discover_package_json_paths(scan)
+    scan.workspace_manifests = ws_discovery.paths.clone()
+    scan.workspace_discovery_warnings = ws_discovery.warnings.clone()
     scan.workspace_manifests_ready = true
+    let py_discovery = ws_discover_python_project_dirs(scan)
+    scan.python_project_dirs = .Some(py_discovery.paths.clone())
+    scan = ws_prepare_python_config_cache(move scan)
+    let py_root_warnings = pws_root_warnings(scan)
+    let mut_py_warnings: Vec<AnalysisWarning> = Vec.new()
+    for w in py_root_warnings {
+        mut_py_warnings.push(w.clone())
+    }
+    for w in py_discovery.warnings.clone() {
+        mut_py_warnings.push(w.clone())
+    }
+    for w in scan.python_config_warnings.clone() {
+        mut_py_warnings.push(w.clone())
+    }
+    for w in pws_precompute_warnings(scan) {
+        mut_py_warnings.push(w.clone())
+    }
+    scan.python_workspace_warnings = mut_py_warnings;
+
+    let ws_manifests = scan.workspace_manifests.clone()
     let root_entry = scan.load_package_json("package.json")
-    match root_entry.value {
+    match root_entry.value.clone() {
         .Some(v) => {
             let _ = scan.package_json_values.insert("package.json", v.clone())
         }
-        .None => {}
+        .None => {
+            if root_entry.text is .Some(text) {
+                let parsed = parse_package_json_strict_object(text)
+                match parsed.1 {
+                    .Some(message) => scan.warnings.push(AnalysisWarning.new(
+                        .ScanWarning,
+                        root_entry.path,
+                        message,
+                    )),
+                    .None => {}
+                }
+            }
+        }
     }
     let idx: u64 = 0
     let mut_has_deps = false
     while idx < ws_manifests.len() {
         let mp = ws_manifests[idx]
         let entry = scan.load_package_json(mp)
-        match entry.value {
+        match entry.value.clone() {
             .Some(v) => {
                 if rsc_pkg_has_any_dependency(v) {
                     mut_has_deps = true
                 }
                 let _ = scan.package_json_values.insert(mp.clone(), v.clone())
             }
-            .None => {}
+            .None => {
+                if entry.text is .Some(text) {
+                    let parsed = parse_package_json_strict_object(text)
+                    match parsed.1 {
+                        .Some(message) => scan.warnings.push(AnalysisWarning.new(
+                            .ScanWarning,
+                            entry.path,
+                            message,
+                        )),
+                        .None => {}
+                    }
+                }
+            }
         }
         idx += 1
     }

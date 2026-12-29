@@ -27,6 +27,7 @@ fn md_test_report() -> ReportData {
         measure_completeness: .None,
         propagation_clusters: clusters,
         shared_diagnostics: shared,
+        include_shared_diagnostics: false,
         remediation_checks: checks,
     }
 }

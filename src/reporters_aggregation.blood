@@ -1,0 +1,438 @@
+namespace actions_performance_lint
+
+// Port of src/reporters-aggregation.ts and src/finding-grouping.ts.
+// mergeSingleJobCrossWorkflowEntries is folded into aggregate_findings_with_members.
+
+pub struct AggregationResult {
+    pub aggregated_findings: Vec<AggregatedFinding>
+    pub member_findings: Vec<Vec<Diagnostic>>
+}
+
+struct AggMutableFinding {
+    rule_id: str
+    workflow: str
+    workflows: Vec<str>
+    docs_path: str
+    scope: Option<DiagnosticScope>
+    messages: Vec<str>
+    ai_handoffs: Vec<str>
+    locations: Vec<str>
+    jobs: Vec<str>
+    source_kind_set: Vec<DiagnosticSourceKind>
+    member_findings: Vec<Diagnostic>
+    why: str
+    suggestion: str
+    measurement_hint: str
+    first_index: u64
+    repair: Option<RepairOp>
+    deleted: bool
+}
+
+fn agg_byte_lower(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+fn agg_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+/// Match /\bjob "([^"]+)"/i in message.
+pub fn extract_quoted_job_name(message: str) -> Option<str> {
+    let len = message.len()
+    let i: u64 = 0
+    while i < len {
+        if i + 6 < len && agg_byte_lower(message.byte(i)) == 106
+            && agg_byte_lower(message.byte(i + 1)) == 111
+            && agg_byte_lower(message.byte(i + 2)) == 98
+            && message.byte(i + 3) == 32
+            && message.byte(i + 4) == 34
+            && (i == 0 || !agg_is_word_byte(message.byte(i - 1)))
+        {
+            let close: u64 = i + 5
+            let found = false
+            while close < len {
+                if message.byte(close) == 34 {
+                    found = true
+                    break
+                }
+                close += 1
+            }
+            if found && close > i + 5 {
+                return .Some(message[i + 5..close].clone())
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+fn agg_key_part(value: str) -> str {
+    "${value.len()}:$value"
+}
+
+struct AggRemediationKeyParts {
+    rule_id: str
+    docs_path: str
+    suggestion: str
+    measurement_hint: str
+}
+
+fn agg_remediation_key_parts(parts: AggRemediationKeyParts) -> str {
+    "${agg_key_part(parts.rule_id)}|${agg_key_part(parts.docs_path)}|${agg_key_part(parts.suggestion)}|${agg_key_part(parts.measurement_hint)}"
+}
+
+fn agg_remediation_key_diagnostic(finding: Diagnostic) -> str {
+    agg_remediation_key_parts(AggRemediationKeyParts {
+        rule_id: finding.rule_id.clone(),
+        docs_path: finding.docs_path.clone(),
+        suggestion: finding.suggestion.clone(),
+        measurement_hint: finding.measurement_hint.clone(),
+    })
+}
+
+fn agg_remediation_key_entry(finding: AggMutableFinding) -> str {
+    agg_remediation_key_parts(AggRemediationKeyParts {
+        rule_id: finding.rule_id.clone(),
+        docs_path: finding.docs_path.clone(),
+        suggestion: finding.suggestion.clone(),
+        measurement_hint: finding.measurement_hint.clone(),
+    })
+}
+
+fn agg_workflow_finding_key(finding: Diagnostic) -> str {
+    let remediation = agg_remediation_key_diagnostic(finding)
+    "${agg_key_part(finding.workflow)}|$remediation"
+}
+
+fn agg_nonmerge_key_entry(finding: AggMutableFinding) -> str {
+    "${agg_key_part(finding.workflow)}|${agg_key_part(finding.rule_id)}|${finding.first_index}"
+}
+
+fn agg_scope_is_repository(scope: Option<DiagnosticScope>) -> bool {
+    match scope {
+        .Some(s) => s == .Repository
+        .None => false
+    }
+}
+
+fn agg_push_unique(mut items: Vec<str>, value: str) {
+    if !items.contains(value.clone()) {
+        items.push(value.clone())
+    }
+}
+
+fn agg_merge_unique(mut target: Vec<str>, source: Vec<str>) {
+    for value in source {
+        if !target.contains(value.clone()) {
+            target.push(value.clone())
+        }
+    }
+}
+
+fn agg_push_source_kind(mut kinds: Vec<DiagnosticSourceKind>, source: Option<DiagnosticSource>) {
+    match source {
+        .Some(s) => {
+            let kind = s.kind
+            if !kinds.contains(kind) {
+                kinds.push(kind)
+            }
+        }
+        .None => {}
+    }
+}
+
+fn agg_merge_source_kinds(
+    mut target: Vec<DiagnosticSourceKind>,
+    source: Vec<DiagnosticSourceKind>,
+) {
+    for kind in source {
+        if !target.contains(kind) {
+            target.push(kind)
+        }
+    }
+}
+
+fn agg_create_mutable(
+    finding: Diagnostic,
+    index: u64,
+    location: str,
+    job_name: Option<str>,
+) -> AggMutableFinding {
+    let workflows: Vec<str> = Vec.new()
+    let workflow_set_has_value = agg_scope_is_repository(finding.scope)
+    if workflow_set_has_value {
+        workflows.push(finding.workflow.clone())
+    }
+    let messages: Vec<str> = Vec.new()
+    messages.push(finding.message.clone())
+    let ai_handoffs: Vec<str> = Vec.new()
+    ai_handoffs.push(finding.ai_handoff.clone())
+    let locations: Vec<str> = Vec.new()
+    locations.push(location.clone())
+    let jobs: Vec<str> = Vec.new()
+    match job_name {
+        .Some(name) => jobs.push(name.clone())
+        .None => {}
+    }
+    let source_kind_set: Vec<DiagnosticSourceKind> = Vec.new()
+    match finding.source {
+        .Some(src) => source_kind_set.push(src.kind)
+        .None => {}
+    }
+    let member_findings: Vec<Diagnostic> = Vec.new()
+    member_findings.push(finding.clone())
+    AggMutableFinding {
+        rule_id: finding.rule_id.clone(),
+        workflow: finding.workflow.clone(),
+        workflows,
+        docs_path: finding.docs_path.clone(),
+        scope: finding.scope,
+        messages,
+        ai_handoffs,
+        locations,
+        jobs,
+        source_kind_set,
+        member_findings,
+        why: finding.why.clone(),
+        suggestion: finding.suggestion.clone(),
+        measurement_hint: finding.measurement_hint.clone(),
+        first_index: index,
+        repair: finding.repair.clone(),
+        deleted: false,
+    }
+}
+
+fn agg_should_merge_cross(entry: AggMutableFinding) -> bool {
+    if agg_scope_is_repository(entry.scope) {
+        return false
+    }
+    entry.jobs.len() >= 1 || (entry.jobs.len() == 0 && entry.locations.len() >= 1)
+}
+
+fn agg_to_aggregated(finding: AggMutableFinding) -> AggregatedFinding {
+    AggregatedFinding {
+        rule_id: finding.rule_id.clone(),
+        workflow: finding.workflow.clone(),
+        workflows: finding.workflows.clone(),
+        docs_path: finding.docs_path.clone(),
+        scope: finding.scope,
+        source_kinds: finding.source_kind_set.clone(),
+        messages: finding.messages.clone(),
+        ai_handoffs: finding.ai_handoffs.clone(),
+        locations: finding.locations.clone(),
+        jobs: finding.jobs.clone(),
+        why: finding.why.clone(),
+        suggestion: finding.suggestion.clone(),
+        measurement_hint: finding.measurement_hint.clone(),
+        first_index: finding.first_index,
+        repair: finding.repair.clone(),
+    }
+}
+
+/// Group and merge findings exactly like aggregateFindingsWithMembers.
+pub fn aggregate_findings_with_members(findings: Vec<Diagnostic>) -> AggregationResult {
+    let repo_entries: Vec<AggMutableFinding> = Vec.new()
+    let repo_index: Map<str, u64> = Map.new()
+    let workflow_entries: Vec<AggMutableFinding> = Vec.new()
+    let workflow_index: Map<str, u64> = Map.new()
+
+    let index: u64 = 0
+    for finding in findings {
+        let job_name = extract_quoted_job_name(finding.message)
+        let location = "${finding.location.path}:${finding.location.line}:${finding.location.column}"
+        if agg_scope_is_repository(finding.scope) {
+            let key = agg_remediation_key_diagnostic(finding)
+            let idx: u64 = if repo_index.contains(key.clone()) {
+                repo_index.get(key) ?? 0
+            } else {
+                let entry = agg_create_mutable(
+                    finding,
+                    index,
+                    location,
+                    job_name,
+                )
+                let new_idx = repo_entries.len()
+                repo_entries.push(entry)
+                let _ = repo_index.insert(key.clone(), new_idx)
+                new_idx
+            }
+            let entry = repo_entries[idx].clone()
+            agg_push_unique(mut entry.messages, finding.message)
+            agg_push_unique(mut entry.ai_handoffs, finding.ai_handoff)
+            agg_push_unique(mut entry.locations, location)
+            agg_push_unique(mut entry.workflows, finding.workflow)
+            agg_push_source_kind(mut entry.source_kind_set, finding.source)
+            if entry.first_index != index {
+                entry.member_findings.push(finding.clone())
+            }
+            repo_entries[idx] = entry
+        } else {
+            let key = agg_workflow_finding_key(finding)
+            let idx: u64 = if workflow_index.contains(key.clone()) {
+                workflow_index.get(key) ?? 0
+            } else {
+                let entry = agg_create_mutable(
+                    finding,
+                    index,
+                    location,
+                    job_name,
+                )
+                let new_idx = workflow_entries.len()
+                workflow_entries.push(entry)
+                let _ = workflow_index.insert(key.clone(), new_idx)
+                new_idx
+            }
+            let entry = workflow_entries[idx].clone()
+            agg_push_unique(mut entry.messages, finding.message)
+            agg_push_unique(mut entry.ai_handoffs, finding.ai_handoff)
+            agg_push_unique(mut entry.workflows, finding.workflow)
+            agg_push_unique(mut entry.locations, location)
+            match job_name {
+                .Some(name) => agg_push_unique(mut entry.jobs, name)
+                .None => {}
+            }
+            agg_push_source_kind(mut entry.source_kind_set, finding.source)
+            if entry.first_index != index {
+                entry.member_findings.push(finding.clone())
+            }
+            workflow_entries[idx] = entry
+        }
+        index += 1
+    }
+
+    let workflow_by_remediation: Map<str, Vec<u64>> = Map.new()
+    let we_i: u64 = 0
+    while we_i < workflow_entries.len() {
+        let key = agg_remediation_key_entry(workflow_entries[we_i])
+        let list: Vec<u64> = workflow_by_remediation.get(key.clone()) ?? Vec.new()
+        let entries = list
+        entries.push(we_i)
+        let _ = workflow_by_remediation.insert(key, entries)
+        we_i += 1
+    }
+
+    let repo_i: u64 = 0
+    while repo_i < repo_entries.len() {
+        let repo_key = agg_remediation_key_entry(repo_entries[repo_i])
+        if workflow_by_remediation.contains(repo_key.clone()) {
+            let wf_entries: Vec<u64> = workflow_by_remediation.get(repo_key.clone()) ?? Vec.new()
+            if wf_entries.len() > 0 {
+                let primary_idx = wf_entries[0]
+                let repo_entry = repo_entries[repo_i].clone()
+                let primary = workflow_entries[primary_idx].clone()
+                agg_merge_unique(mut primary.workflows, repo_entry.workflows)
+                agg_merge_unique(mut primary.locations, repo_entry.locations)
+                agg_merge_unique(mut primary.messages, repo_entry.messages)
+                primary.scope = .Some(.Repository)
+                agg_merge_unique(mut primary.ai_handoffs, repo_entry.ai_handoffs)
+                agg_merge_unique(mut primary.jobs, repo_entry.jobs)
+                agg_merge_source_kinds(mut primary.source_kind_set, repo_entry.source_kind_set)
+                for member in repo_entry.member_findings {
+                    primary.member_findings.push(member.clone())
+                }
+                if repo_entry.first_index < primary.first_index {
+                    primary.first_index = repo_entry.first_index
+                }
+
+                let k: u64 = 1
+                while k < wf_entries.len() {
+                    let other_idx = wf_entries[k]
+                    let other = workflow_entries[other_idx].clone()
+                    agg_merge_unique(mut primary.workflows, other.workflows)
+                    agg_merge_unique(mut primary.locations, other.locations)
+                    agg_merge_unique(mut primary.messages, other.messages)
+                    agg_merge_unique(mut primary.ai_handoffs, other.ai_handoffs)
+                    agg_merge_unique(mut primary.jobs, other.jobs)
+                    agg_merge_source_kinds(mut primary.source_kind_set, other.source_kind_set)
+                    for member in other.member_findings {
+                        primary.member_findings.push(member.clone())
+                    }
+                    if other.first_index < primary.first_index {
+                        primary.first_index = other.first_index
+                    }
+                    workflow_entries[other_idx].deleted = true
+                    k += 1
+                }
+                workflow_entries[primary_idx] = primary
+                repo_entries[repo_i].deleted = true
+            }
+        }
+        repo_i += 1
+    }
+
+    let grouped: Vec<AggMutableFinding> = Vec.new()
+    for entry in repo_entries {
+        if !entry.deleted {
+            grouped.push(entry.clone())
+        }
+    }
+    for entry in workflow_entries {
+        if !entry.deleted {
+            grouped.push(entry.clone())
+        }
+    }
+    grouped.sort_by { a, b =>
+        if a.first_index < b.first_index {
+            .Less
+        } else if a.first_index > b.first_index {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+
+    let merged_entries: Vec<AggMutableFinding> = Vec.new()
+    let merged_index: Map<str, u64> = Map.new()
+    for entry in grouped {
+        if agg_should_merge_cross(entry) {
+            let key = "m|${agg_remediation_key_entry(entry)}"
+            if merged_index.contains(key.clone()) {
+                let idx: u64 = merged_index.get(key) ?? 0
+                let source = entry.clone()
+                let target = merged_entries[idx].clone()
+                agg_merge_unique(mut target.workflows, source.workflows)
+                agg_merge_unique(mut target.locations, source.locations)
+                agg_merge_unique(mut target.messages, source.messages)
+                if agg_scope_is_repository(source.scope) {
+                    target.scope = .Some(.Repository)
+                }
+                agg_merge_unique(mut target.ai_handoffs, source.ai_handoffs)
+                agg_merge_unique(mut target.jobs, source.jobs)
+                agg_merge_source_kinds(mut target.source_kind_set, source.source_kind_set)
+                for member in source.member_findings {
+                    target.member_findings.push(member.clone())
+                }
+                if source.first_index < target.first_index {
+                    target.first_index = source.first_index
+                }
+                merged_entries[idx] = target
+            } else {
+                let idx = merged_entries.len()
+                let _ = merged_index.insert(key, idx)
+                merged_entries.push(entry.clone())
+            }
+        } else {
+            let key = "n|${agg_nonmerge_key_entry(entry)}"
+            let idx = merged_entries.len()
+            let _ = merged_index.insert(key, idx)
+            merged_entries.push(entry.clone())
+        }
+    }
+    merged_entries.sort_by { a, b =>
+        if a.first_index < b.first_index {
+            .Less
+        } else if a.first_index > b.first_index {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+
+    let aggregated_findings: Vec<AggregatedFinding> = Vec.new()
+    let member_findings: Vec<Vec<Diagnostic>> = Vec.new()
+    for entry in merged_entries {
+        member_findings.push(entry.member_findings.clone())
+        aggregated_findings.push(agg_to_aggregated(entry))
+    }
+    AggregationResult { aggregated_findings, member_findings }
+}

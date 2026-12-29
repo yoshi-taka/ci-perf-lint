@@ -1,10 +1,10 @@
 namespace actions_performance_lint
 
-// First slice of the JSON reporter (src/reporters-render.ts renders the whole
-// ReportData with JSON.stringify; the port serializes the findings array with
-// the same field names).
+// Port of the JSON side of src/reporters-render.ts. The TS renderer emits
+// JSON.stringify(sanitizeReportForJson(report), null, 2), with diagnostic
+// `source` and `edits` stripped before serialization.
 
-fn json_escape(s: str) -> str {
+pub fn json_escape(s: str) -> str {
     let out = ""
     let i: u64 = 0
     while i < s.len() {
@@ -35,7 +35,7 @@ fn json_escape(s: str) -> str {
     out
 }
 
-fn json_str(s: str) -> str {
+pub fn json_str(s: str) -> str {
     "\"${json_escape(s)}\""
 }
 
@@ -43,67 +43,439 @@ fn json_str_field(name: str, value: str) -> str {
     "\"$name\": ${json_str(value)}"
 }
 
-fn diagnostic_to_json(f: Diagnostic) -> str {
-    let fields = Vec.new()
+fn json_bool(value: bool) -> str {
+    if value { "true" } else { "false" }
+}
+
+fn json_number_f64(value: f64) -> str {
+    if value.is_nan() || value.is_infinite() {
+        return "null"
+    }
+    let text: str = std.text.show(value)
+    if text.ends_with(".0") {
+        return text[0..text.len() - 2].clone()
+    }
+    text
+}
+
+fn json_indent(level: u64) -> str {
+    let out = ""
+    let count = level * 2
+    let i: u64 = 0
+    while i < count {
+        out.push(" ")
+        i += 1
+    }
+    out
+}
+
+fn json_object(fields: Vec<str>, level: u64) -> str {
+    if fields.len() == 0 {
+        return "{}"
+    }
+    let out = "{\n"
+    let i: u64 = 0
+    while i < fields.len() {
+        out.push(json_indent(level + 1))
+        out.push(fields[i].clone())
+        if i + 1 < fields.len() {
+            out.push(",")
+        }
+        out.push("\n")
+        i += 1
+    }
+    out.push(json_indent(level))
+    out.push("}")
+    out
+}
+
+fn json_array(items: Vec<str>, level: u64) -> str {
+    if items.len() == 0 {
+        return "[]"
+    }
+    let out = "[\n"
+    let i: u64 = 0
+    while i < items.len() {
+        out.push(json_indent(level + 1))
+        out.push(items[i].clone())
+        if i + 1 < items.len() {
+            out.push(",")
+        }
+        out.push("\n")
+        i += 1
+    }
+    out.push(json_indent(level))
+    out.push("]")
+    out
+}
+
+fn json_str_array(items: Vec<str>, level: u64) -> str {
+    let out: Vec<str> = Vec.new()
+    for item in items {
+        out.push(json_str(item))
+    }
+    json_array(out, level)
+}
+
+fn json_push_opt_str(mut fields: Vec<str>, name: str, value: Option<str>) {
+    match value {
+        .Some(v) => fields.push(json_str_field(name, v))
+        .None => {}
+    }
+}
+
+fn json_scope_label(scope: DiagnosticScope) -> str {
+    match scope {
+        .Workflow => "workflow"
+        .Repository => "repository"
+    }
+}
+
+fn json_abstention_reason_label(reason: AbstentionReason) -> str {
+    match reason {
+        .OpaqueBody => "opaque-body"
+        .DynamicValue => "dynamic-value"
+        .ExternalDependency => "external-dependency"
+        .CrossBoundary => "cross-boundary"
+        .ConditionNotMet => "condition-not-met"
+        .RecursionDepthExceeded => "recursion-depth-exceeded"
+    }
+}
+
+fn json_epistemic_status_label(status: EpistemicStatus) -> str {
+    match status {
+        .KnownAbsent => "known-absent"
+        .Unknown => "unknown"
+    }
+}
+
+fn json_source_location(location: SourceLocation, level: u64) -> str {
+    let fields: Vec<str> = Vec.new()
+    fields.push(json_str_field("path", location.path))
+    fields.push("\"line\": ${location.line}")
+    fields.push("\"column\": ${location.column}")
+    json_object(fields, level)
+}
+
+fn json_repair_op(op: RepairOp, level: u64) -> str {
+    let fields: Vec<str> = Vec.new()
+    fields.push(json_str_field("action", op.action.label()))
+    fields.push(json_str_field("scope", op.scope.label()))
+    fields.push(json_str_field("target", op.target))
+    json_push_opt_str(mut fields, "value", op.value)
+    json_push_opt_str(mut fields, "detail", op.detail)
+    json_object(fields, level)
+}
+
+fn json_compatibility_test(evidence: CompatibilityTestEvidence, level: u64) -> str {
+    let fields: Vec<str> = Vec.new()
+    fields.push(json_str_field("tool", evidence.tool))
+    fields.push(json_str_field("workflow", evidence.workflow))
+    fields.push(json_str_field("job", evidence.job))
+    fields.push("\"versions\": ${json_str_array(evidence.versions, level + 1)}")
+    json_object(fields, level)
+}
+
+fn json_diagnostic_alt_field_order(rule_id: str) -> bool {
+    rule_id.starts_with("dockerfile-") && rule_id.ends_with("-without-cache-mount")
+}
+
+fn json_diagnostic(f: Diagnostic, level: u64) -> str {
+    let fields: Vec<str> = Vec.new()
+    if json_diagnostic_alt_field_order(f.rule_id) {
+        fields.push(json_str_field("ruleId", f.rule_id))
+        fields.push(json_str_field("docsPath", f.docs_path))
+        fields.push(json_str_field("message", f.message))
+        fields.push(json_str_field("why", f.why))
+        fields.push(json_str_field("suggestion", f.suggestion))
+        fields.push(json_str_field("measurementHint", f.measurement_hint))
+        fields.push(json_str_field("aiHandoff", f.ai_handoff))
+        fields.push("\"score\": ${f.score}")
+        fields.push(json_str_field("severity", f.severity.label()))
+        fields.push(json_str_field("confidence", f.confidence.label()))
+        match f.scope {
+            .Some(scope) => fields.push(json_str_field("scope", json_scope_label(scope)))
+            .None => {}
+        }
+        fields.push(json_str_field("workflow", f.workflow))
+        fields.push("\"location\": ${json_source_location(f.location, level + 1)}")
+        match f.repair {
+            .Some(repair) => fields.push("\"repair\": ${json_repair_op(repair, level + 1)}")
+            .None => {}
+        }
+        match f.compatibility_test {
+            .Some(evidence) => fields.push("\"compatibilityTest\": ${json_compatibility_test(evidence, level + 1)}")
+            .None => {}
+        }
+        return json_object(fields, level)
+    }
     fields.push(json_str_field("ruleId", f.rule_id))
     fields.push(json_str_field("severity", f.severity.label()))
     fields.push(json_str_field("confidence", f.confidence.label()))
     match f.scope {
-        .Some(scope) => {
-            let label = match scope {
-                .Workflow => "workflow",
-                .Repository => "repository"
-            }
-            fields.push(json_str_field("scope", label))
-        }
+        .Some(scope) => fields.push(json_str_field("scope", json_scope_label(scope)))
         .None => {}
     }
     fields.push(json_str_field("docsPath", f.docs_path))
     fields.push(json_str_field("workflow", f.workflow))
-    fields.push("\"location\": {\"path\": ${json_str(f.location.path)}, \"line\": ${f.location.line}, \"column\": ${f.location.column}}")
+    fields.push("\"location\": ${json_source_location(f.location, level + 1)}")
     fields.push(json_str_field("message", f.message))
     fields.push(json_str_field("why", f.why))
     fields.push(json_str_field("suggestion", f.suggestion))
     fields.push(json_str_field("measurementHint", f.measurement_hint))
     fields.push(json_str_field("aiHandoff", f.ai_handoff))
     fields.push("\"score\": ${f.score}")
-
-    let body = join_strs(fields, ",\n      ")
-    "    {\n      $body\n    }"
+    match f.repair {
+        .Some(repair) => fields.push("\"repair\": ${json_repair_op(repair, level + 1)}")
+        .None => {}
+    }
+    match f.compatibility_test {
+        .Some(evidence) => fields.push("\"compatibilityTest\": ${json_compatibility_test(evidence, level + 1)}")
+        .None => {}
+    }
+    json_object(fields, level)
 }
 
-pub fn render_json(findings: Vec<Diagnostic>, workflow_count: u64) -> str {
-    let out = "{\n  \"workflowCount\": $workflow_count,\n  \"findings\": ["
-    let first = true
-    for f in findings {
-        if !first {
-            out.push(",")
+fn json_diagnostic_array(items: Vec<Diagnostic>, level: u64) -> str {
+    let out: Vec<str> = Vec.new()
+    for item in items {
+        out.push(json_diagnostic(item, level + 1))
+    }
+    json_array(out, level)
+}
+
+fn json_source_kind_array(items: Vec<DiagnosticSourceKind>, level: u64) -> str {
+    let out: Vec<str> = Vec.new()
+    for item in items {
+        out.push(json_str(item.label()))
+    }
+    json_array(out, level)
+}
+
+fn json_aggregated_finding(f: AggregatedFinding, level: u64) -> str {
+    let fields: Vec<str> = Vec.new()
+    fields.push(json_str_field("ruleId", f.rule_id))
+    fields.push(json_str_field("workflow", f.workflow))
+    fields.push("\"workflows\": ${json_str_array(f.workflows, level + 1)}")
+    fields.push(json_str_field("docsPath", f.docs_path))
+    match f.scope {
+        .Some(scope) => fields.push(json_str_field("scope", json_scope_label(scope)))
+        .None => {}
+    }
+    fields.push("\"messages\": ${json_str_array(f.messages, level + 1)}")
+    fields.push("\"aiHandoffs\": ${json_str_array(f.ai_handoffs, level + 1)}")
+    fields.push("\"locations\": ${json_str_array(f.locations, level + 1)}")
+    fields.push("\"jobs\": ${json_str_array(f.jobs, level + 1)}")
+    fields.push("\"sourceKinds\": ${json_source_kind_array(f.source_kinds, level + 1)}")
+    fields.push(json_str_field("why", f.why))
+    fields.push(json_str_field("suggestion", f.suggestion))
+    fields.push(json_str_field("measurementHint", f.measurement_hint))
+    fields.push("\"firstIndex\": ${f.first_index}")
+    match f.repair {
+        .Some(repair) => fields.push("\"repair\": ${json_repair_op(repair, level + 1)}")
+        .None => {}
+    }
+    json_object(fields, level)
+}
+
+fn json_aggregated_array(items: Vec<AggregatedFinding>, level: u64) -> str {
+    let out: Vec<str> = Vec.new()
+    for item in items {
+        out.push(json_aggregated_finding(item, level + 1))
+    }
+    json_array(out, level)
+}
+
+fn json_workflow_summary(summary: WorkflowSummary, level: u64) -> str {
+    let fields: Vec<str> = Vec.new()
+    fields.push(json_str_field("path", summary.path))
+    json_push_opt_str(mut fields, "name", summary.name)
+    fields.push("\"findings\": ${json_diagnostic_array(summary.findings, level + 1)}")
+    json_object(fields, level)
+}
+
+fn json_workflow_summary_array(items: Vec<WorkflowSummary>, level: u64) -> str {
+    let out: Vec<str> = Vec.new()
+    for item in items {
+        out.push(json_workflow_summary(item, level + 1))
+    }
+    json_array(out, level)
+}
+
+fn json_analysis_warning(warning: AnalysisWarning, level: u64) -> str {
+    let fields: Vec<str> = Vec.new()
+    fields.push(json_str_field("kind", warning.kind.label()))
+    fields.push(json_str_field("source", warning.source))
+    fields.push(json_str_field("message", warning.message))
+    json_object(fields, level)
+}
+
+fn json_analysis_warning_array(items: Vec<AnalysisWarning>, level: u64) -> str {
+    let out: Vec<str> = Vec.new()
+    for item in items {
+        out.push(json_analysis_warning(item, level + 1))
+    }
+    json_array(out, level)
+}
+
+fn json_rule_abstention(abstention: RuleAbstention, level: u64) -> str {
+    let fields: Vec<str> = Vec.new()
+    fields.push(json_str_field("ruleId", abstention.rule_id))
+    fields.push(json_str_field("jobId", abstention.job_id))
+    fields.push(json_str_field("reason", json_abstention_reason_label(abstention.reason)))
+    json_push_opt_str(mut fields, "detail", abstention.detail)
+    fields.push(json_str_field(
+        "epistemicStatus",
+        json_epistemic_status_label(abstention.epistemic_status),
+    ))
+    json_object(fields, level)
+}
+
+fn json_rule_abstention_array(items: Vec<RuleAbstention>, level: u64) -> str {
+    let out: Vec<str> = Vec.new()
+    for item in items {
+        out.push(json_rule_abstention(item, level + 1))
+    }
+    json_array(out, level)
+}
+
+fn json_measure_completeness(completeness: MeasureCompleteness, level: u64) -> str {
+    let fields: Vec<str> = Vec.new()
+    fields.push("\"totalWorkflows\": ${completeness.total_workflows}")
+    fields.push("\"evaluatedWorkflows\": ${completeness.evaluated_workflows}")
+    fields.push("\"skippedRepositoryDiagnostics\": ${json_bool(completeness.skipped_repository_diagnostics)}")
+    fields.push("\"skippedGates\": ${json_str_array(completeness.skipped_gates, level + 1)}")
+    fields.push("\"maxFindingsHitRules\": ${json_str_array(completeness.max_findings_hit_rules, level + 1)}")
+    if completeness.parser_failures.len() > 0 {
+        fields.push("\"parserFailures\": ${json_str_array(completeness.parser_failures, level + 1)}")
+    }
+    if completeness.workflow_only_rules.len() > 0 {
+        fields.push("\"workflowOnlyRules\": ${json_str_array(completeness.workflow_only_rules, level + 1)}")
+    }
+    if completeness.abstentions.len() > 0 {
+        fields.push("\"abstentions\": ${json_rule_abstention_array(completeness.abstentions, level + 1)}")
+    }
+    json_object(fields, level)
+}
+
+fn json_similarity_edge(edge: SimilarityEdge, level: u64) -> str {
+    let fields: Vec<str> = Vec.new()
+    fields.push(json_str_field("source", edge.source))
+    fields.push(json_str_field("target", edge.target))
+    fields.push("\"similarity\": ${json_number_f64(edge.similarity)}")
+    json_object(fields, level)
+}
+
+fn json_similarity_edge_array(items: Vec<SimilarityEdge>, level: u64) -> str {
+    let out: Vec<str> = Vec.new()
+    for item in items {
+        out.push(json_similarity_edge(item, level + 1))
+    }
+    json_array(out, level)
+}
+
+fn json_diffusion_metrics(metrics: DiffusionMetrics, level: u64) -> str {
+    let fields: Vec<str> = Vec.new()
+    fields.push("\"diffusionCoefficient\": ${json_number_f64(metrics.diffusion_coefficient)}")
+    fields.push("\"weightedDiffusionMass\": ${json_number_f64(metrics.weighted_diffusion_mass)}")
+    fields.push("\"propagationDepth\": ${metrics.propagation_depth}")
+    fields.push("\"workflowCentrality\": ${json_number_f64(metrics.workflow_centrality)}")
+    json_object(fields, level)
+}
+
+fn json_propagation_cluster(cluster: PropagationCluster, level: u64) -> str {
+    let fields: Vec<str> = Vec.new()
+    fields.push(json_str_field("ruleId", cluster.rule_id))
+    fields.push(json_str_field("sourceWorkflow", cluster.source_workflow))
+    fields.push(json_str_field("sourceConfidence", cluster.source_confidence.label()))
+    fields.push(json_str_field("sourceReason", cluster.source_reason))
+    fields.push("\"memberWorkflows\": ${json_str_array(cluster.member_workflows, level + 1)}")
+    fields.push("\"memberCount\": ${cluster.member_count}")
+    fields.push("\"similarityEdges\": ${json_similarity_edge_array(cluster.similarity_edges, level + 1)}")
+    fields.push("\"metrics\": ${json_diffusion_metrics(cluster.metrics, level + 1)}")
+    json_object(fields, level)
+}
+
+fn json_propagation_cluster_array(items: Vec<PropagationCluster>, level: u64) -> str {
+    let out: Vec<str> = Vec.new()
+    for item in items {
+        out.push(json_propagation_cluster(item, level + 1))
+    }
+    json_array(out, level)
+}
+
+fn json_shared_diagnostic(diagnostic: SharedDiagnostic, level: u64) -> str {
+    let fields: Vec<str> = Vec.new()
+    fields.push(json_str_field("kind", "shared"))
+    fields.push(json_str_field("ruleId", diagnostic.rule_id))
+    fields.push(json_str_field("sourceRuleId", diagnostic.source_rule_id))
+    fields.push("\"memberWorkflows\": ${json_str_array(diagnostic.member_workflows, level + 1)}")
+    fields.push(json_str_field("confidence", diagnostic.confidence.label()))
+    fields.push(json_str_field("representativeWorkflow", diagnostic.representative_workflow))
+    fields.push("\"representativeLocation\": ${json_source_location(diagnostic.representative_location, level + 1)}")
+    fields.push(json_str_field("representativeMessage", diagnostic.representative_message))
+    fields.push(json_str_field("severity", diagnostic.severity.label()))
+    fields.push("\"score\": ${json_number_f64(diagnostic.score)}")
+    fields.push(json_str_field("why", diagnostic.why))
+    fields.push(json_str_field("suggestion", diagnostic.suggestion))
+    fields.push(json_str_field("measurementHint", diagnostic.measurement_hint))
+    fields.push(json_str_field("docsPath", diagnostic.docs_path))
+    json_object(fields, level)
+}
+
+fn json_shared_diagnostic_array(items: Vec<SharedDiagnostic>, level: u64) -> str {
+    let out: Vec<str> = Vec.new()
+    for item in items {
+        out.push(json_shared_diagnostic(item, level + 1))
+    }
+    json_array(out, level)
+}
+
+fn json_implied_check(check: ImpliedCheck, level: u64) -> str {
+    let fields: Vec<str> = Vec.new()
+    fields.push(json_str_field("sourceRuleId", check.source_rule_id))
+    fields.push(json_str_field("impliedRuleId", check.implied_rule_id))
+    fields.push(json_str_field("reason", check.reason))
+    json_object(fields, level)
+}
+
+fn json_implied_check_array(items: Vec<ImpliedCheck>, level: u64) -> str {
+    let out: Vec<str> = Vec.new()
+    for item in items {
+        out.push(json_implied_check(item, level + 1))
+    }
+    json_array(out, level)
+}
+
+pub fn render_json(report: ReportData) -> str {
+    let fields: Vec<str> = Vec.new()
+    fields.push(json_str_field("targetPath", report.target_path))
+    fields.push("\"workflowCount\": ${report.workflow_count}")
+    fields.push(json_str_field("scannedAt", report.scanned_at))
+    fields.push("\"topFindings\": ${json_diagnostic_array(report.top_findings, 1)}")
+    fields.push("\"topAggregatedFindings\": ${json_aggregated_array(report.top_aggregated_findings, 1)}")
+    fields.push("\"findings\": ${json_diagnostic_array(report.findings, 1)}")
+    fields.push("\"workflows\": ${json_workflow_summary_array(report.workflows, 1)}")
+    if report.compatibility_findings.len() > 0 {
+        fields.push("\"compatibilityFindings\": ${json_diagnostic_array(report.compatibility_findings, 1)}")
+    }
+    fields.push("\"fixFirst\": ${json_str_array(report.fix_first, 1)}")
+    fields.push("\"aiHandoff\": ${json_str_array(report.ai_handoff, 1)}")
+    fields.push("\"analysisWarnings\": ${json_analysis_warning_array(report.analysis_warnings, 1)}")
+    match report.measure_completeness {
+        .Some(completeness) => {
+            fields.push("\"measureCompleteness\": ${json_measure_completeness(completeness, 1)}")
         }
-        out.push("\n")
-        out.push(diagnostic_to_json(f))
-        first = false
+        .None => {}
     }
-    if !first {
-        out.push("\n  ")
+    fields.push("\"propagationClusters\": ${json_propagation_cluster_array(report.propagation_clusters, 1)}")
+    if report.include_shared_diagnostics || report.shared_diagnostics.len() > 0 {
+        fields.push("\"sharedDiagnostics\": ${json_shared_diagnostic_array(report.shared_diagnostics, 1)}")
     }
-    out.push("]\n}\n")
-    out
+    fields.push("\"remediationChecks\": ${json_implied_check_array(report.remediation_checks, 1)}")
+    json_object(fields, 0)
 }
 
 pub fn render_findings_json(findings: Vec<Diagnostic>) -> str {
-    let out = "["
-    let first = true
-    for f in findings {
-        if !first {
-            out.push(",")
-        }
-        out.push("\n")
-        out.push(diagnostic_to_json(f))
-        first = false
-    }
-    if !first {
-        out.push("\n")
-    }
-    out.push("]\n")
-    out
+    json_diagnostic_array(findings, 0)
 }

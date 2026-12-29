@@ -1,0 +1,861 @@
+namespace actions_performance_lint
+
+// Port of src/repository-signals/tooling/python.ts static/read-cache helpers.
+
+pub struct PyVersionOccurrence {
+    pub version_spec: str
+    pub path: str
+    pub line: u64
+}
+
+pub struct PyPythonSignals {
+    pub uses_black: bool
+    pub uses_isort: bool
+    pub uses_ruff: bool
+    pub uses_tox: bool
+    pub uses_nox: bool
+    pub version_occurrences: Vec<PyVersionOccurrence>
+}
+
+pub fn pytest_pdm_work_actions() -> Vec<str> {
+    ["install", "sync", "lock", "add", "run", "update"].to_vec()
+}
+
+pub fn pws_tool_signal_file_names() -> Vec<str> {
+    [
+        "pyproject.toml",
+        "requirements.txt",
+        "requirements-dev.txt",
+        "dev-requirements.txt",
+        "setup.cfg",
+        "tox.ini",
+        ".pre-commit-config.yaml",
+        ".pre-commit-config.yml",
+    ].to_vec()
+}
+
+pub fn pws_ruff_tool_signal_file_names() -> Vec<str> {
+    [
+        "pyproject.toml",
+        "setup.cfg",
+        "tox.ini",
+        ".flake8",
+        "requirements.txt",
+        "requirements-dev.txt",
+        "dev-requirements.txt",
+        ".pre-commit-config.yaml",
+        ".pre-commit-config.yml",
+        "Pipfile",
+        "Pipfile.lock",
+        "poetry.lock",
+        "uv.lock",
+    ].to_vec()
+}
+
+pub fn pws_version_file_names() -> Vec<str> {
+    [".python-version", "runtime.txt"].to_vec()
+}
+
+pub fn pws_hatch_config_file_names() -> Vec<str> {
+    ["pyproject.toml", "hatch.toml"].to_vec()
+}
+
+pub fn pws_pdm_config_file_names() -> Vec<str> {
+    ["pyproject.toml", "pdm.toml"].to_vec()
+}
+
+pub fn pws_all_config_file_names() -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for name in pws_ruff_tool_signal_file_names() {
+        if !out.contains(name.clone()) {
+            out.push(name.clone())
+        }
+    }
+    for name in [
+        ".python-version",
+        "runtime.txt",
+        "hatch.toml",
+        "pdm.toml",
+        "pdm.lock",
+        "ruff.toml",
+        ".ruff.toml",
+        "noxfile.py",
+        "tox.toml",
+    ] {
+        if !out.contains(name.clone()) {
+            out.push(name.clone())
+        }
+    }
+    out
+}
+
+fn pws_join(dir: str, name: str) -> str {
+    if dir == "." || dir.len() == 0 {
+        name.clone()
+    } else {
+        "${dir}/${name}".clone()
+    }
+}
+
+fn pws_exists(scan: RepositoryScanContext, relative: str) -> bool {
+    scan.cached_has(relative) || scan.cached_text(relative).is_some()
+        || scan.python_escaped_paths.contains(relative.clone())
+}
+
+fn pws_config_inside(scan: RepositoryScanContext, relative: str, relative_dir: str) -> bool {
+    if relative_dir == "." || relative_dir.len() == 0 {
+        return true
+    }
+    !scan.python_escaped_paths.contains(relative.clone())
+}
+
+fn pws_existing_text_files(
+    scan: RepositoryScanContext,
+    file_names: Vec<str>,
+    relative_dir: str,
+) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = Vec.new()
+    for file_name in file_names {
+        let relative_path = pws_join(relative_dir, file_name)
+        if !pws_exists(scan, relative_path) {
+            continue
+        }
+        if !pws_config_inside(scan, relative_path, relative_dir) {
+            continue
+        }
+        match scan.cached_text(relative_path) {
+            .Some(text) => out.push((file_name.clone(), relative_path, text)),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn pws_normalize_ws(value: str) -> str {
+    let out = ""
+    let in_space = false
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12 {
+            in_space = true
+            i += 1
+            continue
+        }
+        if in_space && !out.is_empty() {
+            out.push(" ")
+        }
+        in_space = false
+        let end = utf8_char_end(value, i)
+        out.push(value[i..end].clone())
+        i = end
+    }
+    out.trim().clone()
+}
+
+fn pws_line_col(text: str, idx: u64) -> u64 {
+    let line: u64 = 1
+    let i: u64 = 0
+    while i < idx && i < text.len() {
+        if text.byte(i) == 10 {
+            line += 1
+        }
+        i += 1
+    }
+    line
+}
+
+priv fn pws_handle_signal_file(
+    scan: RepositoryScanContext,
+    file_name: str,
+    relative_path: str,
+    text: str,
+    mut warnings: Vec<AnalysisWarning>,
+) -> Vec<PyVersionOccurrence> {
+    let out: Vec<PyVersionOccurrence> = Vec.new()
+    if file_name == "pyproject.toml" {
+        let meta = match read_python_project_metadata(text, false, "") {
+            .Some(m) => m,
+            .None => {
+                warnings.push(AnalysisWarning.new(
+                    .ScanWarning,
+                    relative_path,
+                    "Python version evidence incomplete: unsupported or invalid static pyproject metadata.",
+                ))
+                return out
+            }
+        }
+        match meta.requires_python {
+            .Some(req) => {
+                if pv_requires_below_311(req.0) {
+                    out.push(PyVersionOccurrence {
+                        version_spec: pws_normalize_ws(req.0),
+                        path: relative_path.clone(),
+                        line: req.1,
+                    })
+                }
+            }
+            .None => {}
+        }
+    } else if file_name == "setup.cfg" {
+        let line_no: u64 = 0
+        let mut_seen = false
+        for raw in text.split("\n") {
+            line_no += 1
+            if mut_seen {
+                break
+            }
+            let line = raw.replace("\r", "")
+            let trimmed = line.trim().clone()
+            let lower = ascii_lower(trimmed)
+            if !lower.starts_with("python_requires") {
+                continue
+            }
+            let after_key = trimmed["python_requires".len()..].trim().clone()
+            if !after_key.starts_with("=") {
+                continue
+            }
+            let rest = after_key[1..].trim().clone()
+            let hash = rest.find("#") ?? rest.len()
+            let semi = rest.find(";") ?? rest.len()
+            let cut = if hash < semi { hash } else { semi }
+            let value = rest[..cut].trim().clone()
+            if value.len() > 0 && pv_requires_below_311(value) {
+                out.push(PyVersionOccurrence {
+                    version_spec: value,
+                    path: relative_path.clone(),
+                    line: line_no,
+                })
+                mut_seen = true
+            }
+        }
+    } else if file_name == "tox.ini" {
+        let matches: Vec<(str, u64)> = Vec.new()
+        let line_no: u64 = 0
+        for raw in text.split("\n") {
+            line_no += 1
+            let line = raw.replace("\r", "")
+            let trimmed = line.trim_start().clone()
+            let lower = ascii_lower(trimmed)
+            if !lower.starts_with("basepython") {
+                continue
+            }
+            let after_key = trimmed["basepython".len()..].trim().clone()
+            if !after_key.starts_with("=") {
+                continue
+            }
+            let value = after_key[1..].trim().clone()
+            let mut_v = value
+            let vl = ascii_lower(mut_v)
+            if vl.starts_with("python") {
+                mut_v = mut_v[6..].clone()
+            }
+            if mut_v.starts_with("v") {
+                mut_v = mut_v[1..].clone()
+            }
+            let mut_trimmed = mut_v.trim_start().clone()
+            if mut_trimmed.starts_with("v") {
+                mut_trimmed = mut_trimmed[1..].clone()
+            }
+            let parsed = pv_extract_literal(mut_trimmed)
+            match parsed {
+                .Some(v) => matches.push(("${v.0}.${v.1}".clone(), line_no)),
+                .None => {}
+            }
+        }
+        let mut_has_new = false
+        for item in matches.clone() {
+            let parts = item.0.split(".")
+            if parts.len() >= 2 {
+                let major = std.num.parse_u64(parts[0].clone()) ?? 0
+                let minor = std.num.parse_u64(parts[1].clone()) ?? 0
+                if !pyver_python_version_is_below_311(.Some(major), .Some(minor)) {
+                    mut_has_new = true
+                }
+            }
+        }
+        if !mut_has_new {
+            for item in matches {
+                let parts = item.0.split(".")
+                if parts.len() >= 2 {
+                    let major = std.num.parse_u64(parts[0].clone()) ?? 0
+                    let minor = std.num.parse_u64(parts[1].clone()) ?? 0
+                    if pyver_python_version_is_below_311(.Some(major), .Some(minor)) {
+                        out.push(PyVersionOccurrence {
+                            version_spec: item.0.clone(),
+                            path: relative_path.clone(),
+                            line: item.1,
+                        })
+                        break
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn pws_version_requests(text: str) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = Vec.new()
+    let line_no: u64 = 0
+    for raw in text.split("\n") {
+        line_no += 1
+        let value = raw.trim().clone()
+        if value.len() > 0 && !value.starts_with("#") {
+            out.push((value, line_no))
+        }
+    }
+    out
+}
+
+fn pws_is_simple_version_request(value: str) -> bool {
+    let mut_text = value.clone()
+    for prefix in ["cpython-", "cpython@", "python-", "python@"] {
+        if mut_text.starts_with(prefix) {
+            mut_text = mut_text[prefix.len()..].clone()
+            break
+        }
+    }
+    if mut_text.starts_with("v") {
+        mut_text = mut_text[1..].clone()
+    }
+    let parts = mut_text.split(".")
+    if parts.len() != 2 && parts.len() != 3 {
+        return false
+    }
+    for part in parts {
+        if part.len() == 0 {
+            return false
+        }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if b < 48 || b > 57 {
+                return false
+            }
+        }
+    }
+    true
+}
+
+fn pws_collect_version_occurrences(
+    scan: RepositoryScanContext,
+    signal_files: Vec<(str, str, str)>,
+    relative_dir: str,
+    mut warnings: Vec<AnalysisWarning>,
+) -> Vec<PyVersionOccurrence> {
+    let occurrences: Vec<PyVersionOccurrence> = Vec.new()
+    for entry in signal_files {
+        if entry.0 == "pyproject.toml" || entry.0 == "setup.cfg" || entry.0 == "tox.ini" {
+            let found = pws_handle_signal_file(
+                scan,
+                entry.0,
+                entry.1,
+                entry.2,
+                mut warnings,
+            )
+            for occ in found {
+                occurrences.push(occ.clone())
+            }
+        }
+    }
+    for file_name in pws_version_file_names() {
+        let relative_path = pws_join(relative_dir, file_name)
+        if !pws_exists(scan, relative_path) {
+            continue
+        }
+        if !pws_config_inside(scan, relative_path, relative_dir) {
+            continue
+        }
+        match scan.cached_text(relative_path) {
+            .Some(text) => {
+                let requests = pws_version_requests(text)
+                if requests.len() == 0 {
+                    continue
+                }
+                if requests.len() != 1 || !pws_is_simple_version_request(requests[0].0.clone()) {
+                    warnings.push(AnalysisWarning.new(
+                        .ScanWarning,
+                        relative_path,
+                        "Python version evidence incomplete: unsupported or multiple version requests.",
+                    ))
+                    continue
+                }
+                let value = requests[0].0.clone()
+                match pv_extract_literal(value) {
+                    .Some(v) => {
+                        if pyver_python_version_is_below_311(.Some(v.0), .Some(v.1)) {
+                            occurrences.push(PyVersionOccurrence {
+                                version_spec: "${v.0}.${v.1}".clone(),
+                                path: relative_path,
+                                line: requests[0].1,
+                            })
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+    }
+    occurrences
+}
+
+fn pws_has_word(text: str, word: str) -> bool {
+    rsc_text_has_word(ascii_lower(text), word)
+}
+
+fn pws_uses_tox(text: str) -> bool {
+    let lower = ascii_lower(text)
+    if lower.contains("[tool.tox]") {
+        return true
+    }
+    if lower.contains("[tox]") {
+        let idx = lower.find("[tox]") ?? 0
+        if idx == 0 {
+            return true
+        }
+        let prev = lower.byte(idx - 1)
+        if prev == 32 || prev == 9 || prev == 10 || prev == 13 {
+            return true
+        }
+    }
+    for raw in lower.split("\n") {
+        let line = raw.clone()
+        let mut_has_requires = false
+        let mut_has_deps = false
+        let mut_found_requires = line.find("requires") ?? line.len()
+        while mut_found_requires < line.len() {
+            let mut_after = mut_found_requires + 8
+            while mut_after < line.len()
+                && (line.byte(mut_after) == 32 || line.byte(mut_after) == 9)
+            {
+                mut_after += 1
+            }
+            if mut_after < line.len() && line.byte(mut_after) == 61 {
+                mut_has_requires = true
+                let rest = line[mut_after + 1..].clone()
+                if rsc_text_has_word(rest, "tox") {
+                    return true
+                }
+            }
+            let next = line[mut_found_requires + 8..].find("requires") ?? line.len()
+            if next >= line.len() {
+                break
+            }
+            mut_found_requires += 8 + next
+        }
+        let mut_found_deps = line.find("deps") ?? line.len()
+        while mut_found_deps < line.len() {
+            let mut_after = mut_found_deps + 4
+            while mut_after < line.len()
+                && (line.byte(mut_after) == 32 || line.byte(mut_after) == 9)
+            {
+                mut_after += 1
+            }
+            if mut_after < line.len() && line.byte(mut_after) == 61 {
+                mut_has_deps = true
+                let rest = line[mut_after + 1..].clone()
+                if rsc_text_has_word(rest, "tox") {
+                    return true
+                }
+            }
+            let next = line[mut_found_deps + 4..].find("deps") ?? line.len()
+            if next >= line.len() {
+                break
+            }
+            mut_found_deps += 4 + next
+        }
+        let _ = mut_has_requires
+        let _ = mut_has_deps
+    }
+    false
+}
+
+pub fn pws_collect_python_signals(
+    scan: RepositoryScanContext,
+    relative_dir: str,
+) -> PyPythonSignals {
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    pws_collect_python_signals_with(scan, relative_dir, mut warnings)
+}
+
+pub fn pws_collect_python_signals_with(
+    scan: RepositoryScanContext,
+    relative_dir: str,
+    mut warnings: Vec<AnalysisWarning>,
+) -> PyPythonSignals {
+    let mut_black = false
+    let mut_isort = false
+    let mut_ruff = false
+    let mut_tox = false
+    let mut_nox = false
+    let signal_files = pws_existing_text_files(scan, pws_tool_signal_file_names(), relative_dir)
+    for entry in signal_files.clone() {
+        let text = entry.2
+        mut_black = mut_black || pws_has_word(text, "black")
+            || ascii_lower(text).contains("[tool.black]")
+        mut_isort = mut_isort || pws_has_word(text, "isort")
+            || ascii_lower(text).contains("[tool.isort]")
+        mut_ruff = mut_ruff || pws_has_word(text, "ruff")
+        mut_tox = mut_tox || pws_uses_tox(text)
+        mut_nox = mut_nox || pws_has_word(text, "nox")
+    }
+    if !mut_nox {
+        let nox_rel = pws_join(relative_dir, "noxfile.py")
+        if pws_exists(scan, nox_rel) {
+            mut_nox = true
+        }
+    }
+    let occurrences = pws_collect_version_occurrences(
+        scan,
+        signal_files,
+        relative_dir,
+        mut warnings,
+    )
+    PyPythonSignals {
+        uses_black: mut_black,
+        uses_isort: mut_isort,
+        uses_ruff: mut_ruff,
+        uses_tox: mut_tox,
+        uses_nox: mut_nox,
+        version_occurrences: occurrences,
+    }
+}
+
+pub fn pws_collect_python_version_signals(
+    scan: RepositoryScanContext,
+    relative_dir: str,
+) -> Vec<PyVersionOccurrence> {
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    pws_collect_python_version_signals_with(scan, relative_dir, mut warnings)
+}
+
+pub fn pws_collect_python_version_signals_with(
+    scan: RepositoryScanContext,
+    relative_dir: str,
+    mut warnings: Vec<AnalysisWarning>,
+) -> Vec<PyVersionOccurrence> {
+    let names = ["pyproject.toml", "setup.cfg", "tox.ini"].to_vec()
+    let files = pws_existing_text_files(scan, names, relative_dir)
+    pws_collect_version_occurrences(scan, files, relative_dir, mut warnings)
+}
+
+fn pws_hatch_table_in_line(lower_line: str, environments_only: bool) -> bool {
+    if lower_line.len() == 0 {
+        return false
+    }
+    // ^\[envs?(?:\.[^\]]+)?\]
+    let mut_line = lower_line.clone()
+    if mut_line.ends_with("\r") {
+        mut_line = mut_line[..mut_line.len() - 1].clone()
+    }
+    let line = mut_line
+    if line.starts_with("[env") {
+        let after = if line.starts_with("[envs") { 5u64 } else { 4u64 }
+        if after < line.len() {
+            let c = line.byte(after)
+            if c == 93u8 {
+                return true
+            }
+            if c == 46u8 {
+                if line[after + 1..].contains("]") {
+                    return true
+                }
+            }
+        }
+    }
+    if !environments_only && line.starts_with("[hatch.") && line.contains("]") {
+        return true
+    }
+    let needle = if environments_only { "[tool.hatch.env" } else { "[tool.hatch" }
+    let mut_pos: u64 = 0
+    while mut_pos < line.len() {
+        let rel = line[mut_pos..].find(needle) ?? line.len()
+        if rel >= line.len() {
+            break
+        }
+        let idx = mut_pos + rel
+        if environments_only {
+            let mut_after1 = idx + needle.len()
+            if mut_after1 < line.len() && line.byte(mut_after1) == 115u8 {
+                mut_after1 += 1
+            }
+            if mut_after1 < line.len() {
+                let c = line.byte(mut_after1)
+                if c == 93u8 {
+                    return true
+                }
+                if c == 46u8 && line[mut_after1 + 1..].contains("]") {
+                    return true
+                }
+            }
+        } else {
+            let after = idx + needle.len()
+            if after < line.len() {
+                let c = line.byte(after)
+                if c == 93u8 {
+                    return true
+                }
+                if c == 46u8 {
+                    let close = line[after + 1..].find("]") ?? line.len()
+                    if close > 0 {
+                        return true
+                    }
+                }
+            }
+        }
+        mut_pos = idx + needle.len()
+    }
+    false
+}
+
+fn pws_text_has_hatch_environment(text: str, environments_only: bool) -> bool {
+    for raw in text.split("\n") {
+        let lower = ascii_lower(raw)
+        if pws_hatch_table_in_line(lower, environments_only) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn pws_text_has_uv_installer(text: str) -> bool {
+    let lower = ascii_lower(text)
+    let n = lower.len()
+    let mut_pos: u64 = 0
+    while mut_pos < n {
+        let rel = lower[mut_pos..].find("installer") ?? n
+        if rel >= n {
+            return false
+        }
+        let idx = mut_pos + rel
+        let mut_i = idx + 9
+        while mut_i < n && (lower.byte(mut_i) == 32 || lower.byte(mut_i) == 9) {
+            mut_i += 1
+        }
+        if mut_i < n && lower.byte(mut_i) == 61 {
+            mut_i += 1
+            while mut_i < n && (lower.byte(mut_i) == 32 || lower.byte(mut_i) == 9) {
+                mut_i += 1
+            }
+            if mut_i < n && (lower.byte(mut_i) == 34 || lower.byte(mut_i) == 39) {
+                let quote = lower.byte(mut_i)
+                mut_i += 1
+                if mut_i + 3 <= n && lower[mut_i..mut_i + 2] == "uv"
+                    && lower.byte(mut_i + 2) == quote
+                {
+                    return true
+                }
+            }
+        }
+        mut_pos = idx + 9
+    }
+    false
+}
+
+pub fn pws_collect_hatch_signals(
+    scan: RepositoryScanContext,
+    relative_dir: str,
+    environments_only: bool,
+) -> (bool, bool) {
+    let mut_hatch = false
+    let mut_uv = false
+    let files = pws_existing_text_files(scan, pws_hatch_config_file_names(), relative_dir)
+    for entry in files {
+        let text = entry.2
+        mut_hatch = mut_hatch || pws_text_has_hatch_environment(text, environments_only)
+        if mut_hatch && pws_text_has_uv_installer(text) {
+            mut_uv = true
+        }
+    }
+    (mut_hatch, mut_uv)
+}
+
+fn pws_pdm_use_uv_true(text: str) -> bool {
+    let mut_take = true
+    for raw in text.split("\n") {
+        let line = raw.replace("\r", "").trim().clone()
+        if line.starts_with("[") {
+            break
+        }
+        if !mut_take || line.len() == 0 {
+            continue
+        }
+        let lower = ascii_lower(line)
+        if !lower.starts_with("use_uv") {
+            continue
+        }
+        let rest_after = lower["use_uv".len()..].trim().clone()
+        if !rest_after.starts_with("=") {
+            continue
+        }
+        let mut_value = rest_after[1..].trim().clone()
+        let hash = mut_value.find("#") ?? mut_value.len()
+        mut_value = mut_value[..hash].trim().clone()
+        if mut_value == "true" {
+            return true
+        }
+    }
+    false
+}
+
+fn pws_normalized_project_dir(value: str) -> str {
+    let normalized = value.replace("\\", "/")
+    let mut_out = ""
+    for part in normalized.split("/") {
+        if part == "" || part == "." {
+            continue
+        }
+        if part == ".." {
+            if mut_out.len() > 0 {
+                let slash = mut_out.rfind("/") ?? mut_out.len()
+                mut_out = mut_out[..slash].clone()
+            }
+            continue
+        }
+        if mut_out.len() > 0 {
+            mut_out.push("/")
+        }
+        mut_out.push(part)
+    }
+    if mut_out.len() == 0 {
+        "."
+    } else {
+        mut_out
+    }
+}
+
+fn pws_entry_belongs(working_directory: Option<str>, relative_dir: str) -> bool {
+    let project_dir = pws_normalized_project_dir(relative_dir)
+    if project_dir == "." {
+        return true
+    }
+    let entry_dir = pws_normalized_project_dir(match working_directory {
+        .Some(v) => v,
+        .None => "."
+    })
+    entry_dir == project_dir || entry_dir.starts_with("${project_dir}/")
+}
+
+fn pws_pdm_boolean_true(value: YamlValue) -> bool {
+    match value {
+        .Bool(b) => b,
+        .Str(s) => {
+            if s.contains("$") || s.contains("`") {
+                return false
+            }
+            let lower = ascii_lower(s)
+            lower == "true" || lower == "yes" || lower == "1"
+        }
+        _ => false
+    }
+}
+
+fn pws_workflow_enables_pdm_uv(workflow: WorkflowDocument, relative_dir: str) -> bool {
+    for job in workflow.jobs {
+        for step in job.steps {
+            let .Some(run) = step.run else { continue }
+            if !text_runs_tool(run, "pdm", pytest_pdm_work_actions()) {
+                continue
+            }
+            if pws_normalized_project_dir(relative_dir) != "." {
+                let wd = workflow_working_directory(workflow, job, step)
+                if !pws_entry_belongs(.Some(wd), relative_dir) {
+                    continue
+                }
+            }
+            let env = workflow_step_env(workflow, job, step)
+            match env.lookup("PDM_USE_UV") {
+                .Some(value) => {
+                    if pws_pdm_boolean_true(value) {
+                        return true
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    false
+}
+
+pub fn pws_collect_pdm_signals(
+    scan: RepositoryScanContext,
+    workflows: Vec<WorkflowDocument>,
+    relative_dir: str,
+) -> (bool, bool) {
+    let files = pws_existing_text_files(scan, pws_pdm_config_file_names(), relative_dir)
+    let lock_rel = pws_join(relative_dir, "pdm.lock")
+    let config_rel = pws_join(relative_dir, "pdm.toml")
+    let has_lock = pws_exists(scan, lock_rel)
+        && pws_config_inside(scan, lock_rel, relative_dir)
+    let has_config = pws_exists(scan, config_rel)
+        && pws_config_inside(scan, config_rel, relative_dir)
+    let mut_uses_pdm = has_lock || has_config
+    if !mut_uses_pdm {
+        for workflow in workflows.clone() {
+            if mut_uses_pdm {
+                break
+            }
+            for entry in collect_command_entries(workflow) {
+                if pws_entry_belongs(entry.working_directory, relative_dir)
+                    && text_runs_tool(entry.text, "pdm", pytest_pdm_work_actions())
+                {
+                    mut_uses_pdm = true
+                    break
+                }
+            }
+        }
+    }
+    let mut_uses_uv = false
+    for entry in files {
+        if entry.0 == "pdm.toml" && pws_pdm_use_uv_true(entry.2) {
+            mut_uses_uv = true
+        }
+    }
+    if !mut_uses_uv {
+        for workflow in workflows {
+            if pws_workflow_enables_pdm_uv(workflow, relative_dir) {
+                mut_uses_uv = true
+                break
+            }
+            for entry in collect_command_entries(workflow) {
+                if !pws_entry_belongs(entry.working_directory, relative_dir) {
+                    continue
+                }
+                for words in tool_invocations(entry.text) {
+                    let joined = join_strs(words, " ")
+                    if joined == "pdm config use_uv true"
+                        || joined == "pdm config --local use_uv true"
+                    {
+                        mut_uses_uv = true
+                        break
+                    }
+                }
+            }
+        }
+    }
+    (mut_uses_pdm, mut_uses_uv)
+}
+
+pub fn pws_root_warnings(scan: RepositoryScanContext) -> Vec<AnalysisWarning> {
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    let _ = pws_collect_python_signals_with(scan, ".", mut warnings);
+    warnings
+}
+
+pub fn pws_precompute_warnings(scan: RepositoryScanContext) -> Vec<AnalysisWarning> {
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    let dirs = match scan.python_project_dirs.clone() {
+        .Some(values) => values,
+        .None => ["."].to_vec()
+    }
+    for dir in dirs {
+        if dir == "." {
+            continue
+        }
+        let _ = pws_collect_python_signals_with(scan, dir, mut warnings);
+        let _ = pws_collect_hatch_signals(scan, dir, true);
+        let _ = pws_collect_pdm_signals(scan, Vec.new(), dir);
+    }
+    warnings
+}

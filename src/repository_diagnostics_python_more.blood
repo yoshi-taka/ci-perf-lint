@@ -1,26 +1,5 @@
 namespace actions_performance_lint
 
-// Repository-scoped Python tooling diagnostics: Ruff migration and Hatch/PDM
-// uv configuration evidence.
-
-fn rdp_cached(scan: RepositoryScanContext, relative: str) -> Option<str> {
-    let key = if relative.starts_with("./") {
-        relative[2..].clone()
-    } else {
-        relative.clone()
-    }
-    scan.cached_text(key)
-}
-
-fn rdp_aug(scan: RepositoryScanContext, relative: str) -> bool {
-    let key = if relative.starts_with("./") {
-        relative[2..].clone()
-    } else {
-        relative.clone()
-    }
-    scan.cached_has(key) || scan.cached_has_text(key)
-}
-
 fn rdp_join(dir: str, name: str) -> str {
     if dir == "." || dir.len() == 0 {
         name.clone()
@@ -29,140 +8,6 @@ fn rdp_join(dir: str, name: str) -> str {
     }
 }
 
-fn rdp_uv_workspace_patterns(text: str) -> Vec<str> {
-    let patterns: Vec<str> = Vec.new()
-    let in_section = false
-    let collecting = false
-    for raw in text.split("\n") {
-        let comment_idx = raw.find("#") ?? raw.len()
-        let no_comment = if comment_idx < raw.len() {
-            raw[..comment_idx].clone()
-        } else {
-            raw.clone()
-        }
-        let trimmed = no_comment.trim().clone()
-        if !in_section {
-            if trimmed == "[tool.uv.workspace]" {
-                in_section = true
-            }
-            continue
-        }
-        if trimmed.starts_with("[") {
-            break
-        }
-        if !collecting {
-            if trimmed.starts_with("members") && trimmed.contains("=") {
-                let eq = trimmed.find("=") ?? 0
-                let rest = trimmed[eq + 1..].trim().clone()
-                if rest.starts_with("[") && rest.ends_with("]") {
-                    for part in rest[1..rest.len() - 1].clone().split(",") {
-                        let token = part.trim().clone()
-                        let cleaned = if token.starts_with("\"") && token.ends_with("\"")
-                            && token.len() >= 2
-                        {
-                            token[1..token.len() - 1].clone()
-                        } else if token.starts_with("'") && token.ends_with("'")
-                            && token.len() >= 2
-                        {
-                            token[1..token.len() - 1].clone()
-                        } else {
-                            token.clone()
-                        }
-                        if cleaned.len() > 0 {
-                            patterns.push(cleaned)
-                        }
-                    }
-                    continue
-                }
-                if rest.starts_with("[") {
-                    collecting = true
-                }
-            }
-            continue
-        }
-        if trimmed.starts_with("]") {
-            collecting = false
-            continue
-        }
-        let raw_token = trimmed.trim().clone()
-        let token = if raw_token.ends_with(",") {
-            raw_token[..raw_token.len() - 1].trim().clone()
-        } else {
-            raw_token
-        }
-        let cleaned = if token.starts_with("\"") && token.ends_with("\"") && token.len() >= 2 {
-            token[1..token.len() - 1].clone()
-        } else if token.starts_with("'") && token.ends_with("'") && token.len() >= 2 {
-            token[1..token.len() - 1].clone()
-        } else {
-            token.clone()
-        }
-        if cleaned.len() > 0 {
-            patterns.push(cleaned)
-        }
-    }
-    patterns
-}
-
-fn rdp_uv_pattern_matches(pattern: str, dir: str) -> bool {
-    let clean = if pattern.ends_with("/") {
-        pattern[..pattern.len() - 1].clone()
-    } else {
-        pattern.clone()
-    }
-    if clean == dir {
-        return true
-    }
-    if clean.ends_with("/*") {
-        let base = clean[..clean.len() - 2].clone()
-        if dir.starts_with("${base}/") {
-            let rest = dir[base.len() + 1..].clone()
-            return !rest.contains("/")
-        }
-    }
-    if clean.ends_with("/**") {
-        let base = clean[..clean.len() - 3].clone()
-        return dir == base || dir.starts_with("${base}/")
-    }
-    false
-}
-
-fn rdp_python_project_dirs(scan: RepositoryScanContext) -> Vec<str> {
-    let out: Vec<str> = Vec.new()
-    out.push(".")
-    if !rdp_aug(scan, "pyproject.toml") {
-        return out
-    }
-    let text = rdp_cached(scan, "pyproject.toml") ?? return out
-    let patterns = rdp_uv_workspace_patterns(text)
-    if patterns.len() == 0 {
-        return out
-    }
-    for path in scan.cached_paths() {
-        if !path.ends_with("/pyproject.toml") {
-            continue
-        }
-        let slash = path.rfind("/") ?? path.len()
-        let dir = path[..slash].clone()
-        let matched = for pattern in patterns {
-            if rdp_uv_pattern_matches(pattern, dir) {
-                break true
-            }
-        } else { false }
-        if matched && dir.len() > 0 && !out.contains(dir.clone()) {
-            out.push(dir)
-        }
-    }
-    out.sort()
-    let ordered: Vec<str> = Vec.new()
-    ordered.push(".")
-    for d in out {
-        if d != "." {
-            ordered.push(d.clone())
-        }
-    }
-    ordered
-}
 
 fn rdp_find_word_ci(text: str, word: str) -> Option<u64> {
     let lower = ascii_lower(text)
@@ -192,31 +37,12 @@ fn rdp_find_word_ci(text: str, word: str) -> Option<u64> {
     .None
 }
 
+
 fn rdp_ruff_tool_files() -> Vec<str> {
     "pyproject.toml setup.cfg tox.ini .flake8 requirements.txt requirements-dev.txt dev-requirements.txt .pre-commit-config.yaml .pre-commit-config.yml Pipfile Pipfile.lock poetry.lock uv.lock"
         .split(" ")
 }
 
-fn rdp_dir_uses_tools(scan: RepositoryScanContext, dir: str, tool_a: str, tool_b: str) -> (bool, bool) {
-    let mut_text = ""
-    for name in rdp_ruff_tool_files() {
-        match rdp_cached(scan, rdp_join(dir, name)) {
-            .Some(text) => {
-                mut_text.push(ascii_lower(text))
-                mut_text.push("\n")
-            }
-            .None => {}
-        }
-    }
-    let a = rdp_find_word_ci(mut_text, tool_a).is_some()
-    let b = rdp_find_word_ci(mut_text, tool_b).is_some()
-    (a, b)
-}
-
-fn rdp_dir_has_ruff_config(scan: RepositoryScanContext, dir: str) -> bool {
-    rdp_aug(scan, rdp_join(dir, "ruff.toml"))
-        || rdp_aug(scan, rdp_join(dir, ".ruff.toml"))
-}
 
 fn rdp_ruff_repository_meta(rule_id: str) -> RuleMeta {
     if rule_id == "prefer-ruff-format-over-black" {
@@ -236,10 +62,79 @@ fn rdp_ruff_repository_meta(rule_id: str) -> RuleMeta {
     }
 }
 
-fn rdp_collect_ruff_migration(
-    context: RuleContext,
-    format_mode: bool,
-) -> Vec<Diagnostic> {
+
+fn pws_is_isort_black_profile_line(line: str) -> bool {
+    let mut_core = line.clone()
+    if mut_core.ends_with("\r") {
+        mut_core = mut_core[..mut_core.len() - 1].clone()
+    }
+    let trimmed = mut_core.trim_start().clone()
+    let lower = ascii_lower(trimmed)
+    if !lower.starts_with("profile") {
+        return false
+    }
+    let mut_i: u64 = 7
+    while mut_i < trimmed.len() && (trimmed.byte(mut_i) == 32 || trimmed.byte(mut_i) == 9) {
+        mut_i += 1
+    }
+    if mut_i >= trimmed.len() || trimmed.byte(mut_i) != 61u8 {
+        return false
+    }
+    mut_i += 1
+    while mut_i < trimmed.len() && (trimmed.byte(mut_i) == 32 || trimmed.byte(mut_i) == 9) {
+        mut_i += 1
+    }
+    if mut_i >= trimmed.len() {
+        return false
+    }
+    let quote = trimmed.byte(mut_i)
+    if quote != 34u8 && quote != 39u8 {
+        return false
+    }
+    mut_i += 1
+    if mut_i + 6 > trimmed.len() || trimmed[mut_i..mut_i + 5] != "black" {
+        return false
+    }
+    mut_i += 5
+    if mut_i >= trimmed.len() || trimmed.byte(mut_i) != quote {
+        return false
+    }
+    mut_i += 1
+    while mut_i < trimmed.len() && (trimmed.byte(mut_i) == 32 || trimmed.byte(mut_i) == 9) {
+        mut_i += 1
+    }
+    if mut_i >= trimmed.len() {
+        return true
+    }
+    let c = trimmed.byte(mut_i)
+    c == 35u8 || c == 59u8
+}
+
+fn pws_blank_isort_black_profile(text: str) -> str {
+    let out = ""
+    let first = true
+    for line in text.split("\n") {
+        if !first {
+            out.push("\n")
+        }
+        first = false
+        if pws_is_isort_black_profile_line(line) {
+            for i in 0..line.len() {
+                let b = line.byte(i)
+                if b == 13u8 {
+                    out.push("\r")
+                } else {
+                    out.push(" ")
+                }
+            }
+        } else {
+            out.push(line)
+        }
+    }
+    out
+}
+
+fn pws_collect_ruff_migration(context: RuleContext, format_mode: bool) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
     let rule_id = if format_mode {
@@ -249,7 +144,11 @@ fn rdp_collect_ruff_migration(
     }
     let tool_word = if format_mode { "black" } else { "isort" }
     let meta = rdp_ruff_repository_meta(rule_id)
-    for dir in rdp_python_project_dirs(scan) {
+    let dirs = match scan.python_project_dirs.clone() {
+        .Some(values) => values,
+        .None => ["."].to_vec()
+    }
+    for dir in dirs {
         let uses_tool = false
         let uses_ruff = false
         if dir == "." {
@@ -260,15 +159,23 @@ fn rdp_collect_ruff_migration(
             }
             uses_ruff = context.python.uses_ruff
         } else {
-            let pair = rdp_dir_uses_tools(scan, dir, tool_word, "ruff")
-            uses_tool = pair.0
-            uses_ruff = pair.1
+            let signals = pws_collect_python_signals(scan, dir)
+            uses_tool = if format_mode { signals.uses_black } else { signals.uses_isort }
+            uses_ruff = signals.uses_ruff
         }
         if !uses_tool || uses_ruff {
             continue
         }
-        if dir != "." && rdp_dir_has_ruff_config(scan, dir) {
-            continue
+        if dir != "." {
+            let mut_has_ruff_config = for file_name in ["ruff.toml", ".ruff.toml"] {
+                let rel = rdp_join(dir, file_name)
+                if pws_exists(scan, rel) {
+                    break true
+                }
+            } else { false }
+            if mut_has_ruff_config {
+                continue
+            }
         }
         let found_path = ""
         let found_line: u64 = 0
@@ -279,45 +186,33 @@ fn rdp_collect_ruff_migration(
                 break
             }
             let relative = rdp_join(dir, name)
-            match rdp_cached(scan, relative) {
-                .Some(text) => {
-                    let evidence = if dir == "." {
-                        text.clone()
-                    } else if format_mode {
-                        // Blank isort profile = "black" lines to avoid false evidence.
-                        let out = ""
-                        for line in text.split("\n") {
-                            let trimmed = line.trim().clone()
-                            let lower = ascii_lower(trimmed)
-                            let is_compat = (lower.starts_with("profile") && lower.contains("=")
-                                && lower.contains("black"))
-                            if is_compat {
-                                out.push(" ")
-                            } else {
-                                out.push(line)
-                            }
-                            out.push("\n")
-                        }
-                        out
-                    } else {
-                        text.clone()
-                    }
-                    match rdp_find_word_ci(evidence, tool_word) {
-                        .Some(idx) => {
-                            let lc = line_column_for_index(evidence, idx)
-                            found_path = relative
-                            found_line = lc.0
-                            found_column = lc.1
-                            mut_found = true
-                        }
-                        .None => {}
-                    }
+            if !pws_exists(scan, relative) {
+                continue
+            }
+            if !pws_config_inside(scan, relative, dir) {
+                continue
+            }
+            let .Some(text) = scan.cached_text(relative) else { continue }
+            let evidence = if dir == "." {
+                text.clone()
+            } else if format_mode {
+                pws_blank_isort_black_profile(text)
+            } else {
+                text.clone()
+            }
+            match rdp_find_word_ci(evidence, tool_word) {
+                .Some(idx) => {
+                    let lc = line_column_for_index(evidence, idx)
+                    found_path = relative
+                    found_line = lc.0
+                    found_column = lc.1
+                    mut_found = true
                 }
                 .None => {}
             }
         }
         if !mut_found && dir == "." {
-            match rdp_cached(scan, "package.json") {
+            match scan.cached_text("package.json") {
                 .Some(text) => {
                     match rdp_find_word_ci(text, tool_word) {
                         .Some(idx) => {
@@ -394,81 +289,27 @@ fn rdp_collect_ruff_migration(
 }
 
 pub fn collect_prefer_ruff_format_over_black_repository(context: RuleContext) -> Vec<Diagnostic> {
-    rdp_collect_ruff_migration(context, true)
+    pws_collect_ruff_migration(context, true)
 }
 
 pub fn collect_prefer_ruff_import_sorting_over_isort_repository(context: RuleContext) -> Vec<Diagnostic> {
-    rdp_collect_ruff_migration(context, false)
+    pws_collect_ruff_migration(context, false)
 }
 
-fn rdp_hatch_env_section(text: str) -> bool {
-    for line in text.split("\n") {
-        let trimmed = ascii_lower(line.trim().clone())
-        if trimmed.starts_with("[tool.hatch.env") && trimmed.contains("]") {
-            return true
-        }
-        if line.starts_with("[env") && trimmed.contains("]") {
-            return true
-        }
-        if trimmed.starts_with("[envs.") && trimmed.contains("]") {
-            return true
-        }
-        if trimmed == "[env]" || trimmed.starts_with("[env.") {
-            return true
-        }
-    }
-    false
-}
-
-fn rdp_has_uv_installer(text: str) -> bool {
+fn pws_hatch_location(text: str) -> Option<(u64, u64)> {
+    let patterns = [
+        "[tool.hatch.env",
+        "[tool.hatch]",
+    ]
     let lower = ascii_lower(text)
-    let n = lower.len()
-    let pos: u64 = 0
-    while pos < n {
-        let rel = lower[pos..].find("installer") ?? n
-        if rel >= n { break }
-        let idx = pos + rel
-        let mut_i = idx + 9
-        while mut_i < n && (lower.byte(mut_i) == 32 || lower.byte(mut_i) == 9) {
-            mut_i += 1
-        }
-        if mut_i < n && lower.byte(mut_i) == 61 {
-            mut_i += 1
-            while mut_i < n && (lower.byte(mut_i) == 32 || lower.byte(mut_i) == 9) {
-                mut_i += 1
-            }
-            if mut_i < n && (lower.byte(mut_i) == 34 || lower.byte(mut_i) == 39) {
-                let quote = lower.byte(mut_i)
-                mut_i += 1
-                if mut_i + 2 <= n && starts_with_at(lower, mut_i, "uv") {
-                    let after = mut_i + 2
-                    if after < n && lower.byte(after) == quote {
-                        return true
-                    }
-                }
-            }
-        }
-        pos = idx + 9
-    }
-    false
-}
-
-fn rdp_hatch_location(text: str) -> Option<(u64, u64)> {
-    let lower = ascii_lower(text)
-    let p1 = lower.find("[tool.hatch.envs") ?? lower.len()
+    let p1 = lower.find("[tool.hatch.env") ?? lower.len()
     if p1 < lower.len() {
         return .Some(line_column_for_index(text, p1))
-    }
-    let p1b = lower.find("[tool.hatch.env]") ?? lower.len()
-    if p1b < lower.len() {
-        return .Some(line_column_for_index(text, p1b))
     }
     let mut_offset: u64 = 0
     for line in text.split("\n") {
         let line_lower = ascii_lower(line)
-        if (line_lower.starts_with("[envs") || line_lower.starts_with("[env"))
-            && line_lower.contains("]")
-        {
+        if line_lower.starts_with("[env") && line_lower.contains("]") {
             return .Some(line_column_for_index(text, mut_offset))
         }
         mut_offset += line.len() + 1
@@ -477,6 +318,7 @@ fn rdp_hatch_location(text: str) -> Option<(u64, u64)> {
     if p3 < lower.len() {
         return .Some(line_column_for_index(text, p3))
     }
+    let _ = patterns
     .None
 }
 
@@ -489,35 +331,19 @@ pub fn collect_hatch_without_uv_installer_repository(context: RuleContext) -> Ve
         .Medium,
         "docs/rules/hatch-without-uv-installer.md",
     )
-    for dir in rdp_python_project_dirs(scan) {
-        let uses_hatch = false
-        let uses_uv_installer = false
-        for name in ["pyproject.toml", "hatch.toml"] {
-            let rel = rdp_join(dir, name)
-            match rdp_cached(scan, rel) {
-                .Some(text) => {
-                    if rdp_hatch_env_section(text) {
-                        uses_hatch = true
-                    }
-                }
-                .None => {}
-            }
-        }
-        if !uses_hatch {
+    let dirs = match scan.python_project_dirs.clone() {
+        .Some(values) => values,
+        .None => ["."].to_vec()
+    }
+    for dir in dirs {
+        let override_rel = rdp_join(dir, "hatch.toml")
+        if pws_exists(scan, override_rel)
+            && !pws_config_inside(scan, override_rel, dir)
+        {
             continue
         }
-        for name in ["pyproject.toml", "hatch.toml"] {
-            let rel = rdp_join(dir, name)
-            match rdp_cached(scan, rel) {
-                .Some(text) => {
-                    if rdp_has_uv_installer(text) {
-                        uses_uv_installer = true
-                    }
-                }
-                .None => {}
-            }
-        }
-        if uses_uv_installer {
+        let (uses_hatch, uses_uv_installer) = pws_collect_hatch_signals(scan, dir, true)
+        if !uses_hatch || uses_uv_installer {
             continue
         }
         let found_path = ""
@@ -528,12 +354,18 @@ pub fn collect_hatch_without_uv_installer_repository(context: RuleContext) -> Ve
             if mut_found {
                 break
             }
-            let rel = rdp_join(dir, name)
-            match rdp_cached(scan, rel) {
+            let relative = rdp_join(dir, name)
+            if !pws_exists(scan, relative) {
+                continue
+            }
+            if !pws_config_inside(scan, relative, dir) {
+                continue
+            }
+            match scan.cached_text(relative) {
                 .Some(text) => {
-                    match rdp_hatch_location(text) {
+                    match pws_hatch_location(text) {
                         .Some(lc) => {
-                            found_path = rel
+                            found_path = relative
                             found_line = lc.0
                             found_column = lc.1
                             mut_found = true
@@ -581,29 +413,7 @@ pub fn collect_hatch_without_uv_installer_repository(context: RuleContext) -> Ve
     findings
 }
 
-fn rdp_pdm_use_uv_true(text: str) -> bool {
-    for line in text.split("\n") {
-        let trimmed = line.trim().clone()
-        if trimmed.starts_with("[") {
-            break
-        }
-        let lower = ascii_lower(trimmed)
-        if lower.starts_with("use_uv") {
-            let eq = lower.find("=") ?? lower.len()
-            if eq < lower.len() {
-                let raw_value = lower[eq + 1..].trim().clone()
-                let hash = raw_value.find("#") ?? raw_value.len()
-                let value = raw_value[..hash].trim().clone()
-                if value == "true" {
-                    return true
-                }
-            }
-        }
-    }
-    false
-}
-
-fn rdp_pdm_location(text: str) -> Option<(u64, u64)> {
+fn pws_pdm_location(text: str) -> Option<(u64, u64)> {
     let lower = ascii_lower(text)
     let p1 = lower.find("[tool.pdm]") ?? lower.len()
     if p1 < lower.len() {
@@ -629,22 +439,27 @@ pub fn collect_pdm_without_use_uv_repository(context: RuleContext) -> Vec<Diagno
         .Medium,
         "docs/rules/pdm-without-use-uv.md",
     )
-    for dir in rdp_python_project_dirs(scan) {
-        let has_lock = rdp_aug(scan, rdp_join(dir, "pdm.lock"))
-        let has_config = rdp_aug(scan, rdp_join(dir, "pdm.toml"))
-        if !has_lock && !has_config {
+    let dirs = match scan.python_project_dirs.clone() {
+        .Some(values) => values,
+        .None => ["."].to_vec()
+    }
+    let workflows = context.all_workflows.clone()
+    for dir in dirs {
+        let local_config_rel = rdp_join(dir, "pdm.toml")
+        let local_config_exists = pws_exists(scan, local_config_rel)
+        if local_config_exists
+            && !pws_config_inside(scan, local_config_rel, dir)
+        {
             continue
         }
-        let uses_uv = false
-        match rdp_cached(scan, rdp_join(dir, "pdm.toml")) {
-            .Some(text) => {
-                if rdp_pdm_use_uv_true(text) {
-                    uses_uv = true
-                }
-            }
-            .None => {}
-        }
-        if uses_uv {
+        let lock_rel = rdp_join(dir, "pdm.lock")
+        let has_local = (pws_exists(scan, lock_rel)
+            && pws_config_inside(scan, lock_rel, dir))
+            || (local_config_exists
+                && pws_config_inside(scan, local_config_rel, dir))
+        let (uses_pdm, uses_uv) =
+            pws_collect_pdm_signals(scan, workflows, dir)
+        if !has_local || !uses_pdm || uses_uv {
             continue
         }
         let found_path = ""
@@ -655,12 +470,18 @@ pub fn collect_pdm_without_use_uv_repository(context: RuleContext) -> Vec<Diagno
             if mut_found {
                 break
             }
-            let rel = rdp_join(dir, name)
-            match rdp_cached(scan, rel) {
+            let relative = rdp_join(dir, name)
+            if !pws_exists(scan, relative) {
+                continue
+            }
+            if !pws_config_inside(scan, relative, dir) {
+                continue
+            }
+            match scan.cached_text(relative) {
                 .Some(text) => {
-                    match rdp_pdm_location(text) {
+                    match pws_pdm_location(text) {
                         .Some(lc) => {
-                            found_path = rel
+                            found_path = relative
                             found_line = lc.0
                             found_column = lc.1
                             mut_found = true
@@ -671,9 +492,9 @@ pub fn collect_pdm_without_use_uv_repository(context: RuleContext) -> Vec<Diagno
                 .None => {}
             }
         }
-        let default_name = if rdp_aug(scan, rdp_join(dir, "pdm.toml")) {
+        let default_name = if pws_exists(scan, local_config_rel) {
             "pdm.toml"
-        } else if rdp_aug(scan, rdp_join(dir, "pdm.lock")) {
+        } else if pws_exists(scan, lock_rel) {
             "pdm.lock"
         } else {
             "pyproject.toml"

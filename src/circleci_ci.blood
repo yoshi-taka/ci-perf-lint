@@ -407,7 +407,7 @@ fn cc_parse_steps(
             if doc.kind(id) == .Seq {
                 let count = doc.len(id)
                 let i: u64 = 0
-                while i < count && out.len() < 2000 {
+                while i < count {
                     match doc.at(id, i) {
                         .Some(item) => {
                             match cc_parse_step(doc, relative_path, item) {
@@ -1191,7 +1191,7 @@ fn cc_expand_steps(
     }
     let count = doc.len(seq)
     let i: u64 = 0
-    while i < count && out.len() < 2000 {
+    while i < count {
         let item_opt = doc.at(seq, i)
         i += 1
         let .Some(item) = item_opt else { continue }
@@ -2566,7 +2566,11 @@ fn cc_parse_document<S: Show>(
         fail WorkflowParseError.new("CircleCI source too large: $full_path")
     }
     let relative_path = relative_workflow_path(full_path, repo_root)
-    let doc = YamlDoc.parse(source) ?? { fail WorkflowParseError.new("Failed to parse CircleCI config $relative_path") }
+    let parse_result: Result<YamlDoc, yaml.Error> = try { .Ok(YamlDoc.parse_ci(source, true)?) } catch { e => .Err(e) }
+    let doc = match parse_result {
+        .Ok(parsed_doc) => parsed_doc
+        .Err(e) => fail WorkflowParseError.new("Failed to parse CircleCI config $relative_path: ${workflow_yaml_error_detail(source, e)}")
+    }
     let .Some(root) = doc.root() else {
         fail WorkflowParseError.new("Expected mapping in $full_path")
     }
@@ -2590,6 +2594,9 @@ fn cc_parse_document<S: Show>(
             mut jobs,
             mut job_steps_nodes,
         )
+        if jobs.len() > 0 && jobs[jobs.len() - 1].steps.len() > 2000u64 {
+            fail WorkflowParseError.new("CircleCI step limit exceeded in $relative_path job $fragment_job_name")
+        }
     }
     if fragment_job_name.len() == 0 {
         match doc.get(root, "jobs") {
@@ -2597,7 +2604,10 @@ fn cc_parse_document<S: Show>(
                 if doc.kind(jobs_node) == .Map {
                     let count = doc.len(jobs_node)
                     let i: u64 = 0
-                    while i < count && jobs.len() < 500 {
+                    while i < count {
+                        if jobs.len() >= 500u64 {
+                            fail WorkflowParseError.new("CircleCI job limit exceeded in $relative_path")
+                        }
                         match doc.pair_key(jobs_node, i) {
                             .Some(key_node) => {
                                 let job_name = cc_scalar_text(doc, .Some(key_node))
@@ -2615,6 +2625,9 @@ fn cc_parse_document<S: Show>(
                                                 mut jobs,
                                                 mut job_steps_nodes,
                                             )
+                                            if jobs.len() > 0 && jobs[jobs.len() - 1].steps.len() > 2000u64 {
+                                                fail WorkflowParseError.new("CircleCI step limit exceeded in $relative_path job $job_name")
+                                            }
                                         }
                                     }
                                     .None => {}

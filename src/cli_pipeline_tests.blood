@@ -111,7 +111,7 @@ test "cli applies strict fallback promotion and actions priority bonus" {
     assert prioritized[5].score == 99
 }
 
-test "cli repository-only excludes workflow rules that only set repository scope" {
+test "cli repository-only includes findings whose scope is repository" {
     let wf = Diagnostic.new(
         "prefer-ruff-format-over-black",
         .Warning,
@@ -120,7 +120,7 @@ test "cli repository-only excludes workflow rules that only set repository scope
         "workflow",
     )
     wf.scope = .Some(.Repository)
-    assert !cli_scope_included(wf, false, true)
+    assert cli_scope_included(wf, false, true)
 
     let repo = Diagnostic.new(
         "prefer-ruff-format-over-black",

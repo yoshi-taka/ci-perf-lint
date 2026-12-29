@@ -1,0 +1,368 @@
+namespace actions_performance_lint
+
+// Focused port of v1.7.0 test/remediation-checks.test.ts and the
+// computeImpliedChecks cases from test/repository-propagation.test.ts.
+
+fn rm_test_rule(id: str, implied: Vec<str>) -> RuleMeta {
+    let meta = RuleMeta.new(id, .Suggestion, .High, "docs/rules/${id}.md")
+    meta.implied_checks = implied.clone()
+    meta
+}
+
+fn rm_test_diag(rule_id: str, workflow: str, score: u64) -> Diagnostic {
+    let location = SourceLocation.new(workflow, 1, 1)
+    let finding = Diagnostic.new(rule_id, .Warning, workflow, location, "test finding")
+    finding.docs_path = "docs/rules/${rule_id}.md".clone()
+    finding.message = "test finding"
+    finding.why = "test"
+    finding.suggestion = "fix it"
+    finding.measurement_hint = "measure"
+    finding.ai_handoff = "handoff"
+    finding.score = score
+    finding
+}
+
+fn rm_test_rules_abc() -> Vec<RuleMeta> {
+    let rules: Vec<RuleMeta> = Vec.new()
+    rules.push(rm_test_rule("rule-a", ["rule-b"].to_vec()))
+    rules.push(rm_test_rule("rule-b", ["rule-c"].to_vec()))
+    rules.push(rm_test_rule("rule-c", Vec.new()))
+    rules.push(rm_test_rule("rule-no-implied", Vec.new()))
+    rules
+}
+
+test "remediation-checks: buildInferenceGraph returns empty maps for rules without impliedChecks" {
+    let rules: Vec<RuleMeta> = Vec.new()
+    rules.push(rm_test_rule("rule-a", Vec.new()))
+    rules.push(rm_test_rule("rule-b", Vec.new()))
+    let graph = build_inference_graph(rules)
+    assert graph.forwards.len() == 0
+    assert graph.reverse.len() == 0
+    assert graph.transitive_forwards.len() == 0
+}
+
+test "remediation-checks: buildInferenceGraph builds forward and reverse maps" {
+    let rules: Vec<RuleMeta> = Vec.new()
+    rules.push(rm_test_rule("rule-a", ["rule-b", "rule-c"].to_vec()))
+    rules.push(rm_test_rule("rule-b", ["rule-c"].to_vec()))
+    let graph = build_inference_graph(rules)
+
+    let forwards_a = graph.forwards.get("rule-a") ?? Vec.new()
+    assert forwards_a == ["rule-b", "rule-c"]
+    let forwards_b = graph.forwards.get("rule-b") ?? Vec.new()
+    assert forwards_b == ["rule-c"]
+    let reverse_c = graph.reverse.get("rule-c") ?? Vec.new()
+    assert reverse_c == ["rule-a", "rule-b"]
+    let reverse_b = graph.reverse.get("rule-b") ?? Vec.new()
+    assert reverse_b == ["rule-a"]
+
+    let transitive_a = graph.transitive_forwards.get("rule-a") ?? Set.new()
+    assert transitive_a.len() == 2
+    assert transitive_a.contains("rule-b")
+    assert transitive_a.contains("rule-c")
+}
+
+test "remediation-checks: buildInferenceGraph handles circular implied checks" {
+    let rules: Vec<RuleMeta> = Vec.new()
+    rules.push(rm_test_rule("rule-a", ["rule-b"].to_vec()))
+    rules.push(rm_test_rule("rule-b", ["rule-a"].to_vec()))
+    let graph = build_inference_graph(rules)
+
+    let fa = graph.forwards.get("rule-a") ?? Vec.new()
+    assert fa == ["rule-b"]
+    let fb = graph.forwards.get("rule-b") ?? Vec.new()
+    assert fb == ["rule-a"]
+    let ra = graph.reverse.get("rule-a") ?? Vec.new()
+    assert ra == ["rule-b"]
+    let rb = graph.reverse.get("rule-b") ?? Vec.new()
+    assert rb == ["rule-a"]
+
+    let ta = graph.transitive_forwards.get("rule-a") ?? Set.new()
+    assert ta.len() == 1
+    assert ta.contains("rule-b")
+    assert !ta.contains("rule-a")
+}
+
+test "remediation-checks: buildInferenceGraph handles nonexistent implied rule" {
+    let rules: Vec<RuleMeta> = Vec.new()
+    rules.push(rm_test_rule("rule-a", ["nonexistent"].to_vec()))
+    let graph = build_inference_graph(rules)
+    let fa = graph.forwards.get("rule-a") ?? Vec.new()
+    assert fa == ["nonexistent"]
+    let rn = graph.reverse.get("nonexistent") ?? Vec.new()
+    assert rn == ["rule-a"]
+}
+
+test "remediation-checks: buildInferenceGraph includes non-ordering implications and preserves duplicate edges" {
+    let rule = RuleMeta.new("rule-a", .Suggestion, .High, "docs/rules/rule-a.md")
+    rule.implied_checks = ["rule-b", "rule-b"].to_vec()
+    rule.implications.push(RuleImplication {
+        kind: .SemanticImplies,
+        source: "rule-a",
+        target: "rule-c",
+    })
+    rule.implications.push(RuleImplication {
+        kind: .RemediationHints,
+        source: "rule-a",
+        target: "rule-d",
+    })
+    rule.implications.push(RuleImplication {
+        kind: .Ordering,
+        source: "rule-a",
+        target: "rule-e",
+    })
+    let rules: Vec<RuleMeta> = Vec.new()
+    rules.push(rule)
+    let graph = build_inference_graph(rules)
+    let forwards = graph.forwards.get("rule-a") ?? Vec.new()
+    assert forwards == ["rule-b", "rule-b", "rule-c", "rule-d"]
+    let reverse_b = graph.reverse.get("rule-b") ?? Vec.new()
+    assert reverse_b == ["rule-a", "rule-a"]
+}
+
+test "remediation-checks: detectImplicationDrift returns empty when source did not fire" {
+    let rules: Vec<RuleMeta> = Vec.new()
+    rules.push(rm_test_rule("rule-a", ["rule-b"].to_vec()))
+    let graph = build_inference_graph(rules)
+    let fired = Set.new()
+    let evaluated = Set.new()
+    let _ = evaluated.insert("rule-a")
+    let warnings = detect_implication_drift(fired, evaluated, graph)
+    assert warnings.len() == 0
+}
+
+test "remediation-checks: detectImplicationDrift returns empty when implied rule also fired" {
+    let rules: Vec<RuleMeta> = Vec.new()
+    rules.push(rm_test_rule("rule-a", ["rule-b"].to_vec()))
+    let graph = build_inference_graph(rules)
+    let fired = Set.new()
+    let _ = fired.insert("rule-a")
+    let _ = fired.insert("rule-b")
+    let evaluated = Set.new()
+    let _ = evaluated.insert("rule-a")
+    let _ = evaluated.insert("rule-b")
+    let warnings = detect_implication_drift(fired, evaluated, graph)
+    assert warnings.len() == 0
+}
+
+test "remediation-checks: detectImplicationDrift warns when evaluated implied rule did not fire" {
+    let rules: Vec<RuleMeta> = Vec.new()
+    rules.push(rm_test_rule("rule-a", ["rule-b"].to_vec()))
+    let graph = build_inference_graph(rules)
+    let fired = Set.new()
+    let _ = fired.insert("rule-a")
+    let evaluated = Set.new()
+    let _ = evaluated.insert("rule-a")
+    let _ = evaluated.insert("rule-b")
+    let warnings = detect_implication_drift(fired, evaluated, graph)
+    assert warnings.len() == 1
+    assert warnings[0].kind == .RemediationDrift
+    assert warnings[0].source == "rule-engine"
+    assert warnings[0].message.contains("implied")
+    assert warnings[0].message.contains("rule-b")
+    assert warnings[0].message
+        == "Rule rule-a fired but implied rule rule-b produced no findings — possible semantic drift or rule configuration mismatch."
+}
+
+test "remediation-checks: detectImplicationDrift warns when implied rule was not evaluated" {
+    let rules: Vec<RuleMeta> = Vec.new()
+    rules.push(rm_test_rule("rule-a", ["rule-b"].to_vec()))
+    let graph = build_inference_graph(rules)
+    let fired = Set.new()
+    let _ = fired.insert("rule-a")
+    let evaluated = Set.new()
+    let _ = evaluated.insert("rule-a")
+    let warnings = detect_implication_drift(fired, evaluated, graph)
+    assert warnings.len() == 1
+    assert warnings[0].message.contains("not evaluated")
+    assert warnings[0].message
+        == "Rule rule-a fired but implied rule rule-b was not evaluated — the implication may be stale or the target rule may be gated by unmet required features."
+}
+
+test "remediation-checks: detectImplicationDrift returns multiple warnings for multiple implications" {
+    let rules: Vec<RuleMeta> = Vec.new()
+    rules.push(rm_test_rule("rule-a", ["rule-b", "rule-c"].to_vec()))
+    let graph = build_inference_graph(rules)
+    let fired = Set.new()
+    let _ = fired.insert("rule-a")
+    let evaluated = Set.new()
+    let _ = evaluated.insert("rule-a")
+    let _ = evaluated.insert("rule-b")
+    let _ = evaluated.insert("rule-c")
+    let warnings = detect_implication_drift(fired, evaluated, graph)
+    assert warnings.len() == 2
+}
+
+test "remediation-checks: detectImplicationDrift reports direct then sorted indirect edges" {
+    let rules: Vec<RuleMeta> = Vec.new()
+    rules.push(rm_test_rule("rule-a", ["rule-c"].to_vec()))
+    rules.push(rm_test_rule("rule-c", ["rule-b"].to_vec()))
+    let graph = build_inference_graph(rules)
+    let fired = Set.new()
+    let _ = fired.insert("rule-a")
+    let evaluated = Set.new()
+    let _ = evaluated.insert("rule-a")
+    let _ = evaluated.insert("rule-b")
+    let _ = evaluated.insert("rule-c")
+    let warnings = detect_implication_drift(fired, evaluated, graph)
+    assert warnings.len() == 2
+    assert warnings[0].message.contains("rule-c")
+    assert warnings[1].message.contains("rule-a fired but implied rule rule-b")
+}
+
+test "remediation-checks: inference graph reverse and forwards stay consistent" {
+    let rules: Vec<RuleMeta> = Vec.new()
+    rules.push(rm_test_rule("rule-a", ["rule-b", "rule-c"].to_vec()))
+    rules.push(rm_test_rule("rule-b", ["rule-d"].to_vec()))
+    rules.push(rm_test_rule("rule-c", ["rule-d"].to_vec()))
+    let graph = build_inference_graph(rules)
+
+    let sources: Vec<str> = Vec.new()
+    graph.forwards.for_each { source, _ => sources.push(source.clone()) }
+    for source in sources {
+        let implied = graph.forwards.get(source.clone()) ?? Vec.new()
+        for target in implied {
+            let rev = graph.reverse.get(target.clone()) ?? Vec.new()
+            assert rev.contains(source)
+        }
+    }
+    let reverse_keys: Vec<str> = Vec.new()
+    graph.reverse.for_each { target, _ => reverse_keys.push(target.clone()) }
+    for target in reverse_keys {
+        let rev_sources = graph.reverse.get(target.clone()) ?? Vec.new()
+        for source in rev_sources {
+            let fwd = graph.forwards.get(source.clone()) ?? Vec.new()
+            assert fwd.contains(target)
+        }
+    }
+}
+
+test "remediation-checks: computeImpliedChecks returns implied checks including transitive" {
+    let findings: Vec<Diagnostic> = Vec.new()
+    findings.push(rm_test_diag("rule-a", "wf.yml", 50))
+    let checks = compute_implied_checks(rm_test_rules_abc(), findings)
+    assert checks.len() == 2
+    let pair_keys: Vec<str> = Vec.new()
+    for check in checks {
+        pair_keys.push("${check.source_rule_id}->${check.implied_rule_id}")
+    }
+    pair_keys.sort()
+    assert pair_keys == ["rule-a->rule-b", "rule-a->rule-c"]
+}
+
+test "remediation-checks: computeImpliedChecks returns empty for findings without impliedChecks" {
+    let findings: Vec<Diagnostic> = Vec.new()
+    findings.push(rm_test_diag("rule-no-implied", "wf.yml", 50))
+    let checks = compute_implied_checks(rm_test_rules_abc(), findings)
+    assert checks.len() == 0
+}
+
+test "remediation-checks: computeImpliedChecks deduplicates repeated source->implied pairs" {
+    let findings: Vec<Diagnostic> = Vec.new()
+    findings.push(rm_test_diag("rule-a", "wf1.yml", 50))
+    findings.push(rm_test_diag("rule-a", "wf2.yml", 50))
+    let checks = compute_implied_checks(rm_test_rules_abc(), findings)
+    let count: u64 = 0
+    for check in checks {
+        if check.source_rule_id == "rule-a" && check.implied_rule_id == "rule-b" {
+            count += 1
+        }
+    }
+    assert count == 1
+}
+
+test "remediation-checks: computeImpliedChecks chains implied checks across rules" {
+    let findings: Vec<Diagnostic> = Vec.new()
+    findings.push(rm_test_diag("rule-a", "wf.yml", 50))
+    let checks = compute_implied_checks(rm_test_rules_abc(), findings)
+    let has_b = false
+    let has_c = false
+    for check in checks {
+        if check.implied_rule_id == "rule-b" {
+            has_b = true
+        }
+        if check.implied_rule_id == "rule-c" {
+            has_c = true
+        }
+    }
+    assert has_b
+    assert has_c
+
+    let findings_b: Vec<Diagnostic> = Vec.new()
+    findings_b.push(rm_test_diag("rule-b", "wf.yml", 50))
+    let checks_b = compute_implied_checks(rm_test_rules_abc(), findings_b)
+    let has_b_to_c = false
+    for check in checks_b {
+        if check.source_rule_id == "rule-b" && check.implied_rule_id == "rule-c" {
+            has_b_to_c = true
+        }
+    }
+    assert has_b_to_c
+}
+
+test "remediation-checks: computeImpliedChecks mentions already-present findings in reason" {
+    let findings: Vec<Diagnostic> = Vec.new()
+    findings.push(rm_test_diag("rule-a", "wf.yml", 50))
+    findings.push(rm_test_diag("rule-b", "wf.yml", 50))
+    let checks = compute_implied_checks(rm_test_rules_abc(), findings)
+    let a_to_b = ImpliedCheck {
+        source_rule_id: "",
+        implied_rule_id: "",
+        reason: "",
+    }
+    let found = false
+    for check in checks {
+        if check.source_rule_id == "rule-a" && check.implied_rule_id == "rule-b" {
+            a_to_b = check.clone()
+            found = true
+        }
+    }
+    assert found
+    assert a_to_b.reason.contains("existing")
+}
+
+test "remediation-checks: computeImpliedChecks uses exact direct and transitive reason text with docs" {
+    let findings: Vec<Diagnostic> = Vec.new()
+    findings.push(rm_test_diag("rule-a", "wf.yml", 50))
+    let checks = compute_implied_checks(rm_test_rules_abc(), findings)
+    assert checks.len() == 2
+    assert checks[0].implied_rule_id == "rule-b"
+    assert checks[0].reason
+        == "After fixing rule-a, validate rule-b to ensure remediation stability (docs/rules/rule-b.md)"
+    assert checks[1].implied_rule_id == "rule-c"
+    assert checks[1].reason
+        == "After fixing rule-a, consider checking rule-c via rule-b (docs/rules/rule-c.md)"
+}
+
+test "remediation-checks: computeImpliedChecks ignores typed implications and omits empty docsPath" {
+    let rule_a = RuleMeta.new("rule-a", .Warning, .High, "")
+    rule_a.implications.push(RuleImplication {
+        kind: .SemanticImplies,
+        source: "rule-a",
+        target: "rule-b",
+    })
+    let rule_b = RuleMeta.new("rule-b", .Suggestion, .Medium, "")
+    rule_b.implied_checks = ["rule-c"].to_vec()
+    let rule_c = RuleMeta.new("rule-c", .Suggestion, .Medium, "")
+    let rules: Vec<RuleMeta> = Vec.new()
+    rules.push(rule_a)
+    rules.push(rule_b)
+    rules.push(rule_c)
+
+    let findings: Vec<Diagnostic> = Vec.new()
+    findings.push(rm_test_diag("rule-a", "wf.yml", 50))
+    assert compute_implied_checks(rules, findings).len() == 0
+
+    let findings_b: Vec<Diagnostic> = Vec.new()
+    findings_b.push(rm_test_diag("rule-b", "wf.yml", 50))
+    let checks_b = compute_implied_checks(rules, findings_b)
+    assert checks_b.len() == 1
+    assert checks_b[0].reason
+        == "After fixing rule-b, validate rule-c to ensure remediation stability"
+}
+
+test "remediation-checks: computeRegisteredImpliedChecks runs against the registry" {
+    let findings: Vec<Diagnostic> = Vec.new()
+    findings.push(rm_test_diag("not-a-registered-rule", "wf.yml", 50))
+    assert compute_registered_implied_checks(findings).len() == 0
+}

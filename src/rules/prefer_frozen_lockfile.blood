@@ -1,9 +1,8 @@
 namespace actions_performance_lint
 
-// Port of src/rules/prefer-frozen-lockfile.ts. The async scan-context
-// branches (.npmrc / package.json / .yarnrc.yml reads) are not ported; like the
-// TS rule without a scan, pnpm's npmrc check is skipped and Yarn assumes an
-// unknown version with no config file.
+// Port of src/rules/prefer-frozen-lockfile.ts, including scan-context
+// branches for pnpm lock/.npmrc resolution and Yarn packageManager/
+// .yarnrc.yml immutable-default detection.
 
 pub fn prefer_frozen_lockfile_meta() -> RuleMeta {
     let m = RuleMeta.new(
@@ -194,6 +193,107 @@ fn pfl_npmrc_frozen(text: str) -> Option<bool> {
     result
 }
 
+fn pfl_relative(dir: str, leaf: str) -> str {
+    if dir == "." || dir.len() == 0 {
+        leaf.clone()
+    } else {
+        mbc_posix_join(dir, leaf)
+    }
+}
+
+fn pfl_scan_has(scan: RepositoryScanContext, path: str) -> bool {
+    scan.cached_has(path) || scan.cached_has_text(path)
+}
+
+fn pfl_scan_text(scan: RepositoryScanContext, path: str) -> Option<str> {
+    scan.cached_text(path)
+}
+
+fn pfl_pnpm_suppresses(scan: RepositoryScanContext, cwd: Option<str>) -> bool {
+    let .Some(dir) = cwd else { return false }
+    let in_cwd = dir == "." || dir.len() == 0
+    let npmrc_path = pfl_relative(dir, ".npmrc")
+    let npmrc_text: Option<str> = if pfl_scan_has(scan, npmrc_path) {
+        pfl_scan_text(scan, npmrc_path)
+    } else {
+        .None
+    }
+    let root_npmrc_text: Option<str> = if in_cwd {
+        .None
+    } else if pfl_scan_has(scan, ".npmrc") {
+        pfl_scan_text(scan, ".npmrc")
+    } else {
+        .None
+    }
+    let configured: Option<bool> = match pfl_npmrc_frozen(npmrc_text ?? "") {
+        .Some(value) => .Some(value),
+        .None => pfl_npmrc_frozen(root_npmrc_text ?? "")
+    }
+    let lock_path = pfl_relative(dir, "pnpm-lock.yaml")
+    let lock_in_cwd = pfl_scan_has(scan, lock_path)
+    let root_workspace = pfl_scan_has(scan, "pnpm-workspace.yaml")
+    let root_lock = pfl_scan_has(scan, "pnpm-lock.yaml")
+    let has_lock = lock_in_cwd || (root_workspace && root_lock)
+    configured != .Some(false) && has_lock
+}
+
+fn pfl_yarn_major(spec: str) -> Option<u64> {
+    if !spec.starts_with("yarn@") {
+        return .None
+    }
+    let rest = spec[5..]
+    let mut_end: u64 = 0
+    while mut_end < rest.len() {
+        let b = rest.byte(mut_end)
+        if b >= 48 && b <= 57 {
+            mut_end += 1
+        } else {
+            break
+        }
+    }
+    if mut_end == 0 {
+        return .None
+    }
+    let digits = rest[..mut_end].clone()
+    let major = std.num.parse_u64(digits) ?? { return .None }
+    .Some(major)
+}
+
+fn pfl_yarn_major_from_package_json(
+    scan: RepositoryScanContext,
+    dir: str,
+) -> Option<u64> {
+    let path = pfl_relative(dir, "package.json")
+    let value: Option<YamlValue> = match scan.cached_package_json(path) {
+        .Some(v) => .Some(v),
+        .None => match scan.cached_text(path) {
+            .Some(text) => parse_package_json_object_text(text),
+            .None => .None
+        }
+    }
+    let .Some(pkg) = value else { return .None }
+    match pkg.get("packageManager") {
+        .Some(.Str(spec)) => pfl_yarn_major(spec),
+        _ => .None
+    }
+}
+
+fn pfl_yarnrc_disables_immutable(text: str) -> bool {
+    for raw_line in text.split("\n") {
+        let trimmed = raw_line.trim().clone()
+        if trimmed.starts_with("enableImmutableInstalls") {
+            let rest = trimmed["enableImmutableInstalls".len()..].trim().clone()
+            if rest.starts_with(":") {
+                let value = rest[1..].trim().clone()
+                if value == "false" {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
 pub fn check_prefer_frozen_lockfile(workflow: WorkflowDocument) -> Vec<Diagnostic> {
     check_prefer_frozen_lockfile_inner(workflow, RuleContext.new())
 }
@@ -357,47 +457,9 @@ fn check_prefer_frozen_lockfile_inner(
             {
                 match context.scan_context {
                     .Some(scan) => {
-                                match cwd {
-                                    .Some(dir) => {
-                                        let in_cwd = dir == "." || dir.len() == 0
-                                        let npmrc_path = if in_cwd { ".npmrc" } else { "${dir}/.npmrc".clone() };
-                                        let npmrc_text: Option<str> = if scan.cached_has(npmrc_path)
-                                            || scan.cached_text(npmrc_path).is_some()
-                                        {
-                                            scan.cached_text(npmrc_path)
-                                        } else {
-                                            .None
-                                        };
-                                        let root_text: Option<str> = if in_cwd {
-                                            .None
-                                        } else if scan.cached_has(".npmrc")
-                                            || scan.cached_text(".npmrc").is_some()
-                                        {
-                                            scan.cached_text(".npmrc")
-                                        } else {
-                                            .None
-                                        };
-                                        let configured: Option<bool> = match npmrc_text {
-                                            .Some(t) => pfl_npmrc_frozen(t),
-                                            .None => match root_text {
-                                                .Some(t) => pfl_npmrc_frozen(t),
-                                                .None => .None
-                                            }
-                                        };
-                                        let lock_path = if in_cwd { "pnpm-lock.yaml" } else { "${dir}/pnpm-lock.yaml".clone() };
-                                        let lock_in_cwd = scan.cached_has(lock_path)
-                                            || scan.cached_text(lock_path).is_some();
-                                        let root_workspace = scan.cached_has("pnpm-workspace.yaml")
-                                            || scan.cached_text("pnpm-workspace.yaml").is_some();
-                                        let root_lock = scan.cached_has("pnpm-lock.yaml")
-                                            || scan.cached_text("pnpm-lock.yaml").is_some();
-                                        let has_lock = lock_in_cwd || (root_workspace && root_lock);
-                                        if configured != .Some(false) && has_lock {
-                                            pnpm_suppressed = true
-                                        }
-                                    }
-                                    .None => {}
-                                }
+                        if pfl_pnpm_suppresses(scan, cwd) {
+                            pnpm_suppressed = true
+                        }
                     }
                     .None => {}
                 }
@@ -407,13 +469,41 @@ fn check_prefer_frozen_lockfile_inner(
             }
 
             if manager == "yarn" && frozen is .None && immutable is .None {
-                let major: Option<str> = .None
+                let major: Option<u64> = .None
                 let yarnrc_present = false
+                let yarnrc_text: Option<str> = .None
+                match context.scan_context {
+                    .Some(scan) => {
+                        match cwd {
+                            .Some(dir) => {
+                                match pfl_yarn_major_from_package_json(scan, dir) {
+                                    .Some(value) => {
+                                        major = .Some(value)
+                                    }
+                                    .None => {}
+                                }
+                                let yarnrc_path = pfl_relative(dir, ".yarnrc.yml")
+                                if pfl_scan_has(scan, yarnrc_path) {
+                                    yarnrc_present = true
+                                    yarnrc_text = pfl_scan_text(scan, yarnrc_path)
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                    .None => {}
+                }
                 let immutable_disabled = pfl_disabled(
                     command_env.get("YARN_ENABLE_IMMUTABLE_INSTALLS") ?? .Null,
-                ) || yarnrc_present
-                // With a scan, a modern Yarn or a .yarnrc.yml would suppress
-                // here; without one, only an unknown major remains.
+                ) || pfl_yarnrc_disables_immutable(yarnrc_text ?? "")
+                let modern_default = (match major {
+                    .Some(value) => value >= 2,
+                    .None => false
+                }) || yarnrc_present
+                if !immutable_disabled && ci_enabled && modern_default {
+                    continue
+                }
+                // Unknown Yarn version may be modern and immutable by default.
                 if major is .None && !immutable_disabled {
                     continue
                 }

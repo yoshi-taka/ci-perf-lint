@@ -3,6 +3,79 @@
 Port of the TypeScript linter into `blood/src/*.blood`, one TS module per Blood
 file. `blood check` and `blood test` must stay green after every slice.
 
+## Verification snapshot (2026-12-29, final parity pass)
+
+- Closed workspace parity gaps:
+  - Full TypeScript-compatible workspace manifest discovery in
+    `RepositoryScanContext` (package.json arrays/objects, `pnpm-workspace.yaml`,
+    brace alternatives, `*`/`**`, exclusions, directory-only exclusions,
+    broad-ignore traversal, symlinks/outside-repo checks, warnings, caching).
+  - Workspace-aware ESLint concurrency, oxlint type-check/TSRS, Vitest/TypeScript
+    milestones, Node-run compatibility, Jest/TypeScript signals, source-package
+    references, and shared package.json member locations.
+  - Full static Python metadata parser (multiline arrays, quoted/dotted keys,
+    escapes, Hatch/PDM settings, managed/project/requires-python) plus Python
+    workspace discovery and scoped Ruff/Black/isort, Python version,
+    Hatch/PDM, and PDM workflow adoption signals.
+- Aligned CLI/output edge behavior: strict JSON package parsing and warnings,
+  parse-error warning detail/caret, YAML duplicate-key errors and parser limits,
+  JSON findings-only/full trailing newlines and property order, `--top` JS number
+  semantics, actual-cwd target paths, timing output labels/presence, workspace
+  warning merge order, and repository-only scope filtering.
+- Differential verification (Blood 0.0.25 vs TS `9219b1a`):
+  - 636/636 fixtures exact normalized full JSON reports in strict,
+    exploratory, workflow-only, repository-only, shared-diagnostics,
+    private/public visibility, findings-only, top-1 and show-all variants.
+  - 3,816/3,816 text/markdown/handoff format runs exact; 734/734 direct
+    workflow/config target + show-workflows runs exact; all workspace
+    scenarios (ESLint/oxlint/Vitest/Python/Ruff/Hatch/PDM/symlink/reporter-135)
+    exact; 77/77 CLI arg/option/error cases and 4,452/4,452
+    scope/exit-code checks match (normalized for the three Blood-only rules;
+    expected `--version` string difference 1.8.0 vs 1.7.0).
+  - `parity.ts --cli --golden`: 732 matched, 1 mismatched (`--version`
+    1.7.0 vs 1.8.0), 0 errors.
+  - `blood test`: 1755 passed / 0 failed (including new Python metadata tests);
+    `scripts/check-blood.sh all`: check ok + 0 lint findings; site build
+    (367 pages, 362 rules, 5731 links) + 18 site tests pass.
+- Deliberate internal differences: `CI_PERF_LINT_TIMINGS` exposes the key
+  labels/presence (`analyzeRepository`, `show-workflows`, `runCli`) but not every
+  TS internal phase line; `CI_PERF_LINT_DUMP_STATE` keeps the protocol-compatible
+  state line with reduced internal dump detail. TS's crash on an invalid
+  workspaces object whose `packages` is a string is handled as empty instead of
+  reproducing a collector-error.
+
+## Verification snapshot (2026-12-29)
+
+- Ported the full CLI report pipeline: finding aggregation and cross-workflow
+  grouping, AI handoff generation, complete sanitized JSON report schema,
+  remediation stability checks, propagation clusters, shared diagnostics,
+  measure-completeness/abstention tracking, analysis warnings, workflow
+  summaries, and ISO scan timestamps. Added end-to-end report pipeline tests
+  covering aggregation, full JSON, warnings, workspaces, GitLab includes, and
+  composite-action edit origins.
+- Restored CLI target resolution and nested-workspace analysis: direct workflow
+  directories/files, `.github`/`.depot`/`.avrea` roots, `.gitlab-ci.yml` files,
+  Buildkite directories/files with pipeline filtering, CircleCI configs, and
+  workspace parents that analyze child repositories with prefixed paths/edits.
+- Ported GitLab CI local include discovery and include-context preparation
+  (local/root-relative includes, cycles, traversal/symlink safety, conditional
+  or external include warnings, duplicate/extends job filtering).
+- Closed rule evidence gaps: `.cargo/config(.toml)` frontend-parallelism
+  evidence for nightly Rust, Makefile recipe chains, Yarn/`.yarnrc.yml` and
+  pnpm/`.npmrc` flows, Gradle build-cache scan context, and stacked-diff
+  enrichment for ungated heavy jobs. Preload `.yarnrc.yml` and
+  `.cargo/config(.toml)` with repository scan text.
+- Restored composite-action suggested edit origins so `--fix`/`--diff` target
+  the action file and offsets, and matched GitLab fingerprint hashing to the
+  TS NUL-joined SHA-256 formula.
+- Verification: `blood check --all-errors` ok; `blood lint` 0 findings;
+  `blood test` 1749 passed / 0 failed; site build (367 pages, 362 rules,
+  5731 links) and site tests (18 passed) ok; release binary smoke checks
+  for report JSON, workspace analysis, GitLab includes, colors/OSC8,
+  `NO_COLOR`, fix/diff, parser warnings, and debug state.
+- Historical snapshots below are retained as history; where they mention
+  deferred report-pipeline or rule branches, this snapshot supersedes them.
+
 ## Verification snapshot (2026-12-28)
 
 - Closed remaining parity gaps: full Vue/Svelte/Astro SFC extraction/template
@@ -181,8 +254,8 @@ file. `blood check` and `blood test` must stay green after every slice.
   outdated-setup-action-without-cache, redundant-manual-cache-with-setup-action,
   and scheduled-heavy-workflow-without-throttling. Native package signals,
   Gemfile-derived Rails/Ruby versions, Husky hook command counts, and
-  reusable-workflow graph wiring are collected in CLI scans. Remaining
-  rules/evidence layers stay in TS; source audit is Blood-native.
+  reusable-workflow graph wiring are collected in CLI scans. Source audit is
+  Blood-native.
 - Output: `reporters_text`, `reporters_json`, `reporters_github`,
   `reporters_gitlab`, `reporters_fingerprint`, `reporters_sarif`,
   `reporters_markdown`, `reporters_handoff`, plus CLI option parsing
@@ -589,12 +662,12 @@ All 188 GHA-applicable workflow rule ids are now registered and runnable on the
 GitHub Actions path. All 21 `scope: all` workflow rules now also have
 Buildkite/CircleCI/GitLab branches ported (GHA + cross-CI).
 
-Ported but with documented partial paths: `missing-make-j-flag` (Makefile
-recipe-chain evidence deferred), `prefer-frozen-lockfile` Yarn scan-context
-branch and `missing-gradle-build-cache` scan-context branches are simplified on
-GHA as documented in code, `ungated-heavy-job` (stacked-diff enrichment
-deferred), and remaining repository precedent/consensus enrichments on rules
-outside the wired set.
+Former documented partial paths were completed on 2026-12-29:
+`missing-make-j-flag` Makefile recipe-chain evidence, `prefer-frozen-lockfile`
+Yarn/`.yarnrc.yml` and pnpm/`.npmrc` scan-context flows,
+`missing-gradle-build-cache` scan-context branches, `ungated-heavy-job`
+stacked-diff enrichment, and `consider-rust-nightly-parallel-frontend`
+`.cargo/config(.toml)` evidence.
 
 Other CI (`buildkite` 8, `circleci` 8, `gitlab-ci` 1) are ported with the
 residual model edges listed below: GitLab 1/1, Buildkite 5/5
@@ -604,16 +677,12 @@ Buildkite-specific rule files plus all 3 Buildkite general rules
 `consider-faster-ci-provider` for CircleCI jobs. All 83 `circleci-*` and 18
 `buildkite-*` fixtures match TS in full mode. All registered repository
 diagnostics are now ported; source audit is Blood-native (token parser,
-scope-aware snapshots, SFC scripts, JSX props) with optional gaps recorded in
-`docs/internal/source-audit-port-gap-2026-12-27.md`.
+scope-aware snapshots, SFC scripts, JSX props).
 
 ## Next
 
-1. Optional residual model edges: CircleCI Docker orb parameter evidence in
-   repository diagnostics, and non-relative tsconfig/workspace barrel resolution
-   (see `docs/internal/source-audit-port-gap-2026-12-27.md`). CircleCI/Buildkite
-   matrix/expression/orb boundary model gaps were closed beyond TS parity;
-   unresolved orbs remain opaque as in TS.
+1. CircleCI/Buildkite matrix/expression/orb boundary model behavior remains
+   aligned with TS behavior; unresolved orbs remain opaque as in TS.
 2. Packaging targets are the per-platform native CI binaries (Linux x86_64,
    Linux arm64, Windows x86_64; macOS arm64 opt-in) plus signing. Cross-compiling
    from one host is not a requirement; optional `TARGET` builds need an

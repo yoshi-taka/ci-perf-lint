@@ -177,8 +177,6 @@ jobs:
             platform: linux-x64
           - runner: ubuntu-24.04-arm
             platform: linux-arm64
-          - runner: macos-latest
-            platform: darwin-arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
@@ -186,10 +184,6 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       PLATFORM: ${{ matrix.platform }}
     steps:
-      - name: Disable Spotlight indexing (macOS)
-        if: runner.os == 'macOS'
-        run: sudo mdutil -a -i off
-
       - name: Enable Git parallel checkout
         run: git config --global checkout.workers 0
 
@@ -265,6 +259,134 @@ jobs:
         with:
           name: ci-perf-lint-${{ matrix.platform }}
           path: dist/npm-bin/${{ matrix.platform }}/ci-perf-lint-${{ matrix.platform }}
+          archive: false
+          retention-days: 1
+          if-no-files-found: error
+
+  build-darwin:
+    name: Build npm binary (darwin-arm64 Zig cross)
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_VERSION: "0.0.25"
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Enable Git parallel checkout
+        run: git config --global checkout.workers 0
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        if: needs.prepare.outputs.changed == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Apply publish version
+        if: needs.prepare.outputs.changed == 'true'
+        shell: bash
+        run: node scripts/release-version.mjs set "$VERSION"
+
+      - name: Cache Blood toolchain
+        uses: yoshi-taka/fast-cache-action@v0.4.1
+        with:
+          path: ~/.blood
+          key: publish-blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}
+
+      - name: Cache Blood compiler cache
+        uses: yoshi-taka/fast-cache-action@v0.4.1
+        with:
+          path: |
+            ~/.cache/blood/objs
+            ~/.cache/blood/v1/pkgs
+          key: publish-blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-${{ github.sha }}
+          restore-keys: |
+            publish-blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-
+            publish-blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-
+            blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-
+
+      - name: Install Blood
+        run: |
+          if [ ! -x "$HOME/.blood/bin/blood" ]; then
+            curl --fail --location --silent --show-error \
+              --retry 4 --retry-delay 2 --retry-max-time 120 \
+              --connect-timeout 15 --max-time 120 \
+              "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" \
+              --output "$RUNNER_TEMP/install-blood.sh"
+            sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
+          fi
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Fetch Blood packages
+        run: blood pkg fetch
+
+      - name: Install Zig
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/zig.tar.xz"
+          curl --fail --location --silent --show-error \
+            --retry 4 --retry-delay 2 --retry-max-time 120 \
+            --connect-timeout 15 --max-time 180 \
+            "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz" \
+            --output "$archive"
+          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  $archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/zig"
+          tar -xJf "$archive" -C "$RUNNER_TEMP/zig" --strip-components=1
+          "$RUNNER_TEMP/zig/zig" version
+
+      - name: Create Zig clang wrapper
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/zig-cc"
+          cat > "$RUNNER_TEMP/zig-cc/clang" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          args=()
+          skip_next=0
+          for arg in "$@"; do
+            if [ "$skip_next" = 1 ]; then
+              skip_next=0
+              continue
+            fi
+            case "$arg" in
+              --target=*apple-macos*|-target=*apple-macos*) ;;
+              --target|-target) skip_next=1 ;;
+              -mcpu=apple-*) args+=("-mcpu=apple_${arg#-mcpu=apple-}") ;;
+              --) ;;
+              *) args+=("$arg") ;;
+            esac
+          done
+          exec "$RUNNER_TEMP/zig/zig" cc -target aarch64-macos -mmacosx-version-min=15.0 "${args[@]}"
+          EOF
+          chmod +x "$RUNNER_TEMP/zig-cc/clang"
+          "$RUNNER_TEMP/zig-cc/clang" --version | head -n 3
+
+      - name: Build release binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/npm-bin/darwin-arm64
+          BLOOD_CC="$RUNNER_TEMP/zig-cc/clang" \
+            blood build --release --lto full --strip-blame --target macos-arm64 \
+              -o dist/npm-bin/darwin-arm64/ci-perf-lint-darwin-arm64
+
+      - name: Verify binary architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="dist/npm-bin/darwin-arm64/ci-perf-lint-darwin-arm64"
+          file "$bin"
+          file "$bin" | grep -q "Mach-O 64-bit arm64"
+
+      - name: Upload npm binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-perf-lint-darwin-arm64
+          path: dist/npm-bin/darwin-arm64/ci-perf-lint-darwin-arm64
           archive: false
           retention-days: 1
           if-no-files-found: error
@@ -564,6 +686,7 @@ jobs:
     needs:
       - prepare
       - build-unix
+      - build-darwin
       - build-windows
       - build-windows-arm
     runs-on: ubuntu-24.04

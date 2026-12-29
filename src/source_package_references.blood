@@ -806,9 +806,12 @@ pub fn source_package_references_new(
             value,
         })
     }
-    let mut_workspace_paths = source_package_discover_workspace_paths(mut mut_loader, scan, manifests)
-    if mut_workspace_paths.len() <= 1 && scan.workspace_manifests.len() > 0 {
-        mut_workspace_paths = scan.workspace_manifests.clone()
+    let mut_workspace_paths = if scan.workspace_manifests_ready
+        || scan.workspace_manifests.len() > 0
+    {
+        ws_package_manifest_paths(scan)
+    } else {
+        source_package_discover_workspace_paths(mut mut_loader, scan, manifests)
     }
     let workspace_paths = mut_workspace_paths
     let workspace_set: Set<str> = Set.new()

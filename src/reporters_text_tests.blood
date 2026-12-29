@@ -1,17 +1,105 @@
 namespace actions_performance_lint
 
-test "text report renders findings and summary" {
-    let w = parse_workflow("wf.yml", "", "name: CI\non:\n  pull_request:\n    paths:\n      - src/**\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: npm test\n")?
-    let findings = evaluate_all_workflow_rules(mut w)
-    assert findings.len() == 1
-    let text = render_text(findings, 1)
-    assert text.contains("wf.yml:3:3")
-    assert text.contains("warning  missing-concurrency")
-    assert text.contains("fix: ")
-    assert text.contains("1 workflow(s), 1 finding(s) (0 error, 1 warning, 0 suggestion)")
+fn rt_test_report() -> ReportData {
+    let top_findings: Vec<Diagnostic> = Vec.new()
+    let top_aggregated: Vec<AggregatedFinding> = Vec.new()
+    let findings: Vec<Diagnostic> = Vec.new()
+    let workflows: Vec<WorkflowSummary> = Vec.new()
+    let compatibility: Vec<Diagnostic> = Vec.new()
+    let fix_first: Vec<str> = Vec.new()
+    let ai_handoff: Vec<str> = Vec.new()
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    let clusters: Vec<PropagationCluster> = Vec.new()
+    let shared: Vec<SharedDiagnostic> = Vec.new()
+    let checks: Vec<ImpliedCheck> = Vec.new()
+    ReportData {
+        target_path: "/repo",
+        workflow_count: 1,
+        scanned_at: "2026-04-20T00:00:00.000Z",
+        top_findings: top_findings,
+        top_aggregated_findings: top_aggregated,
+        findings: findings,
+        workflows: workflows,
+        compatibility_findings: compatibility,
+        fix_first: fix_first,
+        ai_handoff: ai_handoff,
+        analysis_warnings: warnings,
+        measure_completeness: .None,
+        propagation_clusters: clusters,
+        shared_diagnostics: shared,
+        include_shared_diagnostics: false,
+        remediation_checks: checks,
+    }
+}
+
+fn rt_test_aggregated(rule_id: str) -> AggregatedFinding {
+    AggregatedFinding {
+        rule_id: rule_id.clone(),
+        workflow: "wf.yml",
+        workflows: Vec.new(),
+        docs_path: "docs/rules/${rule_id}.md",
+        scope: .Some(.Workflow),
+        source_kinds: Vec.new(),
+        messages: Vec.new(),
+        ai_handoffs: Vec.new(),
+        locations: Vec.new(),
+        jobs: Vec.new(),
+        why: "why text",
+        suggestion: "Add concurrency.",
+        measurement_hint: "Push twice.",
+        first_index: 0,
+        repair: .None,
+    }
+}
+
+test "text report renders top findings and metadata" {
+    let report = rt_test_report()
+    let agg = rt_test_aggregated("missing-concurrency")
+    agg.locations.push("wf.yml:3:3")
+    agg.messages.push("missing concurrency")
+    report.top_aggregated_findings.push(agg)
+
+    let text = render_text(report, RenderOptions.new())
+    assert text.contains("ci-perf-lint")
+    assert text.contains("Repository: /repo")
+    assert text.contains("Workflows scanned: 1")
+    assert text.contains("Top findings:")
+    assert text.contains("1. missing-concurrency (wf.yml:3:3)")
+    assert text.contains("Suggested action: Add concurrency.")
+    assert text.contains("Measurement hint: Push twice.")
+    assert text.contains("Rule docs: https://ci-perf-lint.veritycost.com/rules/missing-concurrency")
 }
 
 test "text report handles no findings" {
-    let text = render_text(Vec.new(), 0)
-    assert text.contains("0 workflow(s), 0 finding(s)")
+    let report = rt_test_report()
+    let text = render_text(report, RenderOptions.new())
+    assert text.contains("No actionable findings in the current scan mode.")
+    assert !text.contains("Top findings:")
+}
+
+test "text report applies ANSI colors and OSC8 hyperlinks when enabled" {
+    let report = rt_test_report()
+    let agg = rt_test_aggregated("missing-concurrency")
+    agg.locations.push("wf.yml:3:3")
+    agg.messages.push("missing concurrency")
+    report.top_aggregated_findings.push(agg)
+
+    let options = RenderOptions.new()
+    options.colors = true
+    options.hyperlinks = true
+    options.cwd = .Some("/repo")
+    options.top_count = .Some(5)
+    let text = render_text(report, options)
+
+    let esc = rr_esc()
+    assert text.contains("${esc}[1mci-perf-lint${esc}[0m")
+    assert text.contains("${esc}[1mTop findings:${esc}[0m")
+    assert text.contains("${esc}[36mmissing-concurrency${esc}[0m")
+    assert text.contains("${esc}[90mSuggested action:${esc}[0m")
+    assert text.contains("${esc}]8;;file:///repo/wf.yml#L3${esc}\\")
+    assert text.contains("${esc}[90m${esc}[4m")
+
+    let plain = render_text(report, RenderOptions.new())
+    assert !plain.contains("${esc}[")
+    assert !plain.contains("${esc}]8;;")
 }

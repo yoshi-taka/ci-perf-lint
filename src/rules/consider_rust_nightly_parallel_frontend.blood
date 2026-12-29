@@ -1,8 +1,7 @@
 namespace actions_performance_lint
 
-// Port of src/rules/consider-rust-nightly-parallel-frontend.ts. The scan
-// branch that reads .cargo/config files is not ported; like the TS rule
-// without a scan, config_has_frontend_setting returns false.
+// Port of src/rules/consider-rust-nightly-parallel-frontend.ts, including
+// .cargo/config(.toml) scan-context lookup and ancestor traversal.
 
 pub fn consider_rust_nightly_parallel_frontend_meta() -> RuleMeta {
     RuleMeta.new(
@@ -217,17 +216,68 @@ fn crn_has_frontend_setting(text: str) -> bool {
     false
 }
 
+fn crn_strip_comment_lines(text: str) -> str {
+    let out = ""
+    let first = true
+    for line in text.split("\n") {
+        if !first {
+            out.push("\n")
+        }
+        let trimmed = line.trim_start()
+        if !trimmed.starts_with("#") {
+            out.push(line)
+        }
+        first = false
+    }
+    out
+}
+
+fn crn_scan_has_path(scan: RepositoryScanContext, rel: str) -> bool {
+    scan.cached_has(rel) || scan.cached_has_text(rel)
+}
+
 fn crn_config_has_frontend_setting(
     workflow: WorkflowDocument,
     job: WorkflowJob,
     step: WorkflowStep,
     context: RuleContext,
 ) -> bool {
-    let _ = workflow
-    let _ = job
-    let _ = step
-    let _ = context
-    // Reading .cargo/config needs the scan context, which is not ported.
+    let .Some(scan) = context.scan_context else { return false }
+    let directory = workflow_working_directory(workflow, job, step)
+    if directory.contains("$") || directory.starts_with("/") {
+        return true
+    }
+    let relative = mbc_posix_normalize(directory)
+    if relative == ".." || relative.starts_with("../") {
+        return true
+    }
+    let current = relative
+    let running = true
+    while running {
+        for name in ["config", "config.toml"] {
+            let rel = if current == "." {
+                ".cargo/$name".clone()
+            } else {
+                "$current/.cargo/$name".clone()
+            }
+            if crn_scan_has_path(scan, rel) {
+                let text_opt = scan.cached_text(rel)
+                let .Some(text) = text_opt else { return true }
+                if crn_has_frontend_setting(crn_strip_comment_lines(text)) {
+                    return true
+                }
+            }
+        }
+        if current == "." {
+            return false
+        }
+        let slash = current.rfind("/") ?? current.len()
+        if slash >= current.len() {
+            current = "."
+        } else {
+            current = current[..slash].clone()
+        }
+    }
     false
 }
 

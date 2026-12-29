@@ -198,6 +198,62 @@ pub fn parse_composite_action_steps(root_doc: YamlDoc, root: yaml.NodeId) -> Vec
     parse_steps(root_doc, root_doc.get(runs, "steps"))
 }
 
+fn wf_yaml_line_text(source: str, line_no: u64) -> str {
+    let target_line = if line_no < 1u64 { 1u64 } else { line_no }
+    let pos: u64 = 0
+    let current: u64 = 1
+    while current < target_line && pos < source.len() {
+        let rest = source[pos..].clone()
+        let nl = rest.find("\n") ?? rest.len()
+        pos = pos + nl
+        if pos < source.len() {
+            pos += 1
+        }
+        current += 1
+    }
+    if pos >= source.len() {
+        return ""
+    }
+    let rest = source[pos..].clone()
+    let nl = rest.find("\n") ?? rest.len()
+    let mut_line = rest[..nl].clone()
+    if mut_line.ends_with("\r") {
+        mut_line = mut_line[..mut_line.len() - 1].clone()
+    }
+    mut_line
+}
+
+pub fn workflow_yaml_error_detail(source: str, err: yaml.Error) -> str {
+    let target_line = if err.line < 1u64 { 1u64 } else { err.line }
+    let mut_line = wf_yaml_line_text(source, target_line)
+    let mut_first_non_space: u64 = 1
+    let fi: u64 = 0
+    while fi < mut_line.len() {
+        let b = mut_line.byte(fi)
+        if b != 32u8 && b != 9u8 {
+            mut_first_non_space = fi + 1u64
+            break
+        }
+        fi += 1
+    }
+    let column = if err.col < 1u64 { 1u64 } else { err.col }
+    let mut_excerpt = ""
+    if target_line > 1u64 && (column == 1u64 || column == mut_first_non_space) {
+        mut_excerpt.push(wf_yaml_line_text(source, target_line - 1u64))
+        mut_excerpt.push("\n")
+    }
+    mut_excerpt.push(mut_line)
+    mut_excerpt.push("\n")
+    let caret = " ".repeat(column - 1u64)
+    caret.push("^")
+    mut_excerpt.push(caret)
+    let base_msg = match err.kind {
+        .DuplicateKey => "Map keys must be unique"
+        _ => err.msg.clone()
+    }
+    "${base_msg} at line ${err.line}, column ${err.col}:\n\n${mut_excerpt}\n"
+}
+
 pub fn parse_workflow(
     full_path: str,
     repo_root: str,
@@ -207,7 +263,11 @@ pub fn parse_workflow(
         fail WorkflowParseError.new("Workflow source too large: $full_path")
     }
     let relative_path = relative_workflow_path(full_path, repo_root)
-    let doc = YamlDoc.parse(source) ?? { fail WorkflowParseError.new("Failed to parse workflow $relative_path") }
+    let parse_result: Result<YamlDoc, yaml.Error> = try { .Ok(YamlDoc.parse_ci(source, false)?) } catch { e => .Err(e) }
+    let doc = match parse_result {
+        .Ok(parsed_doc) => parsed_doc
+        .Err(e) => fail WorkflowParseError.new("Failed to parse workflow $relative_path: ${workflow_yaml_error_detail(source, e)}")
+    }
     let .Some(root) = doc.root() else {
         fail WorkflowParseError.new("Expected workflow mapping in $full_path")
     }

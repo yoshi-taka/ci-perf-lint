@@ -20,6 +20,11 @@ pub struct GitlabCiJob {
     pub script_column: u64
     pub line: u64
     pub column: u64
+    pub extends_present: bool
+    pub is_hidden: bool
+    pub allow_failure: Option<bool>
+    pub interruptible: Option<bool>
+    pub parallel: Option<u64>
 }
 
 pub struct GitlabCiDocument {
@@ -28,6 +33,68 @@ pub struct GitlabCiDocument {
     pub jobs: Vec<GitlabCiJob>
     pub root_cache_present: bool
     pub default_cache_present: bool
+    pub has_include: bool
+    pub has_default: bool
+    pub has_variables: bool
+    pub has_default_or_variables_or_global_scripts: bool
+}
+
+fn gl_scalar_bool(doc: YamlDoc, node: Option<yaml.NodeId>) -> Option<bool> {
+    let .Some(id) = node else { return .None }
+    if doc.kind(id) != .Scalar {
+        return .None
+    }
+    match doc.scalar_value(id) {
+        .Bool(b) => .Some(b),
+        .Str(s) => {
+            if s == "true" || s == "yes" {
+                .Some(true)
+            } else if s == "false" || s == "no" {
+                .Some(false)
+            } else {
+                .None
+            }
+        }
+        _ => .None
+    }
+}
+
+fn gl_parse_u64_prefix(text: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < text.len() && (text.byte(i) == 32 || text.byte(i) == 9) {
+        i += 1
+    }
+    if i < text.len() && text.byte(i) == 43 {
+        i += 1
+    }
+    let start = i
+    while i < text.len() && text.byte(i) >= 48 && text.byte(i) <= 57 {
+        i += 1
+    }
+    if i == start {
+        return .None
+    }
+    let digits = text[start..i].clone()
+    let parsed = std.num.parse_u64(digits) ?? { return .None }
+    .Some(parsed)
+}
+
+fn gl_scalar_parallel(doc: YamlDoc, node: Option<yaml.NodeId>) -> Option<u64> {
+    let .Some(id) = node else { return .None }
+    if doc.kind(id) != .Scalar {
+        return .None
+    }
+    match doc.scalar_value(id) {
+        .Int(i) => {
+            if i >= 0 {
+                .Some(i.to_u64())
+            } else {
+                .None
+            }
+        }
+        .Str(s) => gl_parse_u64_prefix(s),
+        _ => .None
+    }
 }
 
 fn gl_reserved_key(key: str) -> bool {
@@ -92,15 +159,19 @@ pub fn parse_gitlab_ci(
     source: str,
 ) -> GitlabCiDocument fails { WorkflowParseError } {
     if source.len() > max_workflow_source_bytes() {
-        fail WorkflowParseError.new("Workflow source too large: $full_path")
+        fail WorkflowParseError.new("GitLab CI source too large: $full_path")
     }
     let relative_path = relative_workflow_path(full_path, repo_root)
-    let doc = YamlDoc.parse(source) ?? { fail WorkflowParseError.new("Failed to parse GitLab CI file $relative_path") }
+    let parse_result: Result<YamlDoc, yaml.Error> = try { .Ok(YamlDoc.parse_ci(source, true)?) } catch { e => .Err(e) }
+    let doc = match parse_result {
+        .Ok(parsed_doc) => parsed_doc
+        .Err(e) => fail WorkflowParseError.new("Failed to parse GitLab CI config $relative_path: ${workflow_yaml_error_detail(source, e)}")
+    }
     let .Some(root) = doc.root() else {
-        fail WorkflowParseError.new("Expected GitLab CI mapping in $full_path")
+        fail WorkflowParseError.new("Expected mapping in $full_path")
     }
     if doc.kind(root) != .Map {
-        fail WorkflowParseError.new("Expected GitLab CI mapping in $full_path")
+        fail WorkflowParseError.new("Expected mapping in $full_path")
     }
     let jobs: Vec<GitlabCiJob> = Vec.new()
     let i: u64 = 0
@@ -115,7 +186,10 @@ pub fn parse_gitlab_ci(
                         if !gl_reserved_key(name) {
                             match val_opt {
                                 .Some(job_node) => {
-                                    if doc.kind(job_node) == .Map && jobs.len() < 500 {
+                                    if doc.kind(job_node) == .Map {
+                                        if jobs.len() >= 500u64 {
+                                            fail WorkflowParseError.new("GitLab CI job limit exceeded in $relative_path")
+                                        }
                                         let script_entries: Vec<GitlabScriptLine> = Vec.new()
                                         let mut_script_line = 0
                                         let mut_script_column = 0
@@ -130,6 +204,9 @@ pub fn parse_gitlab_ci(
                                                     script_node,
                                                     mut script_entries,
                                                 )
+                                                if script_entries.len() > 2000u64 {
+                                                    fail WorkflowParseError.new("GitLab CI script step limit exceeded in $relative_path job $name")
+                                                }
                                             }
                                             .None => {}
                                         }
@@ -157,6 +234,19 @@ pub fn parse_gitlab_ci(
                                             script.push(entry.text.clone())
                                         }
                                         let loc = doc.location(relative_path, job_node)
+                                        let extends_present = doc.get(job_node, "extends").is_some()
+                                        let allow_failure = gl_scalar_bool(
+                                            doc,
+                                            doc.get(job_node, "allow_failure"),
+                                        )
+                                        let interruptible = gl_scalar_bool(
+                                            doc,
+                                            doc.get(job_node, "interruptible"),
+                                        )
+                                        let parallel = gl_scalar_parallel(
+                                            doc,
+                                            doc.get(job_node, "parallel"),
+                                        )
                                         jobs.push(GitlabCiJob {
                                             name: name.clone(),
                                             script,
@@ -168,6 +258,11 @@ pub fn parse_gitlab_ci(
                                             script_column: mut_script_column,
                                             line: loc.line,
                                             column: loc.column,
+                                            extends_present,
+                                            is_hidden: name.starts_with("."),
+                                            allow_failure,
+                                            interruptible,
+                                            parallel,
                                         })
                                     }
                                 }
@@ -189,12 +284,29 @@ pub fn parse_gitlab_ci(
         }
         .None => false
     }
+    let has_include = doc.get(root, "include").is_some()
+    let has_default = match doc.get(root, "default") {
+        .Some(default_node) => doc.kind(default_node) == .Map,
+        .None => false
+    }
+    let has_variables = match doc.get(root, "variables") {
+        .Some(variables_node) => doc.kind(variables_node) == .Map,
+        .None => false
+    }
+    let has_global_scripts = doc.get(root, "before_script").is_some()
+        || doc.get(root, "after_script").is_some()
+    let has_default_or_variables_or_global_scripts = has_default || has_variables
+        || has_global_scripts
     GitlabCiDocument {
         path: full_path.clone(),
         relative_path,
         jobs,
         root_cache_present,
         default_cache_present,
+        has_include,
+        has_default,
+        has_variables,
+        has_default_or_variables_or_global_scripts,
     }
 }
 

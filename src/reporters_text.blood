@@ -1,47 +1,181 @@
 namespace actions_performance_lint
 
-// First slice of src/reporters-render.ts: a plain text report. One block per
-// finding in the order given, then a severity summary. Colors and grouping
-// are not modeled yet.
+// Plain text report mirroring renderText in src/reporters-render.ts.
 
-pub fn render_text(findings: Vec<Diagnostic>, workflow_count: u64) -> str {
-    let out = ""
-    let actionable: Vec<Diagnostic> = Vec.new()
-    let compat_count: u64 = 0
-    for f in findings {
-        if f.compatibility_test.is_some() {
-            compat_count += 1
+fn rt_abstention_reason_label(reason: AbstentionReason) -> str {
+    match reason {
+        .OpaqueBody => "opaque body"
+        .DynamicValue => "dynamic value"
+        .ExternalDependency => "external dependency"
+        .CrossBoundary => "cross boundary"
+        .ConditionNotMet => "condition not-met"
+        .RecursionDepthExceeded => "recursion depth-exceeded"
+    }
+}
+
+fn rt_render_abstention_summary(report: ReportData, options: RenderOptions) -> Vec<str> {
+    let lines: Vec<str> = Vec.new()
+    let .Some(completeness) = report.measure_completeness else { return lines }
+    if completeness.abstentions.len() == 0 {
+        return lines
+    }
+
+    let unknown_count: u64 = 0
+    let known_absent_count: u64 = 0
+    let opaque_count: u64 = 0
+    let dynamic_count: u64 = 0
+    let external_count: u64 = 0
+    let cross_boundary_count: u64 = 0
+    let known_absent_reasons: Vec<(str, u64)> = Vec.new()
+
+    for abstention in completeness.abstentions {
+        if abstention.epistemic_status == .Unknown {
+            unknown_count += 1
+            match abstention.reason {
+                .OpaqueBody => opaque_count += 1
+                .DynamicValue => dynamic_count += 1
+                .ExternalDependency => external_count += 1
+                .CrossBoundary => cross_boundary_count += 1
+                _ => {}
+            }
         } else {
-            actionable.push(f.clone())
+            known_absent_count += 1
+            let pair_label = rt_abstention_reason_label(abstention.reason)
+            let found_index: Option<u64> = .None
+            let scan_index: u64 = 0
+            while scan_index < known_absent_reasons.len() {
+                if known_absent_reasons[scan_index].0 == pair_label {
+                    found_index = .Some(scan_index)
+                    break
+                }
+                scan_index += 1
+            }
+            match found_index {
+                .Some(existing) => {
+                    let old_label = known_absent_reasons[existing].0.clone()
+                    let old_count = known_absent_reasons[existing].1
+                    known_absent_reasons[existing] = (old_label, old_count + 1)
+                }
+                .None => known_absent_reasons.push((pair_label.clone(), 1u64))
+            }
         }
     }
-    for f in actionable.clone() {
-        out.push("${f.location.path}:${f.location.line}:${f.location.column}  ${f.severity.label()}  ${f.rule_id}  ${f.message}\n")
-        if !f.why.is_empty() {
-            out.push("  why: ${f.why}\n")
+
+    lines.push(rr_maybe_color(rr_ansi("1"), "Analysis coverage:", options))
+
+    if unknown_count > 0 {
+        let hints: Vec<str> = Vec.new()
+        if opaque_count > 0 {
+            hints.push("${opaque_count} opaque scripts")
         }
-        if !f.suggestion.is_empty() {
-            out.push("  fix: ${f.suggestion}\n")
+        if dynamic_count > 0 {
+            hints.push("${dynamic_count} dynamic values")
         }
-        if !f.measurement_hint.is_empty() {
-            out.push("  measure: ${f.measurement_hint}\n")
+        if external_count > 0 {
+            hints.push("${external_count} external dependencies")
+        }
+        if cross_boundary_count > 0 {
+            hints.push("${cross_boundary_count} cross-boundary references")
+        }
+        lines.push("   ${rr_maybe_color(rr_ansi("93"), "${unknown_count} unknown", options)} — could not fully analyze: ${join_strs(hints, ", ")}.")
+    }
+
+    if known_absent_count > 0 {
+        let i: u64 = 0
+        while i < known_absent_reasons.len() {
+            let j: u64 = 0
+            while j + 1 < known_absent_reasons.len() - i {
+                if known_absent_reasons[j].1 < known_absent_reasons[j + 1].1 {
+                    let left = known_absent_reasons[j].clone()
+                    known_absent_reasons[j] = known_absent_reasons[j + 1].clone()
+                    known_absent_reasons[j + 1] = left
+                }
+                j += 1
+            }
+            i += 1
+        }
+        let details: Vec<str> = Vec.new()
+        for pair in known_absent_reasons {
+            if pair.1 > 0 {
+                details.push("${pair.1} ${pair.0}")
+            }
+        }
+        lines.push("   ${rr_maybe_color(rr_ansi("90"), "${known_absent_count} skipped (intentionally)", options)} — ${join_strs(details, ", ")}.")
+    }
+
+    lines.push("")
+    lines
+}
+
+pub fn render_text(report: ReportData, options: RenderOptions) -> str {
+    if report.top_aggregated_findings.len() == 0 {
+        return join_strs(rr_render_no_findings_summary(report, options), "\n")
+    }
+
+    let lines: Vec<str> = Vec.new()
+    lines.push(rr_maybe_color(rr_ansi("1"), "ci-perf-lint", options))
+    lines.push("Repository: ${report.target_path}")
+    lines.push("Workflows scanned: ${report.workflow_count}")
+    lines.push("")
+    lines.push(rr_maybe_color(rr_ansi("1"), "Top findings:", options))
+
+    let index: u64 = 0
+    for finding in report.top_aggregated_findings {
+        let prefix = "${index + 1}. "
+        let rule_id = rr_maybe_color(rr_ansi("36"), finding.rule_id, options)
+        let scope_note = if finding.scope == .Some(.Repository) {
+            " [repository-wide source/tooling]"
+        } else {
+            ""
+        }
+        let rendered_location = ho_rendered_locations(finding)
+        let context = rr_highlight_message(rr_render_aggregated_context(finding), options)
+        lines.push("${prefix}${rule_id} (${rr_hyperlink_location_text(rendered_location, options)})${scope_note}")
+        lines.push("   ${context}")
+        lines.push("   ${rr_maybe_color(rr_ansi("90"), "Suggested action:", options)} ${rr_highlight_message(finding.suggestion, options)}")
+        lines.push("   ${rr_maybe_color(rr_ansi("90"), "Measurement hint:", options)} ${rr_highlight_message(finding.measurement_hint, options)}")
+        lines.push("   ${rr_maybe_color(rr_ansi("90"), "Rule docs:", options)} ${rr_render_docs_link(finding.docs_path, options)}")
+        if rr_affected_package_count(finding) >= 2 {
+            let list = rr_render_backticked_list_with_remainder(
+                finding.locations,
+                rr_affected_location_limit(options),
+                options,
+            )
+            lines.push("   ${rr_maybe_color(rr_ansi("90"), "Affected locations:", options)} ${list}")
+            lines.push("   ${rr_maybe_color(rr_ansi("90"), RR_PACKAGE_DETAILS_HINT, options)}")
+        }
+        index += 1
+    }
+
+    match rr_render_top_availability_note(report, options) {
+        .Some(note) => {
+            lines.push("")
+            lines.push(rr_maybe_color(rr_ansi("90"), note, options))
+        }
+        .None => {}
+    }
+
+    if report.remediation_checks.len() > 0 {
+        lines.push("")
+        lines.push(rr_maybe_color(rr_ansi("1"), "Remediation stability checks:", options))
+        for check in report.remediation_checks {
+            lines.push("   ${check.source_rule_id} → ${check.implied_rule_id}: ${check.reason}")
         }
     }
-    let errors: u64 = 0
-    let warnings: u64 = 0
-    let suggestions: u64 = 0
-    for f in actionable.clone() {
-        match f.severity {
-            .Error => errors += 1,
-            .Warning => warnings += 1,
-            .Suggestion => suggestions += 1
+
+    let abstention_lines = rt_render_abstention_summary(report, options)
+    if abstention_lines.len() > 0 {
+        lines.push("")
+        for line in abstention_lines {
+            lines.push(line.clone())
         }
     }
-    out.push("\n$workflow_count workflow(s), ${actionable.len()} finding(s) ($errors error, $warnings warning, $suggestions suggestion)\n")
-    if compat_count > 0 {
-        out.push("Recognized $compat_count compatibility-test target(s), excluded from upgrade warnings. Use --findings-only or --format json for details.\n")
+
+    for line in rr_compatibility_note(report) {
+        lines.push(line.clone())
     }
-    out
+
+    join_strs(lines, "\n")
 }
 
 /// Findings-only text report mirroring renderFindingsOnlyText.

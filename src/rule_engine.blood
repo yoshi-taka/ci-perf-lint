@@ -165,6 +165,8 @@ pub struct RuleContext {
     pub repository_visibility: Option<str>
     pub inner_loop_activity: Option<Map<str, IlActivity>>
     pub source_prefetch: Option<SaPrefetchResult>
+    pub analysis_warnings: Vec<AnalysisWarning>
+    pub analysis_warnings_enabled: bool
 }
 
 pub fn RuleContext.new() -> RuleContext {
@@ -255,6 +257,8 @@ pub fn RuleContext.new() -> RuleContext {
         repository_visibility: .None,
         inner_loop_activity: .None,
         source_prefetch: .None,
+        analysis_warnings: Vec.new(),
+        analysis_warnings_enabled: false,
     }
 }
 

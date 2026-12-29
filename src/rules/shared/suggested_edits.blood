@@ -1,14 +1,20 @@
 namespace actions_performance_lint
 
-// Port of src/rules/shared/suggested-edits.ts. Node origins for expanded
-// composite actions are not modeled yet, so edit paths/text come from the
-// owning workflow document.
+// Port of src/rules/shared/suggested-edits.ts. Expanded composite action
+// nodes carry their origin slot in the node id; paths and source text resolve
+// through that origin document.
 
 pub fn se_node_range(d: YamlDoc, id: yaml.NodeId) -> (u64, u64) {
-    let nid = d.node(id)
-    let start = d.doc.source_start(nid)
-    let len = d.doc.source_len(nid)
-    (start, start + len)
+    yd_node_range(d, id)
+}
+
+pub fn se_edit_path(d: YamlDoc, id: yaml.NodeId, fallback: str) -> str {
+    yd_node_path(d, id, fallback)
+}
+
+pub fn se_edit_text(d: YamlDoc, id: yaml.NodeId, fallback: str) -> str {
+    let origin = yd_node_source(d, id)
+    if origin.is_empty() { fallback.clone() } else { origin }
 }
 
 fn se_line_start(text: str, offset: u64) -> u64 {

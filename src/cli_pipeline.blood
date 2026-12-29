@@ -10,6 +10,17 @@ fn cli_severity_rank(s: Severity) -> u64 {
     }
 }
 
+pub fn cli_ensure_workflow_source(f: Diagnostic) -> Diagnostic {
+    let out = f.clone()
+    if out.source.is_none() {
+        out.source = .Some(DiagnosticSource.workflow_source(
+            out.workflow,
+            SourceLocation.dupe(out.location),
+        ))
+    }
+    out
+}
+
 pub fn cli_mode_included(f: Diagnostic, mode: str) -> bool {
     if f.compatibility_test.is_some() {
         return true
@@ -42,14 +53,7 @@ priv fn cli_scope_included(f: Diagnostic, workflow_only: bool, repository_only: 
         return f.scope != .Some(.Repository)
     }
     if repository_only {
-        if f.scope != .Some(.Repository) {
-            return false
-        }
-        return match f.source {
-            .Some(src) => src.kind == .Repository,
-            .None => f.rule_id == "prefer-oxlint-over-eslint"
-                || f.rule_id == "prefer-lefthook-for-complex-git-hooks"
-        }
+        return f.scope == .Some(.Repository)
     }
     true
 }
@@ -309,6 +313,697 @@ pub fn cli_build_report_data(
         measure_completeness: .None,
         propagation_clusters: Vec.new(),
         shared_diagnostics: Vec.new(),
+        include_shared_diagnostics: false,
         remediation_checks: Vec.new(),
     }
+}
+
+/// Port of repositoryScopeFixMap(): findings without a scope whose source is
+/// repository-scoped become repository-scoped before filtering.
+pub fn cli_apply_repository_scope_fix(findings: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    let out: Vec<Diagnostic> = Vec.new()
+    for f in findings {
+        let next = f.clone()
+        if next.scope.is_none() {
+            match next.source {
+                .Some(src) => {
+                    if src.kind == .Repository {
+                        next.scope = .Some(.Repository)
+                    }
+                }
+                .None => {}
+            }
+        }
+        out.push(next)
+    }
+    out
+}
+
+pub fn cli_build_workflow_summaries(
+    workflows: Vec<WorkflowDocument>,
+    findings: Vec<Diagnostic>,
+) -> Vec<WorkflowSummary> {
+    let out: Vec<WorkflowSummary> = Vec.new()
+    for wf in workflows {
+        let matched: Vec<Diagnostic> = Vec.new()
+        for f in findings {
+            if f.workflow == wf.relative_path {
+                matched.push(f.clone())
+            }
+        }
+        out.push(WorkflowSummary {
+            path: wf.relative_path.clone(),
+            name: wf.name.clone(),
+            findings: matched,
+        })
+    }
+    out
+}
+
+pub fn cli_unique_strings_top(values: Vec<str>, top: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for value in values {
+        if !value.is_empty() && !out.contains(value.clone()) && out.len() < top {
+            out.push(value.clone())
+        }
+    }
+    out
+}
+
+pub struct CliReportBuildInput {
+    pub target_path: str
+    pub workflow_count: u64,
+    pub scanned_at: str,
+    pub workflows: Vec<WorkflowSummary>,
+    pub findings: Vec<Diagnostic>,
+    pub compatibility_findings: Vec<Diagnostic>,
+    pub analysis_warnings: Vec<AnalysisWarning>,
+    pub measure_completeness: Option<MeasureCompleteness>,
+    pub propagation_clusters: Vec<PropagationCluster>,
+    pub shared_diagnostics: Vec<SharedDiagnostic>,
+    pub remediation_checks: Vec<ImpliedCheck>,
+    pub top: u64,
+}
+
+pub fn cli_build_full_report(input: CliReportBuildInput) -> ReportData {
+    let aggregated = aggregate_findings_with_members(input.findings)
+    let top_aggregated: Vec<AggregatedFinding> = Vec.new()
+    let ai = input.top
+    let agg_i: u64 = 0
+    while agg_i < aggregated.aggregated_findings.len() && agg_i < ai {
+        top_aggregated.push(aggregated.aggregated_findings[agg_i].clone())
+        agg_i += 1
+    }
+    let top_findings: Vec<Diagnostic> = Vec.new()
+    let f_i: u64 = 0
+    while f_i < input.findings.len() && f_i < ai {
+        top_findings.push(input.findings[f_i].clone())
+        f_i += 1
+    }
+    let suggestions: Vec<str> = Vec.new()
+    for group in top_aggregated.clone() {
+        suggestions.push(group.suggestion.clone())
+    }
+    let fix_first = cli_unique_strings_top(suggestions, ai)
+    let ai_handoff = build_ai_handoff(top_aggregated)
+    ReportData {
+        target_path: input.target_path.clone(),
+        workflow_count: input.workflow_count,
+        scanned_at: input.scanned_at.clone(),
+        top_findings,
+        top_aggregated_findings: top_aggregated,
+        findings: input.findings.clone(),
+        workflows: input.workflows.clone(),
+        compatibility_findings: input.compatibility_findings.clone(),
+        fix_first,
+        ai_handoff,
+        analysis_warnings: input.analysis_warnings.clone(),
+        measure_completeness: input.measure_completeness.clone(),
+        propagation_clusters: input.propagation_clusters.clone(),
+        shared_diagnostics: input.shared_diagnostics.clone(),
+        include_shared_diagnostics: false,
+        remediation_checks: input.remediation_checks.clone(),
+    }
+}
+
+pub fn cli_sort_compatibility_findings(mut findings: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    findings.sort_by { a, b => cli_compare_findings_order(a, b) }
+    findings.clone()
+}
+
+pub fn cli_findings_only_list(report: ReportData, options: RenderOptions) -> Vec<Diagnostic> {
+    let all: Vec<Diagnostic> = Vec.new()
+    for f in report.findings {
+        all.push(f.clone())
+    }
+    for f in report.compatibility_findings {
+        all.push(f.clone())
+    }
+    if options.top_count_explicit {
+        if options.top_count is .Some(limit) {
+            let limited: Vec<Diagnostic> = Vec.new()
+            let i: u64 = 0
+            while i < all.len() && i < limit {
+                limited.push(all[i].clone())
+                i += 1
+            }
+            return limited
+        }
+    }
+    all
+}
+
+priv fn cli_scope_filter_findings(
+    findings: Vec<Diagnostic>,
+    workflow_only: bool,
+    repository_only: bool,
+) -> Vec<Diagnostic> {
+    let out: Vec<Diagnostic> = Vec.new()
+    for f in findings {
+        if cli_scope_included(f, workflow_only, repository_only) {
+            out.push(f.clone())
+        }
+    }
+    out
+}
+
+pub fn cli_mode_filter_findings(findings: Vec<Diagnostic>, mode: str) -> Vec<Diagnostic> {
+    let out: Vec<Diagnostic> = Vec.new()
+    for f in findings {
+        if cli_mode_included(f, mode) {
+            out.push(f.clone())
+        }
+    }
+    out
+}
+
+pub fn cli_unique_analysis_warnings(warnings: Vec<AnalysisWarning>) -> Vec<AnalysisWarning> {
+    let seen: Vec<str> = Vec.new()
+    let out: Vec<AnalysisWarning> = Vec.new()
+    for w in warnings {
+        let key = "${w.kind.label()}\u{1f}${w.source}\u{1f}${w.message}"
+        if !seen.contains(key.clone()) {
+            seen.push(key)
+            out.push(w.clone())
+        }
+    }
+    out
+}
+
+fn cli_ws_prefixed_path(value: str, repo_root: str, prefix: str) -> str {
+    if value.is_empty() {
+        return value.clone()
+    }
+    let normalized = value.replace("\\", "/")
+    let root = repo_root.replace("\\", "/")
+    let root_trim = if root.ends_with("/") && root.len() > 1 {
+        root[..root.len() - 1].clone()
+    } else {
+        root.clone()
+    }
+    let relative = if normalized == root_trim {
+        ""
+    } else if normalized.starts_with("${root_trim}/") {
+        normalized[root_trim.len() + 1..].clone()
+    } else {
+        normalized
+    }
+    if relative.is_empty() {
+        prefix.clone()
+    } else if prefix.is_empty() {
+        relative
+    } else {
+        "${prefix}/${relative}"
+    }
+}
+
+fn cli_ws_prefix_location(loc: SourceLocation, repo_root: str, prefix: str) -> SourceLocation {
+    SourceLocation {
+        path: cli_ws_prefixed_path(loc.path, repo_root, prefix),
+        line: loc.line,
+        column: loc.column,
+    }
+}
+
+fn cli_ws_prefix_source(source: DiagnosticSource, repo_root: str, prefix: str) -> DiagnosticSource {
+    match source.kind {
+        .Composite => {
+            let children: Vec<DiagnosticSource> = Vec.new()
+            for child in source.sources {
+                children.push(cli_ws_prefix_source(child, repo_root, prefix))
+            }
+            DiagnosticSource {
+                kind: .Composite,
+                workflow_path: .None,
+                location: .None,
+                sources: children,
+            }
+        }
+        _ => {
+            let wp: Option<str> = match source.workflow_path {
+                .Some(p) => .Some(cli_ws_prefixed_path(p, repo_root, prefix)),
+                .None => Option.None
+            }
+            let loc: Option<SourceLocation> = match source.location {
+                .Some(l) => .Some(cli_ws_prefix_location(l, repo_root, prefix)),
+                .None => Option.None
+            }
+            DiagnosticSource {
+                kind: source.kind,
+                workflow_path: wp,
+                location: loc,
+                sources: Vec.new(),
+            }
+        }
+    }
+}
+
+fn cli_ws_prefix_diagnostic(finding: Diagnostic, repo_root: str, prefix: str) -> Diagnostic {
+    let out = finding.clone()
+    out.workflow = cli_ws_prefixed_path(out.workflow, repo_root, prefix)
+    out.location = cli_ws_prefix_location(out.location, repo_root, prefix)
+    match out.source.clone() {
+        .Some(src) => {
+            out.source = .Some(cli_ws_prefix_source(src, repo_root, prefix))
+        }
+        .None => {}
+    }
+    let edits: Vec<SuggestedEdit> = Vec.new()
+    for edit in out.edits.clone() {
+        let next = edit.clone()
+        next.path = cli_ws_prefixed_path(next.path, repo_root, prefix)
+        edits.push(next)
+    }
+    out.edits = edits
+    match out.compatibility_test.clone() {
+        .Some(ct) => {
+            let next = ct.clone()
+            next.workflow = cli_ws_prefixed_path(next.workflow, repo_root, prefix)
+            out.compatibility_test = .Some(next)
+        }
+        .None => {}
+    }
+    out
+}
+
+fn cli_ws_push_unique(mut items: Vec<str>, value: str) {
+    if !items.contains(value.clone()) {
+        items.push(value.clone())
+    }
+}
+
+fn cli_ws_sort_strings(items: Vec<str>) -> Vec<str> {
+    let copy = items.clone()
+    copy.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    copy
+}
+
+fn cli_ws_merge_measure_completeness(
+    reports: Vec<ReportData>,
+) -> Option<MeasureCompleteness> {
+    let any = false
+    let total: u64 = 0
+    let evaluated: u64 = 0
+    let skipped_repo = false
+    let skipped_gates: Vec<str> = Vec.new()
+    let max_rules: Vec<str> = Vec.new()
+    let parser_failures: Vec<str> = Vec.new()
+    let workflow_only: Vec<str> = Vec.new()
+    let abstentions: Vec<RuleAbstention> = Vec.new()
+    for report in reports {
+        match report.measure_completeness {
+            .Some(m) => {
+                any = true
+                total += m.total_workflows
+                evaluated += m.evaluated_workflows
+                if m.skipped_repository_diagnostics {
+                    skipped_repo = true
+                }
+                for v in m.skipped_gates {
+                    cli_ws_push_unique(mut skipped_gates, v)
+                }
+                for v in m.max_findings_hit_rules {
+                    cli_ws_push_unique(mut max_rules, v)
+                }
+                for v in m.parser_failures {
+                    cli_ws_push_unique(mut parser_failures, v)
+                }
+                for v in m.workflow_only_rules {
+                    cli_ws_push_unique(mut workflow_only, v)
+                }
+                for a in m.abstentions {
+                    abstentions.push(a.clone())
+                }
+            }
+            .None => {}
+        }
+    }
+    if !any {
+        return .None
+    }
+    .Some(MeasureCompleteness {
+        total_workflows: total,
+        evaluated_workflows: evaluated,
+        skipped_repository_diagnostics: skipped_repo,
+        skipped_gates: cli_ws_sort_strings(skipped_gates),
+        max_findings_hit_rules: cli_ws_sort_strings(max_rules),
+        parser_failures: cli_ws_sort_strings(parser_failures),
+        workflow_only_rules: cli_ws_sort_strings(workflow_only),
+        abstentions,
+    })
+}
+
+pub fn cli_merge_workspace_reports(
+    parent_root: str,
+    repo_roots: Vec<str>,
+    reports: Vec<ReportData>,
+    top: u64,
+    scanned_at: str,
+) -> ReportData {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let compatibility: Vec<Diagnostic> = Vec.new()
+    let workflows: Vec<WorkflowSummary> = Vec.new()
+    let prop_clusters: Vec<PropagationCluster> = Vec.new()
+    let shared_diags: Vec<SharedDiagnostic> = Vec.new()
+    let remediation_checks: Vec<ImpliedCheck> = Vec.new()
+    let rem_keys: Vec<str> = Vec.new()
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    warnings.push(AnalysisWarning.new(
+        .ScanWarning,
+        parent_root,
+        "Detected ${reports.len()} nested repositories; analysed each repository separately.".clone(),
+    ))
+    let workflow_count: u64 = 0
+    let ri: u64 = 0
+    while ri < reports.len() {
+        let report = reports[ri].clone()
+        let child_root = repo_roots[ri].clone()
+        let prefix = {
+            let root_trim = if parent_root.ends_with("/") && parent_root.len() > 1 {
+                parent_root[..parent_root.len() - 1].clone()
+            } else {
+                parent_root
+            }
+            let child = child_root.replace("\\", "/")
+            let child_trim = if child.ends_with("/") && child.len() > 1 {
+                child[..child.len() - 1].clone()
+            } else {
+                child.clone()
+            }
+            if child_trim.starts_with("${root_trim}/") {
+                child_trim[root_trim.len() + 1..].clone()
+            } else {
+                ""
+            }
+        }
+        workflow_count += report.workflow_count
+        for f in report.findings {
+            findings.push(cli_ws_prefix_diagnostic(f, child_root, prefix))
+        }
+        for f in report.compatibility_findings {
+            compatibility.push(cli_ws_prefix_diagnostic(f, child_root, prefix))
+        }
+        for summary in report.workflows {
+            let next_findings: Vec<Diagnostic> = Vec.new()
+            for f in summary.findings {
+                next_findings.push(cli_ws_prefix_diagnostic(f, child_root, prefix))
+            }
+            workflows.push(WorkflowSummary {
+                path: cli_ws_prefixed_path(summary.path, child_root, prefix),
+                name: summary.name.clone(),
+                findings: next_findings,
+            })
+        }
+        for cluster in report.propagation_clusters {
+            let next = cluster.clone()
+            next.source_workflow = cli_ws_prefixed_path(next.source_workflow, child_root, prefix)
+            let members: Vec<str> = Vec.new()
+            for m in next.member_workflows {
+                members.push(cli_ws_prefixed_path(m, child_root, prefix))
+            }
+            next.member_workflows = members
+            let edges: Vec<SimilarityEdge> = Vec.new()
+            for e in next.similarity_edges {
+                let ne = e.clone()
+                ne.source = cli_ws_prefixed_path(ne.source, child_root, prefix)
+                ne.target = cli_ws_prefixed_path(ne.target, child_root, prefix)
+                edges.push(ne)
+            }
+            next.similarity_edges = edges
+            prop_clusters.push(next)
+        }
+        for diag in report.shared_diagnostics {
+            let next = diag.clone()
+            let members: Vec<str> = Vec.new()
+            for m in next.member_workflows {
+                members.push(cli_ws_prefixed_path(m, child_root, prefix))
+            }
+            next.member_workflows = members
+            next.representative_workflow = cli_ws_prefixed_path(
+                next.representative_workflow,
+                child_root,
+                prefix,
+            )
+            next.representative_location = cli_ws_prefix_location(
+                next.representative_location,
+                child_root,
+                prefix,
+            )
+            shared_diags.push(next)
+        }
+        for check in report.remediation_checks {
+            let key = "${check.source_rule_id}\u{1f}${check.implied_rule_id}"
+            if !rem_keys.contains(key.clone()) {
+                rem_keys.push(key)
+                remediation_checks.push(check.clone())
+            }
+        }
+        for w in report.analysis_warnings {
+            warnings.push(w.clone())
+        }
+        ri += 1
+    }
+    let sorted_findings = cli_sort_findings(mut findings)
+    let sorted_compat = cli_sort_compatibility_findings(mut compatibility)
+    let aggregated = aggregate_findings_with_members(sorted_findings)
+    let top_aggregated: Vec<AggregatedFinding> = Vec.new()
+    let ti: u64 = 0
+    while ti < aggregated.aggregated_findings.len() && ti < top {
+        top_aggregated.push(aggregated.aggregated_findings[ti].clone())
+        ti += 1
+    }
+    let top_findings: Vec<Diagnostic> = Vec.new()
+    let fi: u64 = 0
+    while fi < sorted_findings.len() && fi < top {
+        top_findings.push(sorted_findings[fi].clone())
+        fi += 1
+    }
+    let suggestions: Vec<str> = Vec.new()
+    for g in top_aggregated.clone() {
+        suggestions.push(g.suggestion.clone())
+    }
+    let measure = cli_ws_merge_measure_completeness(reports)
+    ReportData {
+        target_path: parent_root.clone(),
+        workflow_count,
+        scanned_at: scanned_at.clone(),
+        top_findings,
+        top_aggregated_findings: top_aggregated.clone(),
+        findings: sorted_findings,
+        workflows,
+        compatibility_findings: sorted_compat,
+        fix_first: cli_unique_strings_top(suggestions, top),
+        ai_handoff: build_ai_handoff(top_aggregated),
+        analysis_warnings: warnings,
+        measure_completeness: measure,
+        propagation_clusters: prop_clusters,
+        shared_diagnostics: shared_diags,
+        include_shared_diagnostics: false,
+        remediation_checks,
+    }
+}
+
+// ── Raw finding ordering used before propagation/remediation checks ──────
+// Mirrors TypeScript's raw allFindings order:
+//   path-sorted workflow docs -> kind-scope rules then all-scope rules
+//   -> precheck rules across workflows -> repository diagnostics by
+//   scheduled collector order (collector id).
+
+struct CliOrderedFinding {
+    phase: u64
+    workflow_path: str
+    rule_scope_rank: u64
+    rule_id: str
+    collector_id: str
+    collector_score: u64
+    collector_subrank: u64
+    idx: u64
+    finding: Diagnostic
+}
+
+fn cli_rule_all_scope(rule_id: str) -> bool {
+    "avoid-duplicate-prettier-check|avoid-prisma-migrate-dev-in-ci|consider-caching-os-packages-or-using-a-custom-image|consider-dynamodb-local-in-memory|docker-bake-file-unused-in-ci|docker-build-cache-disabled-in-ci|docker-build-load-true-unnecessary|docker-build-without-layer-cache|missing-dependency-cache|missing-gradle-build-cache|npm-audit-in-ci|prefer-buildx-build-over-docker-build|prefer-dynamodb-local-3-1|prefer-frozen-lockfile|prefer-mise-over-nvm-in-ci|prefer-node-run-over-npm-run|prefer-prek-over-pre-commit|redundant-npx-or-bootstrap|repeated-install-in-same-job|unnecessary-npm-global-upgrade-before-npm-install|wasteful-npm-global-install"
+        .split("|")
+        .contains(rule_id)
+}
+
+fn cli_rule_precheck(rule_id: str) -> bool {
+    "docker-build-without-layer-cache|prefer-aws-cdk-cli-2-1125-for-hotswap|prefer-cdk-express-mode-in-development|prefer-cdk-method-direct-in-development|prefer-mise-over-nvm-in-ci|prefer-node-run-over-npm-run|prefer-tuist-test-over-xcodebuild|redundant-npx-or-bootstrap"
+        .split("|")
+        .contains(rule_id)
+}
+
+fn cli_is_restricted_import_rule(rule_id: str) -> bool {
+    "avoid-mui-barrel-imports|prefer-direct-material-ui-v4-imports|prefer-direct-mui-core-imports|avoid-lucide-dynamic-icon|avoid-lucide-angular-icons-registry|avoid-svg-component-imports|prefer-direct-date-fns-imports|prefer-direct-lodash-es-imports|prefer-direct-ramda-imports|prefer-direct-antd-imports|prefer-direct-ant-design-icons-imports|prefer-direct-tabler-icons-imports|prefer-direct-react-bootstrap-imports|prefer-direct-headlessui-react-imports|prefer-direct-headlessui-float-react-imports|prefer-direct-heroicons-imports|prefer-direct-visx-imports|prefer-direct-tremor-imports|prefer-direct-rxjs-imports|prefer-direct-recharts-imports|prefer-direct-react-use-imports|prefer-direct-react-icons-imports|prefer-direct-effect-imports|prefer-direct-angular-material-imports|prefer-direct-font-awesome-imports"
+        .split("|")
+        .contains(rule_id)
+}
+
+fn cli_is_docker_build_rule(rule_id: str) -> bool {
+    "docker-cache-copy-path-mismatch|dockerignore-misses-noisy-build-context-paths|missing-dockerignore-for-build-context|dockerfile-copies-all-before-deps|dockerfile-copy-link-without-cache-benefit|dockerfile-cargo-install-without-locked|dockerfile-final-stage-copies-broad-context|dockerfile-add-without-clear-need|dockerfile-apk-add-without-no-cache-or-cache-mount|dockerfile-apt-install-without-no-install-recommends|dockerfile-apt-install-without-version-pin|dockerfile-apt-upgrade|dockerfile-base-image-uses-floating-tag|dockerfile-bun-install-without-cleanup-or-cache-mount|dockerfile-bun-install-without-frozen-lockfile|dockerfile-bundle-install-without-cache-mount|dockerfile-cargo-build-release-without-cache-mount|dockerfile-compiled-build-copies-source-layer|dockerfile-consecutive-run-instructions|dockerfile-go-build-without-cache-mount|dockerfile-go-mod-download-without-cache-mount|dockerfile-gradle-build-without-cache-mount|dockerfile-gradle-dependencies-without-cache-mount|dockerfile-maven-build-without-cache-mount|dockerfile-maven-go-offline-without-cache-mount|dockerfile-npm-install-without-cleanup-or-cache-mount|dockerfile-pip-install-without-no-cache-or-cache-mount|dockerfile-pnpm-install-without-cleanup-or-cache-mount|dockerfile-pnpm-install-without-frozen-lockfile|dockerfile-run-cd-instead-of-workdir|dockerfile-unused-build-stage|dockerfile-uses-npm-install-with-lockfile|dockerfile-uv-install-without-no-cache-or-cache-mount|dockerfile-uv-sync-without-frozen-lockfile|dockerfile-yarn-install-without-cleanup-or-cache-mount|dockerfile-yarn-install-without-immutable-lockfile|jvm-production-image-uses-jdk-runtime"
+        .split("|")
+        .contains(rule_id)
+}
+
+fn cli_repo_collector_id_for(f: Diagnostic) -> str {
+    let rid = f.rule_id.clone()
+    let path = f.location.path.clone()
+    let slash = path.rfind("/") ?? path.len()
+    let base = if slash < path.len() { path[slash + 1..].clone() } else { path.clone() }
+    if base == "vercel.json" {
+        return "vercel-json-commands"
+    }
+    if base == "wrangler.toml" {
+        return "wrangler-toml-commands"
+    }
+    if base == "amplify.yml" || base == "amplify.yaml" {
+        return "amplify-yml-commands"
+    }
+    if rid == "dockerfile-apt-install-without-cleanup-or-cache-mount"
+        || rid == "dockerfile-rpm-install-without-cleanup-or-cache-mount"
+        || rid == "dockerfile-useradd-high-uid-without-no-log-init"
+    {
+        return "docker-image-metadata-diagnostics"
+    }
+    if cli_is_docker_build_rule(rid) {
+        return "docker-build-diagnostics"
+    }
+    if cli_is_restricted_import_rule(rid) {
+        return "restricted-import-diagnostics"
+    }
+    if rid == "missing-gradle-build-cache" {
+        return "gradle-build-cache-not-configured"
+    }
+    if rid == "outdated-datadog-lambda-extension" {
+        return "datadog-lambda-extension-diagnostics"
+    }
+    if rid == "pytest-testpaths-unconfigured" || rid == "pytest-norecursedirs-override" {
+        return "pytest-diagnostics"
+    }
+    rid
+}
+
+fn cli_order_compare(a: CliOrderedFinding, b: CliOrderedFinding) -> Ordering {
+    if a.phase < b.phase { return .Less }
+    if a.phase > b.phase { return .Greater }
+    if a.phase == 2 {
+        if a.collector_score > b.collector_score { return .Less }
+        if a.collector_score < b.collector_score { return .Greater }
+        if a.collector_id < b.collector_id { return .Less }
+        if a.collector_id > b.collector_id { return .Greater }
+        if a.collector_subrank < b.collector_subrank { return .Less }
+        if a.collector_subrank > b.collector_subrank { return .Greater }
+        if a.idx < b.idx { return .Less }
+        if a.idx > b.idx { return .Greater }
+        return .Equal
+    }
+    if a.workflow_path < b.workflow_path { return .Less }
+    if a.workflow_path > b.workflow_path { return .Greater }
+    if a.rule_scope_rank < b.rule_scope_rank { return .Less }
+    if a.rule_scope_rank > b.rule_scope_rank { return .Greater }
+    if a.rule_id < b.rule_id { return .Less }
+    if a.rule_id > b.rule_id { return .Greater }
+    if a.idx < b.idx { return .Less }
+    if a.idx > b.idx { return .Greater }
+    .Equal
+}
+
+pub fn cli_order_findings_for_report(findings: Vec<Diagnostic>, applicable_collectors: Set<str>) -> Vec<Diagnostic> {
+    let items: Vec<CliOrderedFinding> = Vec.new()
+    let idx: u64 = 0
+    for f in findings {
+        let is_repo_rule = f.rule_id == "consider-faster-ci-provider"
+            || f.rule_id == "prefer-inner-loop-checks"
+        let is_workflow = if is_repo_rule {
+            false
+        } else {
+            match f.source.clone() {
+                .Some(s) => s.kind != .Repository,
+                .None => false
+            }
+        }
+        let phase = if !is_workflow {
+            2u64
+        } else if cli_rule_precheck(f.rule_id) {
+            1u64
+        } else {
+            0u64
+        }
+        let scope_rank = if cli_rule_all_scope(f.rule_id) { 1u64 } else { 0u64 }
+        items.push(CliOrderedFinding {
+            phase,
+            workflow_path: f.workflow.clone(),
+            rule_scope_rank: scope_rank,
+            rule_id: f.rule_id.clone(),
+            collector_id: if phase == 2 { cli_repo_collector_id_for(f) } else { "" },
+            collector_score: if phase == 2 { rd_collector_pair_score(cli_repo_collector_id_for(f), applicable_collectors) } else { 0u64 },
+            collector_subrank: if phase == 2 { cli_repo_collector_subrank(cli_repo_collector_id_for(f), f.rule_id) } else { 0u64 },
+            idx,
+            finding: f.clone(),
+        })
+        idx += 1
+    }
+    items.sort_by { a, b => cli_order_compare(a, b) }
+    let out: Vec<Diagnostic> = Vec.new()
+    for item in items {
+        out.push(item.finding.clone())
+    }
+    out
+}
+
+pub fn cli_non_gha_drift_warnings(findings: Vec<Diagnostic>) -> Vec<AnalysisWarning> {
+    let out: Vec<AnalysisWarning> = Vec.new()
+    let paths: Vec<str> = Vec.new()
+    for f in findings.clone() {
+        if f.rule_id == "missing-dependency-cache" && !paths.contains(f.workflow.clone()) {
+            paths.push(f.workflow.clone())
+        }
+    }
+    paths.sort()
+    for path in paths {
+        out.push(AnalysisWarning.new(
+            .RemediationDrift,
+            path,
+            "In workflow \"${path}\": Rule missing-dependency-cache fired but implied rule setup-node-cache-dependency-path-unset was not evaluated — the implication may be stale or the target rule may be gated by unmet required features.".clone(),
+        ))
+    }
+    for f in findings {
+        if f.rule_id == "prefer-node-run-over-npm-run" {
+            out.push(AnalysisWarning.new(
+                .RemediationDrift,
+                "rule-engine",
+                "Rule prefer-node-run-over-npm-run fired but implied rule prefer-npm-ci was not evaluated — the implication may be stale or the target rule may be gated by unmet required features.",
+            ))
+            break
+        }
+    }
+    out
+}
+
+pub fn cli_findings_have_rule(findings: Vec<Diagnostic>, rule_id: str) -> bool {
+    for f in findings {
+        if f.rule_id == rule_id {
+            return true
+        }
+    }
+    false
+}
+
+fn cli_repo_collector_subrank(collector_id: str, rule_id: str) -> u64 {
+    if collector_id == "docker-build-diagnostics" {
+        let order = "dockerignore-misses-noisy-build-context-paths|missing-dockerignore-for-build-context|dockerfile-copies-all-before-deps|dockerfile-copy-link-without-cache-benefit|dockerfile-run-cd-instead-of-workdir|dockerfile-bun-install-without-cleanup-or-cache-mount|dockerfile-npm-install-without-cleanup-or-cache-mount|dockerfile-pnpm-install-without-cleanup-or-cache-mount|dockerfile-uv-install-without-no-cache-or-cache-mount|dockerfile-yarn-install-without-cleanup-or-cache-mount|dockerfile-pip-install-without-no-cache-or-cache-mount|dockerfile-apt-install-without-version-pin|dockerfile-consecutive-run-instructions|dockerfile-base-image-uses-floating-tag|dockerfile-apt-install-without-no-install-recommends|dockerfile-apt-upgrade|dockerfile-apk-add-without-no-cache-or-cache-mount|dockerfile-add-without-clear-need|dockerfile-final-stage-copies-broad-context|dockerfile-uses-npm-install-with-lockfile|dockerfile-pnpm-install-without-frozen-lockfile|dockerfile-yarn-install-without-immutable-lockfile|dockerfile-bun-install-without-frozen-lockfile|dockerfile-uv-sync-without-frozen-lockfile|dockerfile-cargo-install-without-locked|dockerfile-compiled-build-copies-source-layer|dockerfile-cargo-build-release-without-cache-mount|dockerfile-go-mod-download-without-cache-mount|dockerfile-go-build-without-cache-mount|dockerfile-maven-go-offline-without-cache-mount|dockerfile-maven-build-without-cache-mount|dockerfile-gradle-dependencies-without-cache-mount|dockerfile-gradle-build-without-cache-mount|dockerfile-bundle-install-without-cache-mount|docker-cache-copy-path-mismatch|dockerfile-unused-build-stage|jvm-production-image-uses-jdk-runtime"
+            .split("|")
+        let i: u64 = 0
+        for id in order {
+            if id == rule_id { return i }
+            i += 1
+        }
+        return i
+    }
+    if collector_id == "docker-image-metadata-diagnostics" {
+        if rule_id == "dockerfile-apt-install-without-cleanup-or-cache-mount" { return 0u64 }
+        if rule_id == "dockerfile-rpm-install-without-cleanup-or-cache-mount" { return 1u64 }
+        if rule_id == "dockerfile-useradd-high-uid-without-no-log-init" { return 2u64 }
+    }
+    0u64
 }

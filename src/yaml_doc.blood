@@ -141,6 +141,109 @@ pub fn YamlDoc.parse(text: str) -> YamlDoc fails { yaml.Error } {
     YamlDoc.from_parsed(doc, text)
 }
 
+/// CI document parse matching TS parseDocument duplicate-key rejection.
+fn yd_duplicate_key_in_node(
+    doc: YamlDoc,
+    id: yaml.NodeId,
+    allow_merge_duplicates: bool,
+    mut visited: Set<str>,
+) -> Option<(u64, u64)> {
+    let resolved = doc.node(id)
+    let visit_key = "${yd_slot_of(resolved)}:${yd_local_id(resolved).idx}"
+    if visited.contains(visit_key.clone()) {
+        return .None
+    }
+    let _ = visited.insert(visit_key)
+    match doc.kind(resolved) {
+        .Map => {
+            let seen: Set<str> = Set.new()
+            let count = doc.len(resolved)
+            let i: u64 = 0
+            while i < count {
+                match doc.pair_key(resolved, i) {
+                    .Some(key_node) => {
+                        match doc.scalar_text(key_node) {
+                            .Some(key_text) => {
+                                if !(allow_merge_duplicates && key_text == "<<") {
+                                    if seen.contains(key_text.clone()) {
+                                        let loc = doc.location("", key_node)
+                                        return .Some((loc.line, loc.column))
+                                    }
+                                    let _ = seen.insert(key_text)
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                    .None => {}
+                }
+                match doc.pair_value(resolved, i) {
+                    .Some(value_node) => {
+                        match yd_duplicate_key_in_node(
+                            doc,
+                            value_node,
+                            allow_merge_duplicates,
+                            mut visited,
+                        ) {
+                            .Some(found) => return .Some(found)
+                            .None => {}
+                        }
+                    }
+                    .None => {}
+                }
+                i += 1
+            }
+            .None
+        }
+        .Seq => {
+            let count = doc.len(resolved)
+            let i: u64 = 0
+            while i < count {
+                match doc.at(resolved, i) {
+                    .Some(item) => {
+                        match yd_duplicate_key_in_node(
+                            doc,
+                            item,
+                            allow_merge_duplicates,
+                            mut visited,
+                        ) {
+                            .Some(found) => return .Some(found)
+                            .None => {}
+                        }
+                    }
+                    .None => {}
+                }
+                i += 1
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+pub fn YamlDoc.parse_ci(text: str, allow_merge_duplicates: bool) -> YamlDoc fails { yaml.Error } {
+    let doc = YamlDoc.from_parsed(yaml.parse(text)?, text)
+    match doc.root() {
+        .Some(root) => {
+            let visited: Set<str> = Set.new()
+            match yd_duplicate_key_in_node(doc, root, allow_merge_duplicates, mut visited) {
+                .Some(found) => {
+                    fail yaml.Error {
+                        kind: .DuplicateKey,
+                        line: found.0,
+                        col: found.1,
+                        offset: 0,
+                        msg: "duplicate mapping key",
+                    }
+                }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    doc
+}
+
 /// Strict YAML parse for lockfiles: duplicate mapping keys and aliases are
 /// rejected instead of silently accepted (mirrors the TS uniqueKeys /
 /// maxAliasCount: 0 policy).
@@ -485,6 +588,12 @@ pub fn YamlDoc.scalar_value(d: YamlDoc, id: yaml.NodeId) -> YamlValue {
     let doc = yd_doc_of(d, slot)
     let nid = yd_local_id(resolved)
     let text = doc.as_str(nid) ?? ""
+    if text == "" {
+        if doc.scalar_style(nid) != .Plain {
+            return .Str("")
+        }
+        return .Null
+    }
     if is_null_text(text) {
         return .Null
     }
@@ -589,6 +698,30 @@ pub fn yd_line_column_from_starts(starts: Vec<u64>, offset: u64) -> (u64, u64) {
     let idx = if mut_lo == 0 { 0 } else { mut_lo - 1 }
     let start = starts[idx]
     (idx + 1, if offset >= start { offset - start + 1 } else { 1 })
+}
+
+/// Origin document text for a possibly slot-tagged node id.
+pub fn yd_node_source(d: YamlDoc, id: yaml.NodeId) -> str {
+    let resolved = d.node(id)
+    let slot = yd_slot_of(resolved)
+    yd_src_of(d, slot).clone()
+}
+
+/// Origin document path for a possibly slot-tagged node id.
+pub fn yd_node_path(d: YamlDoc, id: yaml.NodeId, fallback: str) -> str {
+    let resolved = d.node(id)
+    let slot = yd_slot_of(resolved)
+    yd_path_of(d, slot, fallback)
+}
+
+/// Byte range of a node within its own origin document source.
+pub fn yd_node_range(d: YamlDoc, id: yaml.NodeId) -> (u64, u64) {
+    let resolved = d.node(id)
+    let slot = yd_slot_of(resolved)
+    let doc = yd_doc_of(d, slot)
+    let local = yd_local_id(resolved)
+    let start = doc.source_start(local)
+    (start, start + doc.source_len(local))
 }
 
 pub fn YamlDoc.location(d: YamlDoc, path: str, id: yaml.NodeId) -> SourceLocation {

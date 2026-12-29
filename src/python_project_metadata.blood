@@ -1,7 +1,7 @@
 namespace actions_performance_lint
 
-// Focused port of src/python-project-metadata.ts for Hatch environment and
-// PDM use_uv metadata (static TOML subset).
+// Port of src/python-project-metadata.ts: static TOML subset for workspace
+// declarations, Python runtime pins, PDM use_uv, and Hatch environments.
 
 pub struct HatchEnvironmentMetadata {
     pub installer: Option<str>
@@ -24,159 +24,35 @@ pub fn HatchEnvironmentMetadata.new() -> HatchEnvironmentMetadata {
 }
 
 pub struct PythonProjectMetadata {
+    pub members: Vec<str>
+    pub exclude: Vec<str>
+    pub managed: bool
+    pub project_name: Option<str>
+    pub requires_python: Option<(str, u64)>
     pub pdm_use_uv: Option<bool>
     pub hatch_environments: Map<str, HatchEnvironmentMetadata>
     pub hatch_has_environments: bool
     pub hatch_unknown: bool
 }
 
-fn ppm_strip_comment(line: str) -> str {
-    let out = ""
-    let quote: u8 = 0
-    let i: u64 = 0
-    while i < line.len() {
-        let c = line.byte(i)
-        if quote != 0 {
-            push_char_at(mut out, line, i)
-            if c == 92 && quote == 34 && i + 1 < line.len() {
-                i += 1
-                push_char_at(mut out, line, i)
-            } else if c == quote {
-                quote = 0
-            }
-        } else if c == 34 || c == 39 {
-            quote = c
-            push_char_at(mut out, line, i)
-        } else if c == 35 {
-            break
-        } else {
-            push_char_at(mut out, line, i)
-        }
-        i += 1
-    }
-    out
+struct PpmToken {
+    text: str
+    value: Option<str>
+    quoted: bool
+    line: u64
 }
 
-fn ppm_split_parts(value: str) -> Vec<str> {
-    let out: Vec<str> = Vec.new()
-    for part in value.split(".") {
-        out.push(part.trim().clone())
-    }
-    out
+fn ppm_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45
 }
 
-fn ppm_find_eq(line: str) -> i64 {
-    let quote: u8 = 0
-    let i: u64 = 0
-    while i < line.len() {
-        let c = line.byte(i)
-        if quote != 0 {
-            if c == quote {
-                quote = 0
-            }
-        } else if c == 34 || c == 39 {
-            quote = c
-        } else if c == 61 {
-            return i.to_i64()
-        }
-        i += 1
-    }
-    -1
-}
-
-fn ppm_parse_bool(value: str) -> Option<bool> {
-    let v = value.trim()
-    if v == "true" {
-        return .Some(true)
-    }
-    if v == "false" {
-        return .Some(false)
-    }
-    .None
-}
-
-fn ppm_parse_quoted(value: str) -> Option<str> {
-    let v = value.trim()
-    if v.len() < 2 {
-        return .None
-    }
-    let first = v.byte(0)
-    if first == 34 || first == 39 {
-        let last = v.byte(v.len() - 1)
-        if last != first {
-            return .None
-        }
-        let inner = v[1..v.len() - 1].clone()
-        if first == 39 {
-            return .Some(inner)
-        }
-        // Basic double-quoted escapes.
-        let out = ""
-        let i: u64 = 0
-        while i < inner.len() {
-            let b = inner.byte(i)
-            if b == 92 && i + 1 < inner.len() {
-                i += 1
-                let e = inner.byte(i)
-                if e == 110 {
-                    out.push("\n")
-                } else if e == 116 {
-                    out.push("\t")
-                } else {
-                    push_char_at(mut out, inner, i)
-                }
-            } else {
-                push_char_at(mut out, inner, i)
-            }
-            i += 1
-        }
-        return .Some(out)
-    }
-    .None
-}
-
-fn ppm_set_env_field(
-    env_in: HatchEnvironmentMetadata,
-    field: str,
-    value: str,
-) -> HatchEnvironmentMetadata {
-    let env = env_in.clone()
-    if field == "installer" || field == "uv-path" || field == "type" || field == "template" {
-        match ppm_parse_quoted(value) {
-            .Some(s) => {
-                if field == "installer" {
-                    env.installer = .Some(s)
-                } else if field == "uv-path" {
-                    env.uv_path = .Some(s)
-                } else if field == "type" {
-                    env.type_spec = .Some(s)
-                } else {
-                    env.template = .Some(s)
-                }
-            }
-            .None => {
-                env.unknown = true
-            }
-        }
-        return env
-    }
-    if field == "detached" {
-        match ppm_parse_bool(value) {
-            .Some(b) => env.detached = .Some(b),
-            .None => env.unknown = true
-        }
-    }
-    env
-}
-
-fn ppm_prefix_matches(parts: Vec<str>, prefix: str) -> bool {
-    let pref_parts = prefix.split(".")
-    if parts.len() < pref_parts.len() {
+fn ppm_starts_with_at(text: str, at: u64, needle: str) -> bool {
+    if at + needle.len() > text.len() {
         return false
     }
     let i: u64 = 0
-    while i < pref_parts.len() {
-        if parts[i] != pref_parts[i] {
+    while i < needle.len() {
+        if text.byte(at + i) != needle.byte(i) {
             return false
         }
         i += 1
@@ -184,122 +60,519 @@ fn ppm_prefix_matches(parts: Vec<str>, prefix: str) -> bool {
     true
 }
 
+fn ppm_json_string_value(raw: str) -> Option<str> {
+    let parsed = try { std.json.Value.parse(raw)? } catch { std.json.Bad { .. } => .Null }
+    match parsed {
+        .Str { value } => .Some(value.clone()),
+        _ => .None
+    }
+}
+
+fn ppm_tokenize(text: str) -> Option<Vec<PpmToken>> {
+    let result: Vec<PpmToken> = Vec.new()
+    let i: u64 = 0
+    let line: u64 = 1
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 35u8 {
+            while i < text.len() && text.byte(i) != 10u8 {
+                i += 1
+            }
+            continue
+        }
+        if b == 10u8 {
+            result.push(PpmToken { text: "\n", value: .None, quoted: false, line })
+            line += 1
+            i += 1
+            continue
+        }
+        if b == 13u8 || b == 32u8 || b == 9u8 || b == 11u8 || b == 12u8 {
+            i += 1
+            continue
+        }
+        if b == 239u8 && i + 2 < text.len() && text.byte(i + 1) == 187u8
+            && text.byte(i + 2) == 191u8
+        {
+            i += 3
+            continue
+        }
+        let offset = i
+        let start_line = line
+        if b == 34u8 || b == 39u8 {
+            let triple = i + 2 < text.len() && text.byte(i + 1) == b && text.byte(i + 2) == b
+            let delim_len: u64 = if triple { 3 } else { 1 }
+            i += delim_len
+            let closed = false
+            while i < text.len() {
+                let cb = text.byte(i)
+                if b == 34u8 && cb == 92u8 {
+                    i += 1
+                    if i < text.len() {
+                        i = utf8_char_end(text, i)
+                    }
+                    continue
+                }
+                if cb == b {
+                    let mut_match = true
+                    let di: u64 = 1
+                    while di < delim_len {
+                        if i + di >= text.len() || text.byte(i + di) != b {
+                            mut_match = false
+                            break
+                        }
+                        di += 1
+                    }
+                    if mut_match {
+                        i += delim_len
+                        closed = true
+                        break
+                    }
+                }
+                if !triple && (cb == 10u8 || cb == 13u8) {
+                    return .None
+                }
+                if cb == 10u8 {
+                    line += 1
+                }
+                i = utf8_char_end(text, i)
+            }
+            if !closed {
+                return .None
+            }
+            let raw = text[offset..i].clone()
+            let value: Option<str> = if triple {
+                .None
+            } else if b == 39u8 {
+                .Some(raw[1..raw.len() - 1].clone())
+            } else {
+                ppm_json_string_value(raw)
+            }
+            result.push(PpmToken { text: raw, value, quoted: true, line: start_line })
+        } else if ppm_is_word_byte(b) {
+            while i < text.len() && ppm_is_word_byte(text.byte(i)) {
+                i += 1
+            }
+            result.push(PpmToken {
+                text: text[offset..i].clone(),
+                value: .None,
+                quoted: false,
+                line: start_line,
+            })
+        } else {
+            let end = utf8_char_end(text, i)
+            result.push(PpmToken {
+                text: text[offset..end].clone(),
+                value: .None,
+                quoted: false,
+                line: start_line,
+            })
+            i = end
+        }
+        if result.len() > 50000u64 {
+            return .None
+        }
+    }
+    .Some(result)
+}
+
+fn ppm_join_names(names: Vec<str>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < names.len() {
+        if i > 0 {
+            out.push("\0")
+        }
+        out.push(names[i].clone())
+        i += 1
+    }
+    out
+}
+
+fn ppm_parse_key(parts: Vec<PpmToken>) -> Option<str> {
+    if parts.len() == 0 || parts.len() % 2 == 0 {
+        return .None
+    }
+    let names: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < parts.len() {
+        let part = parts[i].clone()
+        if i % 2 == 1 {
+            if part.text != "." {
+                return .None
+            }
+        } else {
+            let name = if part.quoted {
+                match part.value.clone() {
+                    .Some(v) => v.clone(),
+                    .None => return .None
+                }
+            } else {
+                if part.text.len() == 0 {
+                    return .None
+                }
+                let valid = {
+                    let ok = true
+                    let j: u64 = 0
+                    while j < part.text.len() {
+                        if !ppm_is_word_byte(part.text.byte(j)) {
+                            ok = false
+                            break
+                        }
+                        j += 1
+                    }
+                    ok
+                }
+                if !valid {
+                    return .None
+                }
+                part.text.clone()
+            }
+            if name.contains("\0") {
+                return .None
+            }
+            names.push(name)
+        }
+        i += 1
+    }
+    .Some(ppm_join_names(names))
+}
+
+fn ppm_parse_strings(parts: Vec<PpmToken>) -> Option<Vec<str>> {
+    let input: Vec<PpmToken> = Vec.new()
+    for part in parts {
+        if part.text != "\n" {
+            input.push(part.clone())
+        }
+    }
+    if input.len() < 2 || input[0].text != "[" || input[input.len() - 1].text != "]" {
+        return .None
+    }
+    let result: Vec<str> = Vec.new()
+    let i: u64 = 1
+    while i + 1 < input.len() {
+        let part = input[i].clone()
+        if !part.quoted {
+            return .None
+        }
+        let value = match part.value {
+            .Some(v) => v,
+            .None => return .None
+        }
+        result.push(value)
+        if i + 1 < input.len() - 1 && input[i + 1].text != "," {
+            return .None
+        }
+        i += 2
+    }
+    if result.len() > 512u64 {
+        return .None
+    }
+    .Some(result)
+}
+
+fn ppm_hatch_setting_name(name: str) -> bool {
+    name == "installer" || name == "uv-path" || name == "type" || name == "template"
+        || name == "detached"
+}
+
+fn ppm_hatch_apply_scalar(
+    env_in: HatchEnvironmentMetadata,
+    field: str,
+    scalar_opt: Option<PpmToken>,
+) -> HatchEnvironmentMetadata {
+    let env = env_in.clone()
+    let .Some(scalar) = scalar_opt else {
+        env.unknown = true
+        return env
+    }
+    let value_opt = scalar.value.clone()
+    let bool_opt: Option<bool> = if scalar.quoted {
+        .None
+    } else if scalar.text == "true" {
+        .Some(true)
+    } else if scalar.text == "false" {
+        .Some(false)
+    } else {
+        .None
+    }
+    if field == "installer" {
+        match value_opt {
+            .Some(v) => env.installer = .Some(v)
+            .None => env.unknown = true
+        }
+    } else if field == "uv-path" {
+        match value_opt {
+            .Some(v) => env.uv_path = .Some(v)
+            .None => env.unknown = true
+        }
+    } else if field == "type" {
+        match value_opt {
+            .Some(v) => env.type_spec = .Some(v)
+            .None => env.unknown = true
+        }
+    } else if field == "template" {
+        match value_opt {
+            .Some(v) => env.template = .Some(v)
+            .None => env.unknown = true
+        }
+    } else if field == "detached" {
+        if value_opt.is_none() {
+            match bool_opt {
+                .Some(b) => env.detached = .Some(b)
+                .None => env.unknown = true
+            }
+        } else {
+            env.unknown = true
+        }
+    }
+    env
+}
+
+fn ppm_split_nul(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == 0u8 {
+            out.push(text[start..i].clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    out.push(text[start..].clone())
+    out
+}
+
 pub fn read_python_project_metadata(
     text: str,
     read_pdm_config: bool,
     hatch_format: str,
 ) -> Option<PythonProjectMetadata> {
-    if text.len() > 262144 {
+    if text.len() > 262144u64 {
         return .None
     }
+    let input = ppm_tokenize(text)?
     let result = PythonProjectMetadata {
+        members: Vec.new(),
+        exclude: Vec.new(),
+        managed: true,
+        project_name: .None,
+        requires_python: .None,
         pdm_use_uv: .None,
         hatch_environments: Map.new(),
         hatch_has_environments: false,
         hatch_unknown: false,
     }
+    let seen: Set<str> = Set.new()
+    let tables: Set<str> = Set.new()
     let hatch_enabled = hatch_format.len() > 0
     let hatch_prefix = if hatch_format == "standalone" {
         "envs"
     } else {
-        "tool.hatch.envs"
+        "tool\0hatch\0envs"
     }
     let table = ""
-    let table_parts: Vec<str> = Vec.new()
-    for raw_line in text.split("\n") {
-        let line = ppm_strip_comment(raw_line).trim().clone()
-        if line.len() == 0 {
+    let i: u64 = 0
+    while i < input.len() {
+        if input[i].text == "\n" {
+            i += 1
             continue
         }
-        if line.starts_with("[") {
-            let is_array = line.starts_with("[[")
-            let _close = if is_array { "]]" } else { "]" }
-            let end = if is_array {
-                line.find("]]") ?? line.len()
-            } else {
-                line.find("]") ?? line.len()
+        if input[i].text == "[" {
+            let array = i + 1 < input.len() && input[i + 1].text == "["
+            i += if array { 2u64 } else { 1u64 }
+            let start = i
+            while i < input.len() && input[i].text != "]" && input[i].text != "\n" {
+                i += 1
             }
-            if end >= line.len() {
-                return .None
-            }
-            let inner = line[if is_array { 2 } else { 1 }..end].trim().clone()
-            if inner.len() == 0 {
-                return .None
-            }
-            let parts = ppm_split_parts(inner)
-            if read_pdm_config && (inner == "use_uv" || inner.starts_with("use_uv.")) {
-                return .None
-            }
-            table = inner.clone()
-            table_parts = parts.clone()
-            if hatch_enabled && ppm_prefix_matches(parts, hatch_prefix) {
-                result.hatch_has_environments = true
-                let pref_len = hatch_prefix.split(".").len()
-                let inside = parts.slice(pref_len, parts.len())
-                if inside.len() > 0 {
-                    let env_name = inside[0].clone()
-                    let env = result.hatch_environments.get(env_name.clone()) ?? HatchEnvironmentMetadata.new()
-                    if is_array || inside.len() > 1 {
-                        env.unknown = true
-                    }
-                    let _ = result.hatch_environments.insert(env_name, env)
-                }
-            }
-            continue
-        }
-        let eq_index = ppm_find_eq(line)
-        if eq_index < 0 {
-            return .None
-        }
-        let eq = eq_index.to_u64()
-        let key_text = line[..eq].trim().clone()
-        let value_text = line[eq + 1..].trim().clone()
-        if key_text.len() == 0 {
-            return .None
-        }
-        let key_parts = ppm_split_parts(key_text)
-        if read_pdm_config && table.len() == 0 && key_text == "use_uv" {
-            match ppm_parse_bool(value_text) {
-                .Some(b) => {
-                    if result.pdm_use_uv.is_some() {
-                        return .None
-                    }
-                    result.pdm_use_uv = .Some(b)
-                }
+            let name = match ppm_parse_key(input[start..i].to_vec()) {
+                .Some(v) => v,
                 .None => return .None
             }
-            continue
-        }
-        if hatch_enabled {
-            let full: Vec<str> = Vec.new()
-            for p in table_parts.clone() {
-                full.push(p.clone())
+            if i >= input.len() || input[i].text != "]" {
+                return .None
             }
-            for p in key_parts.clone() {
-                full.push(p.clone())
-            }
-            if ppm_prefix_matches(full, hatch_prefix) {
-                result.hatch_has_environments = true
-                let pref_len = hatch_prefix.split(".").len()
-                let inside = full.slice(pref_len, full.len())
-                if inside.len() == 0 {
-                    result.hatch_unknown = true
-                    continue
+            i += 1
+            if array {
+                if i >= input.len() || input[i].text != "]" {
+                    return .None
                 }
-                let env_name = inside[0].clone()
+                i += 1
+            }
+            if i < input.len() && input[i].text != "\n" {
+                return .None
+            }
+            if read_pdm_config && (name == "use_uv" || name.starts_with("use_uv\0")) {
+                return .None
+            }
+            if array
+                && (name == "tool\0uv\0workspace"
+                    || name.starts_with("tool\0uv\0workspace\0"))
+            {
+                return .None
+            }
+            if !array
+                && (name == "project" || name == "tool\0uv"
+                    || name == "tool\0uv\0workspace")
+            {
+                if tables.contains(name.clone()) {
+                    return .None
+                }
+                let _ = tables.insert(name.clone())
+            }
+            table = if array { "array\0${name}" } else { name.clone() }
+            if hatch_enabled
+                && (name == hatch_prefix || name.starts_with("${hatch_prefix}\0"))
+            {
+                result.hatch_has_environments = true
+            }
+            if hatch_enabled && name.starts_with("${hatch_prefix}\0") {
+                let parts = ppm_split_nul(name[hatch_prefix.len() + 1..].clone())
+                let env_name = parts[0].clone()
                 let env = result.hatch_environments.get(env_name.clone()) ?? HatchEnvironmentMetadata.new()
-                let settings = "installer|uv-path|type|template|detached".split("|")
-                if inside.len() == 1 || inside[1] == "matrix" || inside[1] == "overrides"
-                    || (inside.len() > 2 && settings.contains(inside[1].clone()))
+                let second = if parts.len() > 1 { parts[1].clone() } else { "" }
+                if array || second == "matrix" || second == "overrides"
+                    || ppm_hatch_setting_name(second)
                 {
                     env.unknown = true
-                } else if inside.len() == 2 && settings.contains(inside[1].clone()) {
-                    env = ppm_set_env_field(env, inside[1].clone(), value_text)
-                } else {
-                    // Unrelated env key; ignore.
+                }
+                let _ = result.hatch_environments.insert(env_name, env)
+                if !array {
+                    if tables.contains(name.clone()) {
+                        return .None
+                    }
+                    let _ = tables.insert(name.clone())
+                }
+            }
+            continue
+        }
+        let key_start = i
+        let key_line = input[i].line
+        while i < input.len() && input[i].text != "=" && input[i].text != "\n" {
+            i += 1
+        }
+        if i >= input.len() || input[i].text != "=" {
+            return .None
+        }
+        let key_name = match ppm_parse_key(input[key_start..i].to_vec()) {
+            .Some(v) => v,
+            .None => return .None
+        }
+        i += 1
+        let value_start = i
+        let nesting: Vec<str> = Vec.new()
+        while i < input.len() {
+            let part = input[i].clone()
+            if !part.quoted {
+                if part.text == "\n" && nesting.len() == 0 {
+                    break
+                }
+                if part.text == "[" || part.text == "{" {
+                    nesting.push(part.text.clone())
+                }
+                if part.text == "]" || part.text == "}" {
+                    let expected = if part.text == "]" { "[" } else { "{" }
+                    match nesting.try_pop() {
+                        .Some(v) => if v != expected { return .None }
+                        .None => return .None
+                    }
+                }
+            }
+            i += 1
+        }
+        if nesting.len() > 0 {
+            return .None
+        }
+        let value = input[value_start..i].to_vec()
+        let full = if table.len() > 0 {
+            "${table}\0${key_name}".clone()
+        } else {
+            key_name.clone()
+        }
+        if hatch_enabled {
+            let parents: Vec<str> = Vec.new()
+            if hatch_format == "standalone" {
+                parents.push(hatch_prefix.clone())
+            } else {
+                parents.push("tool")
+                parents.push("tool\0hatch")
+                parents.push(hatch_prefix.clone())
+            }
+            if parents.contains(full.clone()) {
+                result.hatch_unknown = true
+                if full == hatch_prefix {
+                    result.hatch_has_environments = true
+                }
+            } else if full.starts_with("${hatch_prefix}\0") {
+                result.hatch_has_environments = true
+                let parts = ppm_split_nul(full[hatch_prefix.len() + 1..].clone())
+                let env_name = parts[0].clone()
+                let env = result.hatch_environments.get(env_name.clone()) ?? HatchEnvironmentMetadata.new()
+                let second = if parts.len() > 1 { parts[1].clone() } else { "" }
+                if parts.len() == 1 || second == "matrix" || second == "overrides"
+                    || (parts.len() > 2 && ppm_hatch_setting_name(second))
+                {
+                    env.unknown = true
+                } else if parts.len() == 2 && ppm_hatch_setting_name(second) {
+                    if seen.contains(full.clone()) {
+                        return .None
+                    }
+                    let _ = seen.insert(full.clone())
+                    let scalar: Option<PpmToken> = if value.len() == 1 { .Some(value[0].clone()) } else { .None }
+                    env = ppm_hatch_apply_scalar(env, second, scalar)
                 }
                 let _ = result.hatch_environments.insert(env_name, env)
             }
+        }
+        if full == "tool\0uv\0workspace"
+            || ((full == "tool" || full == "tool\0uv") && value.len() > 0
+                && value[0].text == "{")
+        {
+            return .None
+        }
+        if full == "tool\0uv\0workspace\0members"
+            || full == "tool\0uv\0workspace\0exclude"
+        {
+            if seen.contains(full.clone()) {
+                return .None
+            }
+            let _ = seen.insert(full.clone())
+            let array = ppm_parse_strings(value)?
+            if full.ends_with("\0members") {
+                result.members = array
+            } else {
+                result.exclude = array
+            }
+        } else if full == "tool\0uv\0managed" {
+            if seen.contains(full.clone()) || value.len() != 1
+                || !(value[0].text == "true" || value[0].text == "false")
+            {
+                return .None
+            }
+            let _ = seen.insert(full.clone())
+            result.managed = value[0].text == "true"
+        } else if read_pdm_config && full.starts_with("use_uv\0") {
+            return .None
+        } else if read_pdm_config && full == "use_uv" {
+            if seen.contains(full.clone()) || value.len() != 1
+                || !(value[0].text == "true" || value[0].text == "false")
+            {
+                return .None
+            }
+            let _ = seen.insert(full.clone())
+            result.pdm_use_uv = .Some(value[0].text == "true")
+        } else if full == "project\0name" {
+            if seen.contains(full.clone()) || value.len() != 1 || value[0].value is .None {
+                return .None
+            }
+            let _ = seen.insert(full.clone())
+            result.project_name = value[0].value.clone()
+        } else if full == "project\0requires-python" {
+            if seen.contains(full.clone()) || value.len() != 1 || value[0].value is .None {
+                return .None
+            }
+            let _ = seen.insert(full.clone())
+            result.requires_python = .Some((value[0].value.clone() ?? "", key_line))
         }
     }
     .Some(result)

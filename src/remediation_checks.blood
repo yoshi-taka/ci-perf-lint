@@ -1,0 +1,305 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/remediation-checks.ts. The TS module keeps a global
+// ruleMetaRegistry; the port takes the rule list explicitly so tests and the
+// CLI can supply the metas they have loaded.
+
+pub struct InferenceGraph {
+    pub forwards: Map<str, Vec<str>>
+    pub reverse: Map<str, Vec<str>>
+    pub transitive_forwards: Map<str, Set<str>>
+}
+
+fn rm_build_reverse_graph(forwards: Map<str, Vec<str>>) -> Map<str, Vec<str>> {
+    let reverse = Map.new()
+    forwards.for_each { source, targets =>
+        for target in targets {
+            let sources: Vec<str> = reverse.get(target.clone()) ?? Vec.new()
+            sources.push(source.clone())
+            let _ = reverse.insert(target.clone(), sources)
+        }
+    }
+    reverse
+}
+
+fn rm_build_reverse_closure(closure: Map<str, Set<str>>) -> Map<str, Vec<str>> {
+    let reverse = Map.new()
+    closure.for_each { source, targets =>
+        targets.for_each { target =>
+            let sources: Vec<str> = reverse.get(target.clone()) ?? Vec.new()
+            sources.push(source.clone())
+            let _ = reverse.insert(target.clone(), sources)
+        }
+    }
+    reverse
+}
+
+fn rm_transitive_closure(graph: Map<str, Vec<str>>) -> Map<str, Set<str>> {
+    let result = Map.new()
+    let keys: Vec<str> = Vec.new()
+    graph.for_each { key, _ => keys.push(key.clone()) }
+    keys.sort()
+    for node in keys {
+        let visited = Set.new()
+        let _ = visited.insert(node.clone())
+        let stack: Vec<str> = Vec.new()
+        let initial = graph.get(node.clone()) ?? Vec.new()
+        for item in initial {
+            stack.push(item.clone())
+        }
+        while stack.len() > 0 {
+            let current_opt = stack.try_pop()
+            let .Some(current) = current_opt else { break }
+            if visited.contains(current.clone()) {
+                continue
+            }
+            let _ = visited.insert(current.clone())
+            let next = graph.get(current.clone()) ?? Vec.new()
+            for n in next {
+                if !visited.contains(n.clone()) {
+                    stack.push(n.clone())
+                }
+            }
+        }
+        let _ = visited.remove(node.clone())
+        if visited.len() > 0 {
+            let _ = result.insert(node.clone(), visited)
+        }
+    }
+    result
+}
+
+pub fn build_inference_graph(rules: Vec<RuleMeta>) -> InferenceGraph {
+    let forwards = Map.new()
+    for rule in rules {
+        let edges: Vec<str> = Vec.new()
+        for target in rule.implied_checks {
+            edges.push(target.clone())
+        }
+        for imp in rule.implications {
+            if imp.kind != .Ordering {
+                edges.push(imp.target.clone())
+            }
+        }
+        if edges.len() > 0 {
+            let _ = forwards.insert(rule.id.clone(), edges)
+        }
+    }
+    let reverse = rm_build_reverse_graph(forwards)
+    let closure = rm_transitive_closure(forwards)
+    InferenceGraph {
+        forwards,
+        reverse,
+        transitive_forwards: closure,
+    }
+}
+
+fn rm_detect_drift_for_edges(
+    source_id: str,
+    implied_ids: Vec<str>,
+    fired_rule_ids: Set<str>,
+    evaluated_rule_ids: Set<str>,
+    mut warnings: Vec<AnalysisWarning>,
+) {
+    for implied_id in implied_ids {
+        if fired_rule_ids.contains(implied_id.clone()) {
+            continue
+        }
+        if evaluated_rule_ids.contains(implied_id.clone()) {
+            warnings.push(AnalysisWarning.new(
+                .RemediationDrift,
+                "rule-engine",
+                "Rule ${source_id} fired but implied rule ${implied_id} produced no findings — possible semantic drift or rule configuration mismatch.",
+            ))
+        } else {
+            warnings.push(AnalysisWarning.new(
+                .RemediationDrift,
+                "rule-engine",
+                "Rule ${source_id} fired but implied rule ${implied_id} was not evaluated — the implication may be stale or the target rule may be gated by unmet required features.",
+            ))
+        }
+    }
+}
+
+pub fn detect_implication_drift(
+    fired_rule_ids: Set<str>,
+    evaluated_rule_ids: Set<str>,
+    graph: InferenceGraph,
+) -> Vec<AnalysisWarning> {
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+
+    let direct_sources: Vec<str> = Vec.new()
+    graph.forwards.for_each { source_id, _ => direct_sources.push(source_id.clone()) }
+    for source_id in direct_sources {
+        if !fired_rule_ids.contains(source_id.clone()) {
+            continue
+        }
+        let implied_ids = graph.forwards.get(source_id.clone()) ?? Vec.new()
+        rm_detect_drift_for_edges(
+            source_id,
+            implied_ids,
+            fired_rule_ids,
+            evaluated_rule_ids,
+            mut warnings,
+        )
+    }
+
+    let transitive_sources: Vec<str> = Vec.new()
+    graph.transitive_forwards.for_each { source_id, _ =>
+        transitive_sources.push(source_id.clone())
+    }
+    for source_id in transitive_sources {
+        if !fired_rule_ids.contains(source_id.clone()) {
+            continue
+        }
+        let direct_ids = Set.new()
+        let direct = graph.forwards.get(source_id.clone()) ?? Vec.new()
+        for id in direct {
+            let _ = direct_ids.insert(id.clone())
+        }
+        let transitive_ids = graph.transitive_forwards.get(source_id.clone()) ?? Set.new()
+        let indirect: Vec<str> = Vec.new()
+        transitive_ids.for_each { id =>
+            if !direct_ids.contains(id.clone()) {
+                indirect.push(id.clone())
+            }
+        }
+        indirect.sort()
+        if indirect.len() > 0 {
+            rm_detect_drift_for_edges(
+                source_id,
+                indirect,
+                fired_rule_ids,
+                evaluated_rule_ids,
+                mut warnings,
+            )
+        }
+    }
+
+    warnings
+}
+
+fn rm_join_strings(items: Vec<str>, separator: str) -> str {
+    let out = ""
+    for item in items {
+        if !out.is_empty() {
+            out.push(separator)
+        }
+        out.push(item)
+    }
+    out
+}
+
+pub fn compute_implied_checks(
+    all_rules: Vec<RuleMeta>,
+    findings: Vec<Diagnostic>,
+) -> Vec<ImpliedCheck> {
+    let forwards = Map.new()
+    let direct_map = Map.new()
+    let docs_by_id = Map.new()
+
+    for rule in all_rules {
+        let _ = docs_by_id.insert(rule.id.clone(), rule.docs_path.clone())
+        let direct_set = Set.new()
+        let edges: Vec<str> = Vec.new()
+        for target in rule.implied_checks {
+            let _ = direct_set.insert(target.clone())
+            edges.push(target.clone())
+        }
+        let _ = direct_map.insert(rule.id.clone(), direct_set)
+        if edges.len() > 0 {
+            let _ = forwards.insert(rule.id.clone(), edges)
+        }
+    }
+
+    let closure = rm_transitive_closure(forwards)
+    let reverse_closure = rm_build_reverse_closure(closure)
+
+    let seen_rule_ids = Set.new()
+    for finding in findings {
+        let _ = seen_rule_ids.insert(finding.rule_id.clone())
+    }
+
+    let result: Vec<ImpliedCheck> = Vec.new()
+    let dedup = Set.new()
+
+    for finding in findings {
+        let source_id = finding.rule_id.clone()
+        let all_ids = closure.get(source_id.clone()) ?? Set.new()
+        if all_ids.len() == 0 {
+            continue
+        }
+        let direct_ids = direct_map.get(source_id.clone()) ?? Set.new()
+
+        let sorted: Vec<str> = Vec.new()
+        all_ids.for_each { id => sorted.push(id.clone()) }
+        sorted.sort()
+
+        for implied in sorted {
+            let key = "${source_id}->${implied}"
+            if dedup.contains(key.clone()) {
+                continue
+            }
+            let _ = dedup.insert(key)
+
+            let already_present = seen_rule_ids.contains(implied.clone())
+            let reason_base = if direct_ids.contains(implied.clone()) {
+                if already_present {
+                    "${source_id} fix may also be needed by existing ${implied} finding"
+                } else {
+                    "After fixing ${source_id}, validate ${implied} to ensure remediation stability"
+                }
+            } else {
+                let all_paths = reverse_closure.get(implied.clone()) ?? Vec.new()
+                let paths_unique = Set.new()
+                for p in all_paths {
+                    if p != source_id && direct_ids.contains(p.clone()) {
+                        let _ = paths_unique.insert(p.clone())
+                    }
+                }
+                let via_parts: Vec<str> = Vec.new()
+                paths_unique.for_each { p => via_parts.push(p.clone()) }
+                via_parts.sort()
+                let via = if via_parts.len() > 0 {
+                    rm_join_strings(via_parts, ", ")
+                } else {
+                    "intermediate rule"
+                }
+                if already_present {
+                    "${source_id} fix may transitively affect ${implied} (via ${via})"
+                } else {
+                    "After fixing ${source_id}, consider checking ${implied} via ${via}"
+                }
+            }
+            let docs_path = docs_by_id.get(implied.clone()) ?? ""
+            let reason = if !docs_path.is_empty() {
+                "${reason_base} (${docs_path})"
+            } else {
+                reason_base
+            }
+
+            result.push(ImpliedCheck {
+                source_rule_id: source_id.clone(),
+                implied_rule_id: implied.clone(),
+                reason,
+            })
+        }
+    }
+
+    result
+}
+
+pub fn all_registered_rule_metas() -> Vec<RuleMeta> {
+    let out: Vec<RuleMeta> = Vec.new()
+    for id in registered_workflow_rule_ids() {
+        match rule_meta_for(id) {
+            .Some(meta) => out.push(meta),
+            .None => {}
+        }
+    }
+    out
+}
+
+pub fn compute_registered_implied_checks(findings: Vec<Diagnostic>) -> Vec<ImpliedCheck> {
+    compute_implied_checks(all_registered_rule_metas(), findings)
+}

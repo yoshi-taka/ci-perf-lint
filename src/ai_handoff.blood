@@ -1,0 +1,179 @@
+namespace actions_performance_lint
+
+// Port of src/ai-handoff.ts: build the shared, deduplicated handoff lines shown
+// at the top of the handoff/markdown reports.
+
+const AH_SHARED_INSTRUCTION: str = "Before making repository or workflow changes, inspect recent git history to understand change risk. Also review related pull requests and issues when available."
+
+fn ah_unique_strings(values: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for value in values {
+        if !out.contains(value.clone()) {
+            out.push(value.clone())
+        }
+    }
+    out
+}
+
+fn ah_join(values: Vec<str>, separator: str) -> str {
+    let out = ""
+    let first = true
+    for value in values {
+        if !first {
+            out.push(separator)
+        }
+        out.push(value)
+        first = false
+    }
+    out
+}
+
+fn ah_join_backticked(values: Vec<str>) -> str {
+    let out = ""
+    let first = true
+    for value in values {
+        if !first {
+            out.push(", ")
+        }
+        out.push("`")
+        out.push(value)
+        out.push("`")
+        first = false
+    }
+    out
+}
+
+fn ah_join_quoted(values: Vec<str>) -> str {
+    let out = ""
+    let first = true
+    for value in values {
+        if !first {
+            out.push(", ")
+        }
+        out.push("\"")
+        out.push(value)
+        out.push("\"")
+        first = false
+    }
+    out
+}
+
+fn ah_render_representative_locations(locations: Vec<str>) -> str {
+    let visible: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < locations.len() && i < 5 {
+        let location = "`${locations[i]}`"
+        visible.push(location)
+        i += 1
+    }
+    let rendered = ah_join(visible, ", ")
+    let remaining = locations.len() - visible.len()
+    if remaining > 0 {
+        "${rendered}, +${remaining} more"
+    } else {
+        rendered
+    }
+}
+
+fn ah_render_repository_handoff_summary(
+    rule_id: str,
+    locations: Vec<str>,
+    fallback: Option<str>,
+) -> str {
+    if locations.len() <= 1 {
+        match fallback {
+            .Some(text) => {
+                if !text.is_empty() {
+                    return text.clone()
+                }
+            }
+            .None => {}
+        }
+    }
+    let rendered = ah_render_representative_locations(locations)
+    let summary = summarize_locations(locations)
+    let package_count = summary.package_count
+    let other_location_count = summary.other_location_count
+    if package_count >= 2 && other_location_count > 0 {
+        let plural = if other_location_count == 1 { "" } else { "s" }
+        let total = locations.len()
+        return "Review repeated $rule_id findings across $package_count packages and $other_location_count workflow/source location$plural ($total locations total), starting with $rendered. Apply one consistent fix pattern where appropriate."
+    }
+    let total = locations.len()
+    "Review repeated $rule_id findings across $total source/tooling locations, starting with $rendered. Apply one consistent fix pattern where appropriate."
+}
+
+fn ah_render_structured_workflow_handoff(finding: AggregatedFinding) -> Option<str> {
+    match finding.repair {
+        .Some(repair) => {
+            let source = DiagnosticSourceRef {
+                kind: .Workflow,
+                workflow_path: .Some(finding.workflow.clone()),
+                location: .None,
+                sources: Vec.new(),
+            }
+            let handoff = render_ai_handoff(repair, finding.rule_id, .Some(source))
+            .Some(handoff)
+        }
+        .None => .None
+    }
+}
+
+/// Build the deduplicated AI handoff lines for the top aggregated findings.
+pub fn build_ai_handoff(top_aggregated_findings: Vec<AggregatedFinding>) -> Vec<str> {
+    let lines: Vec<str> = Vec.new()
+    lines.push(AH_SHARED_INSTRUCTION.clone())
+
+    for finding in top_aggregated_findings {
+        let structured = ah_render_structured_workflow_handoff(finding)
+        match structured {
+            .Some(handoff) => {
+                lines.push(handoff)
+                continue
+            }
+            .None => {}
+        }
+
+        let fallback: Option<str> = if finding.ai_handoffs.len() > 0 {
+            .Some(finding.ai_handoffs[0].clone())
+        } else {
+            .None
+        }
+
+        if finding.scope == .Some(.Repository) {
+            lines.push(ah_render_repository_handoff_summary(
+                finding.rule_id,
+                finding.locations,
+                fallback,
+            ))
+            continue
+        }
+
+        if finding.workflows.len() >= 2 && finding.jobs.len() >= 1 {
+            let rendered_workflows = ah_join_backticked(finding.workflows)
+            let rendered_jobs = ah_join_quoted(finding.jobs)
+            lines.push("Review repeated ${finding.rule_id} findings for jobs ${rendered_jobs} across workflows ${rendered_workflows}. Apply one consistent fix pattern where appropriate instead of treating each workflow separately.")
+            continue
+        }
+
+        if finding.workflows.len() >= 2 && finding.locations.len() == 1 {
+            let rendered_workflows = ah_join_backticked(finding.workflows)
+            let location = finding.locations[0].clone()
+            lines.push("Review ${location} for repeated ${finding.rule_id} findings surfaced across workflows ${rendered_workflows}. Apply one consistent fix pattern where appropriate instead of treating each workflow separately.")
+            continue
+        }
+
+        if finding.jobs.len() >= 2 {
+            let rendered_jobs = ah_join_quoted(finding.jobs)
+            lines.push("Review ${finding.workflow} for repeated ${finding.rule_id} findings affecting jobs ${rendered_jobs}. Apply one consistent fix pattern where appropriate instead of treating each job in isolation.")
+            continue
+        }
+
+        match fallback {
+            .Some(text) => lines.push(text)
+            .None => lines.push("Review ${finding.rule_id} and apply the suggested action.")
+        }
+    }
+
+    ah_unique_strings(lines)
+}

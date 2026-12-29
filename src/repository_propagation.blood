@@ -1,0 +1,734 @@
+namespace actions_performance_lint
+
+// Port of src/repository-diagnostics/repository-propagation.ts.
+// Synchronous: file mtimes come from std.sys.Fs.stat instead of node:fs/promises.
+
+const PROP_BAND_BITS: u64 = 128
+const PROP_EDGE_SIMILARITY_THRESHOLD: f64 = 0.35
+
+@derive(Copy, Eq, Show)
+struct PropMask {
+    lo: u64
+    hi: u64
+}
+
+struct PropBandedFeatureSummary {
+    trigger: PropMask
+    shape: PropMask
+    runtime: PropMask
+    tool: PropMask
+    features: Set<str>
+}
+
+struct PropSourceEstimate {
+    source: str
+    confidence: Confidence
+    reason: str
+}
+
+fn prop_empty_mask() -> PropMask {
+    PropMask { lo: 0, hi: 0 }
+}
+
+fn prop_summary_new() -> PropBandedFeatureSummary {
+    PropBandedFeatureSummary {
+        trigger: prop_empty_mask(),
+        shape: prop_empty_mask(),
+        runtime: prop_empty_mask(),
+        tool: prop_empty_mask(),
+        features: Set.new(),
+    }
+}
+
+fn prop_feature_band(feature: str) -> u64 {
+    if feature.starts_with("trigger:")
+        || feature.starts_with("push:")
+        || feature.starts_with("filter:")
+    {
+        return 0u64
+    }
+    if feature.starts_with("runner:") {
+        return 2u64
+    }
+    if feature.starts_with("tool:")
+        || feature.starts_with("setup:")
+        || feature.starts_with("install:")
+        || feature.starts_with("uses:")
+    {
+        return 3u64
+    }
+    1u64
+}
+
+fn prop_hash_step(hash: u64, code: u64) -> u64 {
+    (hash * 31u64 + code) & 4294967295u64
+}
+
+/// JS `hash = (hash << 5) - hash + charCode; hash |= 0; Math.abs(hash) % 128`.
+fn prop_hash_to_bit(feature: str) -> u64 {
+    let hash: u64 = 0u64
+    for cp: u32 in feature.chars() {
+        let cp64 = cp.to_u64()
+        if cp64 <= 65535u64 {
+            hash = prop_hash_step(hash, cp64)
+        } else {
+            let v = cp64 - 65536u64
+            let high = 55296u64 + (v >> 10u64)
+            let low = 56320u64 + (v & 1023u64)
+            hash = prop_hash_step(hash, high)
+            hash = prop_hash_step(hash, low)
+        }
+    }
+    let abs_value: u64 = if hash >= 2147483648u64 {
+        4294967296u64 - hash
+    } else {
+        hash
+    }
+    abs_value % PROP_BAND_BITS
+}
+
+fn prop_mask_add(mask: PropMask, bit: u64) -> PropMask {
+    if bit < 64u64 {
+        PropMask { lo: mask.lo | (1u64 << bit), hi: mask.hi }
+    } else {
+        PropMask { lo: mask.lo, hi: mask.hi | (1u64 << (bit - 64u64)) }
+    }
+}
+
+fn prop_summary_add(mut summary: PropBandedFeatureSummary, feature: str) {
+    let _ = summary.features.insert(feature.clone())
+    let bit = prop_hash_to_bit(feature)
+    let band = prop_feature_band(feature)
+    if band == 0u64 {
+        summary.trigger = prop_mask_add(summary.trigger, bit)
+    } else if band == 2u64 {
+        summary.runtime = prop_mask_add(summary.runtime, bit)
+    } else if band == 3u64 {
+        summary.tool = prop_mask_add(summary.tool, bit)
+    } else {
+        summary.shape = prop_mask_add(summary.shape, bit)
+    }
+}
+
+fn prop_setup_kind_label(kind: SetupActionKind) -> str {
+    match kind {
+        .Node => "node",
+        .Python => "python",
+        .Go => "go",
+        .Java => "java",
+        .Ruby => "ruby",
+        .Dotnet => "dotnet",
+        .Bun => "bun",
+    }
+}
+
+fn prop_build_banded_feature_summary(workflow: WorkflowDocument) -> PropBandedFeatureSummary {
+    let summary = prop_summary_new()
+    let wff = get_workflow_facts_gha_pub(workflow)
+    if wff.trigger_facts.has_push {
+        prop_summary_add(mut summary, "trigger:push")
+    }
+    if wff.trigger_facts.has_pull_request {
+        prop_summary_add(mut summary, "trigger:pr")
+    }
+    if wff.trigger_facts.has_schedule {
+        prop_summary_add(mut summary, "trigger:schedule")
+    }
+    if wff.trigger_facts.has_workflow_dispatch {
+        prop_summary_add(mut summary, "trigger:dispatch")
+    }
+    if wff.trigger_facts.has_workflow_call {
+        prop_summary_add(mut summary, "trigger:workflow_call")
+    }
+    if wff.trigger_facts.push.has_tag_only {
+        prop_summary_add(mut summary, "push:tag_only")
+    }
+    if wff.trigger_facts.push.has_branch_push {
+        prop_summary_add(mut summary, "push:branch")
+    }
+    if wff.trigger_facts.has_trigger_path_filter {
+        prop_summary_add(mut summary, "filter:path")
+    }
+    if wff.has_concurrency {
+        prop_summary_add(mut summary, "shape:concurrency")
+    }
+    if wff.is_heavy_workflow {
+        prop_summary_add(mut summary, "shape:heavy")
+    }
+    if wff.looks_release_like {
+        prop_summary_add(mut summary, "shape:release")
+    }
+    if wff.looks_meta_check_like {
+        prop_summary_add(mut summary, "shape:meta")
+    }
+    if wff.looks_agentic_like {
+        prop_summary_add(mut summary, "shape:agentic")
+    }
+
+    for job in workflow.jobs {
+        let jf = get_job_facts(workflow, job)
+        let lowered_id = ascii_lower(job.id)
+        if wa_has_word(lowered_id, "build") {
+            prop_summary_add(mut summary, "kind:build")
+        }
+        if wa_has_word(lowered_id, "test") {
+            prop_summary_add(mut summary, "kind:test")
+        }
+        if wa_has_word(lowered_id, "lint") {
+            prop_summary_add(mut summary, "kind:lint")
+        }
+        if wa_has_word(lowered_id, "deploy") {
+            prop_summary_add(mut summary, "kind:deploy")
+        }
+        if wa_has_word(lowered_id, "release") {
+            prop_summary_add(mut summary, "kind:release")
+        }
+        if jf.docker_usage {
+            prop_summary_add(mut summary, "tool:docker")
+        }
+        if jf.has_timeout {
+            prop_summary_add(mut summary, "job:timeout")
+        }
+        let spec = get_runs_on_spec(workflow.doc, job)
+        if spec.labels.len() > 0 {
+            let labels_text = prop_join_strings(spec.labels, "-")
+            prop_summary_add(mut summary, "runner:${labels_text}")
+        }
+
+        for step in job.steps {
+            let sf = get_step_facts(workflow.doc, step)
+            match sf.setup_action_kind {
+                .Some(kind) => {
+                    let kind_label = prop_setup_kind_label(kind)
+                    prop_summary_add(mut summary, "setup:${kind_label}")
+                }
+                .None => {}
+            }
+            match sf.install_command.clone() {
+                .Some(command) => {
+                    prop_summary_add(mut summary, "install:${command}")
+                }
+                .None => {}
+            }
+            match step.uses.clone() {
+                .Some(uses) => {
+                    let at_index: u64 = if uses.contains("@") {
+                        uses.find("@") ?? uses.len()
+                    } else {
+                        uses.len()
+                    }
+                    let prefix = if at_index > 0u64 && at_index < uses.len() {
+                        uses[..at_index].clone()
+                    } else {
+                        uses.clone()
+                    }
+                    prop_summary_add(mut summary, "uses:${prefix}")
+                }
+                .None => {}
+            }
+        }
+    }
+
+    summary
+}
+
+fn prop_mask_is_zero(mask: PropMask) -> bool {
+    mask.lo == 0u64 && mask.hi == 0u64
+}
+
+fn prop_masks_disjoint(a: PropMask, b: PropMask) -> bool {
+    (a.lo & b.lo) == 0u64 && (a.hi & b.hi) == 0u64
+}
+
+fn prop_mask_pair_incompatible(a: PropMask, b: PropMask) -> bool {
+    !prop_mask_is_zero(a) && !prop_mask_is_zero(b) && prop_masks_disjoint(a, b)
+}
+
+fn prop_band_incompatible(a: PropBandedFeatureSummary, b: PropBandedFeatureSummary) -> bool {
+    prop_mask_pair_incompatible(a.trigger, b.trigger)
+        || prop_mask_pair_incompatible(a.shape, b.shape)
+        || prop_mask_pair_incompatible(a.runtime, b.runtime)
+        || prop_mask_pair_incompatible(a.tool, b.tool)
+}
+
+fn prop_banded_jaccard_similarity(
+    a: PropBandedFeatureSummary,
+    b: PropBandedFeatureSummary,
+    threshold: f64,
+) -> Option<f64> {
+    if prop_band_incompatible(a, b) {
+        return .None
+    }
+    let sim = jaccard_index(a.features.clone(), b.features.clone())
+    if sim >= threshold {
+        .Some(sim)
+    } else {
+        .None
+    }
+}
+
+fn prop_resolve_path(repo_root: str, relative_path: str) -> str {
+    if relative_path.starts_with("/") {
+        return std.path.normalize(relative_path)
+    }
+    let base = repo_root.trim()
+    if base.is_empty() {
+        return std.path.normalize(relative_path)
+    }
+    std.path.normalize(std.path.join(base, relative_path))
+}
+
+fn prop_file_mtime_ms(file_path: str) -> f64 needs { std.sys.Fs } {
+    let stat_result = try std.sys.Fs.stat(file_path)
+    match stat_result {
+        .Ok(stats) => stats.modified.ns.to_f64() / 1_000_000.0,
+        .Err(_) => 0.0,
+    }
+}
+
+fn prop_template_score(workflow: WorkflowDocument) -> f64 {
+    let name_source = match workflow.name.clone() {
+        .Some(name) => name,
+        .None => workflow.relative_path.clone(),
+    }
+    let words = "template starter example scaffold boilerplate blueprint quickstart".split(" ")
+    if wa_has_any_word(name_source, words) {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+fn prop_centrality_score(
+    workflow_path: str,
+    feature_summaries: Map<str, PropBandedFeatureSummary>,
+    members: Vec<str>,
+) -> f64 {
+    let wf_opt = feature_summaries.lookup(workflow_path.clone())
+    let wf = match wf_opt {
+        .Some(summary) => summary,
+        .None => return 0.0,
+    }
+    if members.len() < 2u64 {
+        return 0.0
+    }
+    let total: f64 = 0.0
+    let count: u64 = 0
+    for other in members {
+        if other == workflow_path {
+            continue
+        }
+        match feature_summaries.lookup(other.clone()) {
+            .Some(other_summary) => {
+                total += jaccard_index(wf.features, other_summary.features.clone())
+                count += 1
+            }
+            .None => {}
+        }
+    }
+    if count > 0u64 {
+        total / count.to_f64()
+    } else {
+        0.0
+    }
+}
+
+fn prop_outbound_edge_score(workflow_path: str, edges: Vec<SimilarityEdge>) -> f64 {
+    let count: u64 = 0
+    for edge in edges {
+        if edge.source == workflow_path {
+            count += 1
+        }
+    }
+    count.to_f64()
+}
+
+fn prop_estimate_source_workflow(
+    members: Vec<str>,
+    workflow_docs: Map<str, WorkflowDocument>,
+    feature_summaries: Map<str, PropBandedFeatureSummary>,
+    edges: Vec<SimilarityEdge>,
+    repo_root: str,
+) -> PropSourceEstimate needs { std.sys.Fs } {
+    if members.len() == 0u64 {
+        return PropSourceEstimate {
+            source: "",
+            confidence: .Low,
+            reason: "empty cluster",
+        }
+    }
+    if members.len() == 1u64 {
+        return PropSourceEstimate {
+            source: members[0].clone(),
+            confidence: .Low,
+            reason: "single member cluster",
+        }
+    }
+
+    let scores: Map<str, f64> = Map.new()
+    let age_scores: Map<str, f64> = Map.new()
+    let template_scores: Map<str, f64> = Map.new()
+    let centrality_scores: Map<str, f64> = Map.new()
+    let edge_scores: Map<str, f64> = Map.new()
+
+    let max_age: f64 = 0.0
+    let max_centrality: f64 = 0.0
+    let max_edge: f64 = 0.0
+
+    for m in members.clone() {
+        match workflow_docs.lookup(m.clone()) {
+            .Some(doc) => {
+                let file_path = prop_resolve_path(repo_root, doc.relative_path)
+                let bt = prop_file_mtime_ms(file_path)
+                let _ = age_scores.insert(m.clone(), bt)
+                if bt > max_age {
+                    max_age = bt
+                }
+            }
+            .None => {}
+        }
+    }
+
+    for m in members.clone() {
+        match workflow_docs.lookup(m.clone()) {
+            .Some(doc) => {
+                let ts = prop_template_score(doc)
+                let _ = template_scores.insert(m.clone(), ts)
+            }
+            .None => {}
+        }
+
+        let cs = prop_centrality_score(m, feature_summaries, members)
+        let _ = centrality_scores.insert(m.clone(), cs)
+        if cs > max_centrality {
+            max_centrality = cs
+        }
+
+        let es = prop_outbound_edge_score(m, edges)
+        let _ = edge_scores.insert(m.clone(), es)
+        if es > max_edge {
+            max_edge = es
+        }
+    }
+
+    for m in members.clone() {
+        let age_value: f64 = age_scores.get(m.clone()) ?? 0.0
+        let age_n = if max_age > 0.0 { age_value / max_age } else { 0.0 }
+        let template_n: f64 = template_scores.get(m.clone()) ?? 0.0
+        let central_value: f64 = centrality_scores.get(m.clone()) ?? 0.0
+        let central_n = if max_centrality > 0.0 {
+            central_value / max_centrality
+        } else {
+            0.0
+        }
+        let edge_value: f64 = edge_scores.get(m.clone()) ?? 0.0
+        let edge_n = if max_edge > 0.0 { edge_value / max_edge } else { 0.0 }
+        let score = age_n * 0.3 + template_n * 0.25 + central_n * 0.3 + edge_n * 0.15
+        let _ = scores.insert(m.clone(), score)
+    }
+
+    let best_source = members[0].clone()
+    let best_score_initial: f64 = scores.get(best_source.clone()) ?? 0.0
+    let best_score = best_score_initial
+    for m in members.clone() {
+        let s: f64 = scores.get(m.clone()) ?? 0.0
+        if s > best_score {
+            best_score = s
+            best_source = m.clone()
+        }
+    }
+
+    let age_reason: f64 = age_scores.get(best_source.clone()) ?? 0.0
+    let template_val: f64 = template_scores.get(best_source.clone()) ?? 0.0
+    let central_val: f64 = centrality_scores.get(best_source.clone()) ?? 0.0
+    let edge_val: f64 = edge_scores.get(best_source.clone()) ?? 0.0
+    let reasons: Vec<str> = Vec.new()
+    if age_reason > 0.0 && age_reason == max_age {
+        reasons.push("oldest workflow")
+    }
+    if template_val > 0.0 {
+        reasons.push("template-like naming")
+    }
+    if central_val > 0.0 && central_val == max_centrality {
+        reasons.push("highest structural similarity to peers")
+    }
+    if edge_val > 0.0 && edge_val == max_edge {
+        reasons.push("most outbound similarity edges")
+    }
+
+    let confidence: Confidence = if reasons.len() >= 2u64 {
+        .High
+    } else if reasons.len() >= 1u64 {
+        .Medium
+    } else {
+        .Low
+    }
+    let reason = if reasons.len() > 0u64 {
+        prop_join_strings(reasons, "; ")
+    } else {
+        "weakest heuristic signal"
+    }
+
+    PropSourceEstimate {
+        source: best_source,
+        confidence,
+        reason,
+    }
+}
+
+fn prop_bfs_propagation_depth(
+    source: str,
+    members: Vec<str>,
+    edges: Vec<SimilarityEdge>,
+) -> u64 {
+    if members.len() <= 1u64 {
+        return 0u64
+    }
+    let adjacency: Map<str, Vec<str>> = Map.new()
+    for m in members {
+        let _ = adjacency.insert(m.clone(), Vec.new())
+    }
+    for edge in edges {
+        let a_list: Vec<str> = adjacency.get(edge.source.clone()) ?? Vec.new()
+        if adjacency.contains(edge.source.clone()) {
+            a_list.push(edge.target.clone())
+            let _ = adjacency.insert(edge.source.clone(), a_list)
+        }
+        let b_list: Vec<str> = adjacency.get(edge.target.clone()) ?? Vec.new()
+        if adjacency.contains(edge.target.clone()) {
+            b_list.push(edge.source.clone())
+            let _ = adjacency.insert(edge.target.clone(), b_list)
+        }
+    }
+
+    let visited = Set.new()
+    let _ = visited.insert(source.clone())
+    let queue: Vec<(str, u64)> = Vec.new()
+    queue.push((source.clone(), 0u64))
+    let max_depth: u64 = 0u64
+    let head: u64 = 0u64
+    while head < queue.len() {
+        let current = queue[head].0.clone()
+        let depth = queue[head].1
+        head += 1
+        if depth > max_depth {
+            max_depth = depth
+        }
+        let neighbors = adjacency.get(current) ?? Vec.new()
+        for n in neighbors {
+            if !visited.contains(n.clone()) {
+                let _ = visited.insert(n.clone())
+                queue.push((n.clone(), depth + 1u64))
+            }
+        }
+    }
+    max_depth
+}
+
+fn prop_compute_diffusion_metrics(
+    members: Vec<str>,
+    all_workflow_paths: Vec<str>,
+    feature_summaries: Map<str, PropBandedFeatureSummary>,
+    edges: Vec<SimilarityEdge>,
+    source: str,
+    member_findings: Map<str, Vec<Diagnostic>>,
+) -> DiffusionMetrics {
+    let total_count = all_workflow_paths.len()
+    let diffusion_coefficient = if total_count > 0u64 {
+        members.len().to_f64() / total_count.to_f64()
+    } else {
+        0.0
+    }
+
+    let centrality_by_path: Map<str, f64> = Map.new()
+    for m in members.clone() {
+        let cs = prop_centrality_score(m, feature_summaries, members)
+        let _ = centrality_by_path.insert(m.clone(), cs)
+    }
+    let max_centrality: f64 = 1.0
+    for m in members.clone() {
+        let c: f64 = centrality_by_path.get(m.clone()) ?? 0.0
+        if c > max_centrality {
+            max_centrality = c
+        }
+    }
+
+    let weighted_mass: f64 = 0.0
+    member_findings.for_each { m, diags =>
+        let centrality_raw: f64 = centrality_by_path.get(m.clone()) ?? 0.0
+        let centrality = centrality_raw / max_centrality
+        for d in diags {
+            weighted_mass += d.score.to_f64() * centrality
+        }
+    }
+
+    let propagation_depth = prop_bfs_propagation_depth(source, members, edges)
+
+    let central_sum: f64 = 0.0
+    for m in members.clone() {
+        central_sum += centrality_by_path.get(m.clone()) ?? 0.0
+    }
+    let workflow_centrality = if members.len() > 0u64 {
+        central_sum / members.len().to_f64()
+    } else {
+        0.0
+    }
+
+    DiffusionMetrics {
+        diffusion_coefficient,
+        weighted_diffusion_mass: std.f64.round(weighted_mass * 100.0) / 100.0,
+        propagation_depth,
+        workflow_centrality: std.f64.round(workflow_centrality * 1000.0) / 1000.0,
+    }
+}
+
+fn prop_compare_clusters(a: PropagationCluster, b: PropagationCluster) -> Ordering {
+    if a.metrics.weighted_diffusion_mass > b.metrics.weighted_diffusion_mass {
+        return .Less
+    }
+    if a.metrics.weighted_diffusion_mass < b.metrics.weighted_diffusion_mass {
+        return .Greater
+    }
+    if a.metrics.diffusion_coefficient > b.metrics.diffusion_coefficient {
+        return .Less
+    }
+    if a.metrics.diffusion_coefficient < b.metrics.diffusion_coefficient {
+        return .Greater
+    }
+    .Equal
+}
+
+pub fn build_propagation_clusters(
+    findings: Vec<Diagnostic>,
+    workflows: Vec<WorkflowDocument>,
+    repo_root: str,
+) -> Vec<PropagationCluster> needs { std.sys.Fs } {
+    let all_workflow_paths: Vec<str> = Vec.new()
+    for w in workflows {
+        all_workflow_paths.push(w.relative_path.clone())
+    }
+    all_workflow_paths.sort()
+
+    let workflow_by_path: Map<str, WorkflowDocument> = Map.new()
+    for w in workflows {
+        let _ = workflow_by_path.insert(w.relative_path.clone(), w.clone())
+    }
+
+    let findings_by_rule: Map<str, Vec<Diagnostic>> = Map.new()
+    let rule_order: Vec<str> = Vec.new()
+    for finding in findings {
+        let rule_id = finding.rule_id.clone()
+        if !findings_by_rule.contains(rule_id.clone()) {
+            rule_order.push(rule_id.clone())
+        }
+        let list: Vec<Diagnostic> = findings_by_rule.get(rule_id.clone()) ?? Vec.new()
+        list.push(finding.clone())
+        let _ = findings_by_rule.insert(rule_id, list)
+    }
+
+    let feature_summaries: Map<str, PropBandedFeatureSummary> = Map.new()
+    for w in workflows {
+        let summary = prop_build_banded_feature_summary(w)
+        let _ = feature_summaries.insert(w.relative_path.clone(), summary)
+    }
+
+    let clusters: Vec<PropagationCluster> = Vec.new()
+
+    for rule_id in rule_order {
+        let rule_findings = findings_by_rule.get(rule_id.clone()) ?? Vec.new()
+
+        let member_paths: Vec<str> = Vec.new()
+        for f in rule_findings.clone() {
+            if !member_paths.contains(f.workflow.clone()) {
+                member_paths.push(f.workflow.clone())
+            }
+        }
+        member_paths.sort()
+
+        let edges: Vec<SimilarityEdge> = Vec.new()
+        let i: u64 = 0u64
+        while i < member_paths.len() {
+            let a_path = member_paths[i].clone()
+            match feature_summaries.lookup(a_path.clone()) {
+                .Some(a_summary) => {
+                    let j = i + 1u64
+                    while j < member_paths.len() {
+                        let b_path = member_paths[j].clone()
+                        match feature_summaries.lookup(b_path.clone()) {
+                            .Some(b_summary) => {
+                                match prop_banded_jaccard_similarity(
+                                    a_summary,
+                                    b_summary,
+                                    PROP_EDGE_SIMILARITY_THRESHOLD,
+                                ) {
+                                    .Some(similarity) => {
+                                        edges.push(SimilarityEdge {
+                                            source: a_path.clone(),
+                                            target: b_path.clone(),
+                                            similarity,
+                                        })
+                                    }
+                                    .None => {}
+                                }
+                            }
+                            .None => {}
+                        }
+                        j += 1u64
+                    }
+                }
+                .None => {}
+            }
+            i += 1u64
+        }
+
+        let source_estimate = prop_estimate_source_workflow(
+            member_paths,
+            workflow_by_path,
+            feature_summaries,
+            edges,
+            repo_root,
+        )
+
+        let member_findings: Map<str, Vec<Diagnostic>> = Map.new()
+        for f in rule_findings {
+            let wf_path = f.workflow.clone()
+            let list: Vec<Diagnostic> = member_findings.get(wf_path.clone()) ?? Vec.new()
+            list.push(f.clone())
+            let _ = member_findings.insert(wf_path, list)
+        }
+
+        let metrics = prop_compute_diffusion_metrics(
+            member_paths,
+            all_workflow_paths,
+            feature_summaries,
+            edges,
+            source_estimate.source,
+            member_findings,
+        )
+
+        clusters.push(PropagationCluster {
+            rule_id: rule_id.clone(),
+            source_workflow: source_estimate.source.clone(),
+            source_confidence: source_estimate.confidence,
+            source_reason: source_estimate.reason.clone(),
+            member_workflows: member_paths.clone(),
+            member_count: member_paths.len(),
+            similarity_edges: edges,
+            metrics,
+        })
+    }
+
+    clusters.sort_by { a, b => prop_compare_clusters(a, b) }
+    clusters
+}
+
+fn prop_join_strings(items: Vec<str>, separator: str) -> str {
+    let out = ""
+    for item in items {
+        if !out.is_empty() {
+            out.push(separator)
+        }
+        out.push(item)
+    }
+    out
+}

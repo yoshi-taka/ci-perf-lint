@@ -108,7 +108,7 @@ fn otc_tsc_skipped(script_command: str) -> bool {
             return true
         }
     }
-    if otc_has_scope_flag(script_command) {
+    if rec_has_scope_flag(script_command) {
         return true
     }
     for words in tool_invocations(script_command) {
@@ -153,95 +153,199 @@ fn otc_script_location(pkg_text: str, script_name: str) -> (u64, u64) {
     line_column_for_index(pkg_text, idx)
 }
 
+fn otc_canonical_tsrs_spec(spec: str) -> bool {
+    let mut_text = spec.trim().clone()
+    if mut_text.starts_with("npm:tsrs@") {
+        mut_text = mut_text[9..].clone()
+    }
+    if mut_text.starts_with("^") || mut_text.starts_with("~") {
+        mut_text = mut_text[1..].clone()
+    }
+    if mut_text.len() == 0 {
+        return false
+    }
+    let mut_core = mut_text.clone()
+    let plus = mut_core.find("+") ?? mut_core.len()
+    if plus < mut_core.len() {
+        let build = mut_core[plus + 1..].clone()
+        if build.len() == 0 {
+            return false
+        }
+        for i in 0..build.len() {
+            let b = build.byte(i)
+            if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+                || b == 46 || b == 45)
+            {
+                return false
+            }
+        }
+        mut_core = mut_core[..plus].clone()
+    }
+    let dash = mut_core.find("-") ?? mut_core.len()
+    if dash < mut_core.len() {
+        let pre = mut_core[dash + 1..].clone()
+        if pre.len() == 0 {
+            return false
+        }
+        for i in 0..pre.len() {
+            let b = pre.byte(i)
+            if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+                || b == 46 || b == 45)
+            {
+                return false
+            }
+        }
+        mut_core = mut_core[..dash].clone()
+    }
+    let parts = mut_core.split(".")
+    if parts.len() != 3 {
+        return false
+    }
+    for part in parts {
+        if part.len() == 0 {
+            return false
+        }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if b < 48 || b > 57 {
+                return false
+            }
+        }
+    }
+    true
+}
+
 pub fn collect_prefer_oxlint_type_check_over_tsc_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
-    let pkg_text = scan.cached_text("package.json") ?? return findings
-    let pkg_opt = parse_package_json_object_text(pkg_text)
-    let pkg = match pkg_opt {
-        .Some(v) => v,
-        .None => return findings
-    }
-    match otc_get_dep_spec(pkg, "oxlint") {
-        .None => return findings,
-        .Some(oxlint_decl) => {
-            if oxlint_decl.starts_with("npm:") && !oxlint_decl.starts_with("npm:oxlint@") {
-                return findings
-            }
-        }
-    }
-    let scripts: Vec<(str, str)> = Vec.new()
-    match pkg.get("scripts") ?? .Null {
-        .Map(pairs) => {
-            for p in pairs {
-                match p.value {
-                    .Str(s) => scripts.push((p.key.clone(), s.clone())),
-                    _ => {}
-                }
-            }
-        }
-        _ => {}
-    }
-    if scripts.len() == 0 {
-        return findings
-    }
-    let oxlint_spec = otc_get_dep_spec(pkg, "oxlint") ?? ""
-    let typescript_spec = otc_get_dep_spec(pkg, "typescript") ?? ""
-    let tsgolint_spec_opt = otc_get_dep_spec(pkg, "oxlint-tsgolint")
-    let tsrs_spec_opt = otc_get_dep_spec(pkg, "tsrs")
-    let tsrs_present = tsrs_spec_opt.is_some()
-    let tsgolint7 = match tsgolint_spec_opt.clone() {
-        .Some(spec) => !otc_below(spec, 7, 0) && otc_below(spec, 8, 0),
-        .None => false
-    }
-    let needs_tsrs = tsrs_present && !tsgolint7
-    let min_minor: u64 = if needs_tsrs { 92 } else { 51 }
-    let minimum_oxlint = if needs_tsrs { "1.92.0" } else { "1.51.0" }
-    let oxlint_current = otc_at_least(oxlint_spec, 1, min_minor)
-    let backend_present = tsrs_present || tsgolint7
-    let typescript7 = typescript_spec.len() > 0 && otc_at_least(typescript_spec, 7, 0)
-    let suggestion = oxlint_type_check_suggestion_for_package(
-        oxlint_current,
-        backend_present,
-        typescript7,
-        .Some(minimum_oxlint),
-    )
     let meta = RuleMeta.new(
         "prefer-oxlint-type-check-over-tsc",
         .Warning,
         .Medium,
         "docs/rules/prefer-oxlint-type-check-over-tsc.md",
     )
-    for entry in scripts {
-        let script_name = entry.0
-        let script_command = entry.1
-        if !text_runs_tsc_type_check(script_command) {
+    for manifest_path in ws_package_manifest_paths(scan) {
+        let .Some(pkg_text) = scan.cached_text(manifest_path) else { continue }
+        let pkg_opt = parse_package_json_object_text(pkg_text)
+        let pkg = match pkg_opt {
+            .Some(v) => v,
+            .None => continue
+        }
+        match otc_get_dep_spec(pkg, "oxlint") {
+            .None => continue,
+            .Some(oxlint_decl) => {
+                if oxlint_decl.starts_with("npm:") && !oxlint_decl.starts_with("npm:oxlint@") {
+                    continue
+                }
+            }
+        }
+        let scripts: Vec<(str, str)> = Vec.new()
+        match pkg.get("scripts") ?? .Null {
+            .Map(pairs) => {
+                for p in pairs {
+                    match p.value {
+                        .Str(s) => scripts.push((p.key.clone(), s.clone())),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        if scripts.len() == 0 {
             continue
         }
-        if otc_tsc_skipped(script_command) {
-            continue
+        let mut_suggestion: Option<str> = .None
+        for entry in scripts {
+            let script_name = entry.0
+            let script_command = entry.1
+            if !text_runs_tsc_type_check(script_command) {
+                continue
+            }
+            if otc_tsc_skipped(script_command) {
+                continue
+            }
+            if mut_suggestion.is_none() {
+                let oxlint_spec_opt = effective_dependency_version_spec_for_manifest(
+                    scan,
+                    pkg,
+                    "oxlint".split("|"),
+                    manifest_path,
+                )
+                let typescript_spec_opt = effective_dependency_version_spec_for_manifest(
+                    scan,
+                    pkg,
+                    "typescript".split("|"),
+                    manifest_path,
+                )
+                let tsgolint_spec_opt = effective_dependency_version_spec_for_manifest(
+                    scan,
+                    pkg,
+                    "oxlint-tsgolint".split("|"),
+                    manifest_path,
+                )
+                let tsrs_spec_opt = effective_dependency_version_spec_for_manifest(
+                    scan,
+                    pkg,
+                    "tsrs".split("|"),
+                    manifest_path,
+                )
+                let tsrs_direct_spec = otc_get_dep_spec(pkg, "tsrs")
+                let tsrs_present = tsrs_spec_opt.is_some()
+                    || match tsrs_direct_spec {
+                        .Some(spec) => otc_canonical_tsrs_spec(spec),
+                        .None => false
+                    }
+                let tsgolint7 = match tsgolint_spec_opt.clone() {
+                    .Some(spec) => version_spec_is_below(spec, (7, 0, 0)) == .Some(false)
+                        && version_spec_is_below(spec, (8, 0, 0)) == .Some(true),
+                    .None => false
+                }
+                let needs_tsrs = tsrs_present && !tsgolint7
+                let minimum_minor: u64 = if needs_tsrs { 92 } else { 51 }
+                let minimum_oxlint = if needs_tsrs { "1.92.0" } else { "1.51.0" }
+                let oxlint_current = match oxlint_spec_opt {
+                    .Some(spec) => version_spec_is_below(spec, (1, minimum_minor, 0)) == .Some(false),
+                    .None => false
+                }
+                let backend_present = tsrs_present || tsgolint7
+                let typescript7 = match typescript_spec_opt {
+                    .Some(spec) => version_spec_is_below(spec, (7, 0, 0)) == .Some(false),
+                    .None => false
+                }
+                mut_suggestion = .Some(oxlint_type_check_suggestion_for_package(
+                    oxlint_current,
+                    backend_present,
+                    typescript7,
+                    .Some(minimum_oxlint),
+                ))
+            }
+            let suggestion = match mut_suggestion.clone() {
+                .Some(v) => v,
+                .None => ""
+            }
+            let loc = otc_script_location(pkg_text, script_name)
+            let message = "package.json script \"${script_name}\" runs a separate tsc type-check (\"${script_command}\") while this package declares oxlint.".clone()
+            let why = oxlint_type_check_why()
+            let measurement = oxlint_type_check_measurement_hint()
+            let display_path = if manifest_path.len() == 0 { "package.json" } else { manifest_path }
+            let ai = "Review ${display_path} script \"${script_name}\". ${suggestion} These are this package's declaration/lockfile prerequisites, not proof of installed tool or config compatibility. Verify identical projects, source coverage, references and compiler diagnostics before replacing the standalone check; preserve compiler options and separate declaration/build emit. Do not borrow another workspace's oxlint, TypeScript or backend.".clone()
+            let diagnostic = rd_build_diagnostic(
+                context,
+                meta,
+                display_path,
+                message,
+                why,
+                suggestion,
+                measurement,
+                ai,
+                45,
+                .None,
+                .None,
+            )
+            diagnostic.location.line = loc.0
+            diagnostic.location.column = loc.1
+            findings.push(diagnostic)
         }
-        let loc = otc_script_location(pkg_text, script_name)
-        let message = "package.json script \"${script_name}\" runs a separate tsc type-check (\"${script_command}\") while this package declares oxlint.".clone()
-        let why = oxlint_type_check_why()
-        let measurement = oxlint_type_check_measurement_hint()
-        let ai = "Review package.json script \"${script_name}\". ${suggestion} These are this package's declaration/lockfile prerequisites, not proof of installed tool or config compatibility. Verify identical projects, source coverage, references and compiler diagnostics before replacing the standalone check; preserve compiler options and separate declaration/build emit. Do not borrow another workspace's oxlint, TypeScript or backend.".clone()
-        let diagnostic = rd_build_diagnostic(
-            context,
-            meta,
-            "package.json",
-            message,
-            why,
-            suggestion,
-            measurement,
-            ai,
-            45,
-            .None,
-            .None,
-        )
-        diagnostic.location.line = loc.0
-        diagnostic.location.column = loc.1
-        findings.push(diagnostic)
     }
     findings
 }

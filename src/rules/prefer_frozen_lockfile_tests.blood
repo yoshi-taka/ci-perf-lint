@@ -1,8 +1,7 @@
 namespace actions_performance_lint
 
-// Mirrors the intent of prefer-frozen-lockfile in the TS suite. The scan-based
-// .npmrc / package.json / .yarnrc.yml suppressions are not exercised because
-// the scan context is not ported.
+// Mirrors the intent of prefer-frozen-lockfile in the TS suite, including the
+// scan-context .npmrc / pnpm lockfile / package.json / .yarnrc.yml branches.
 
 fn pfl_wf(run: str, env: str) -> WorkflowDocument fails { WorkflowParseError } {
     parse_workflow(
@@ -67,4 +66,110 @@ test "prefer-frozen-lockfile skips installs in throwaway directories" {
         "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cd sub && pnpm install\n",
     )?
     assert check_prefer_frozen_lockfile(inside_repo).len() == 1
+}
+
+fn pfl_test_ctx(files: Vec<(str, str)>) -> RuleContext {
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    for pair in files {
+        let _ = scan.known_paths.insert(pair.0.clone())
+        let _ = scan.text_cache.insert(pair.0.clone(), pair.1.clone())
+    }
+    ctx.scan_context = .Some(scan.clone())
+    ctx
+}
+
+fn pfl_scan_check(wf: WorkflowDocument, files: Vec<(str, str)>) -> u64 {
+    check_prefer_frozen_lockfile_with_context(wf, pfl_test_ctx(files)).len()
+}
+
+test "prefer-frozen-lockfile uses pnpm lockfile and npmrc scan context" {
+    let lock = "lockfileVersion: '9.0'\n"
+    assert pfl_scan_check(
+        pfl_wf("pnpm install", "")?,
+        [("pnpm-lock.yaml", lock.clone()), ("pnpm-workspace.yaml", "packages:\n  - apps/*\n")],
+    ) == 0
+    assert pfl_scan_check(
+        pfl_wf("pnpm install", "")?,
+        [("pnpm-workspace.yaml", "packages:\n  - apps/*\n")],
+    ) == 1
+    assert pfl_scan_check(
+        pfl_wf("pnpm install", "")?,
+        [("pnpm-lock.yaml", lock.clone()), (".npmrc", "frozen-lockfile=false\n")],
+    ) == 1
+    assert pfl_scan_check(
+        pfl_wf("pnpm install", "")?,
+        [("pnpm-lock.yaml", lock.clone()), (".npmrc", "frozen-lockfile=true\n")],
+    ) == 0
+
+    let cd = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cd src-ui && pnpm install\n",
+    )?
+    assert pfl_scan_check(
+        cd,
+        [
+            ("src-ui/pnpm-lock.yaml", lock.clone()),
+            ("src-ui/.npmrc", "shamefully-hoist=true\n"),
+        ],
+    ) == 0
+    assert pfl_scan_check(
+        cd,
+        [
+            ("src-ui/pnpm-lock.yaml", lock.clone()),
+            ("src-ui/.npmrc", "prefer-offline=true\n"),
+            (".npmrc", "frozen-lockfile=false\n"),
+        ],
+    ) == 1
+    assert pfl_scan_check(
+        cd,
+        [("pnpm-lock.yaml", lock.clone()), ("src-ui/.npmrc", "frozen-lockfile=false\n")],
+    ) == 1
+
+    let ci_false = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    env:\n      CI: false\n    steps:\n      - run: pnpm install\n",
+    )?
+    assert pfl_scan_check(ci_false, [("pnpm-lock.yaml", lock.clone())]) == 1
+}
+
+test "prefer-frozen-lockfile uses yarn package.json and yarnrc scan context" {
+    let modern = pfl_wf("yarn install", "")?
+    assert pfl_scan_check(
+        modern,
+        [("package.json", "{\"packageManager\":\"yarn@4.0.0\"}")],
+    ) == 0
+    assert pfl_scan_check(
+        modern,
+        [("package.json", "{\"packageManager\":\"yarn@1.22.22\"}")],
+    ) == 1
+    assert pfl_scan_check(modern, [(".yarnrc.yml", "nodeLinker: node-modules\n")]) == 0
+    assert pfl_scan_check(
+        modern,
+        [
+            ("package.json", "{\"packageManager\":\"yarn@4.0.0\"}"),
+            (".yarnrc.yml", "enableImmutableInstalls: false\n"),
+        ],
+    ) == 1
+
+    let disabled_env = pfl_wf(
+        "yarn install",
+        "    env:\n      YARN_ENABLE_IMMUTABLE_INSTALLS: false\n",
+    )?
+    assert pfl_scan_check(
+        disabled_env,
+        [("package.json", "{\"packageManager\":\"yarn@4.0.0\"}")],
+    ) == 1
+
+    let ci_false = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    env:\n      CI: \"0\"\n    steps:\n      - run: yarn install\n",
+    )?
+    assert pfl_scan_check(
+        ci_false,
+        [("package.json", "{\"packageManager\":\"yarn@4.0.0\"}")],
+    ) == 1
 }

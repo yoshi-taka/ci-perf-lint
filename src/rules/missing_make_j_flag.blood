@@ -1,8 +1,8 @@
 namespace actions_performance_lint
 
-// Port of src/rules/missing-make-j-flag.ts. Makefile recipe chain scanning
-// waits for the Makefile parser port; direct make/cmake invocations match TS
-// without a scan context.
+// Port of src/rules/missing-make-j-flag.ts, including Makefile recipe-chain
+// evidence from cached scan text (targets, prerequisites, includes, sub-makes,
+// variable expansion, and internal-parallel tool detection).
 
 pub fn missing_make_j_flag_meta() -> RuleMeta {
     RuleMeta.new(
@@ -115,6 +115,262 @@ fn mmj_step_env_with_runtime(
     env
 }
 
+fn mmj_is_word_byte(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+fn mmj_contains_phrase(text: str, phrase: str) -> bool {
+    if phrase.len() == 0 {
+        return false
+    }
+    let i: u64 = 0
+    while i + phrase.len() <= text.len() {
+        let mut_ok = true
+        let k: u64 = 0
+        while k < phrase.len() {
+            if text.byte(i + k) != phrase.byte(k) {
+                mut_ok = false
+                break
+            }
+            k += 1
+        }
+        if mut_ok {
+            let before_word = i > 0 && mmj_is_word_byte(text.byte(i - 1))
+            let start_ok = mmj_is_word_byte(phrase.byte(0)) != before_word
+            let end = i + phrase.len()
+            let after_word = end < text.len() && mmj_is_word_byte(text.byte(end))
+            let last_word = mmj_is_word_byte(phrase.byte(phrase.len() - 1))
+            let end_ok = last_word != after_word
+            if start_ok && end_ok {
+                return true
+            }
+        }
+        i = utf8_char_end(text, i)
+    }
+    false
+}
+
+fn mmj_strip_leading_groups(command: str) -> str {
+    let i: u64 = 0
+    while i < command.len() {
+        if command.byte(i) != 36 {
+            break
+        }
+        let mut_j = i + 1
+        if mut_j < command.len() && command.byte(mut_j) == 36 {
+            mut_j += 1
+        }
+        if mut_j >= command.len()
+            || (command.byte(mut_j) != 40 && command.byte(mut_j) != 123)
+        {
+            break
+        }
+        mut_j += 1
+        let mut_closed = false
+        while mut_j < command.len() {
+            let b = command.byte(mut_j)
+            if b == 41 || b == 125 {
+                mut_j += 1
+                mut_closed = true
+                break
+            }
+            mut_j += 1
+        }
+        if !mut_closed {
+            break
+        }
+        while mut_j < command.len() {
+            let b = command.byte(mut_j)
+            if b == 32 || b == 9 || b == 10 || b == 13 {
+                mut_j += 1
+            } else {
+                break
+            }
+        }
+        i = mut_j
+    }
+    command[i..].clone()
+}
+
+fn mmj_is_assignment_word(word: str) -> bool {
+    if word.len() == 0 {
+        return false
+    }
+    let b0 = word.byte(0)
+    if !((b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122) || b0 == 95) {
+        return false
+    }
+    let i: u64 = 1
+    while i < word.len() {
+        let b = word.byte(i)
+        if b == 61 {
+            return true
+        }
+        if !mmj_is_word_byte(b) {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+fn mmj_basename(value: str) -> str {
+    let last: u64 = 0
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        if b == 47 || b == 92 {
+            last = i + 1
+        }
+        i += 1
+    }
+    value[last..].clone()
+}
+
+fn mmj_detect_tool_in_text(text: str) -> bool {
+    for segment in shell_command_segments(text) {
+        let mut_command = segment.trim().clone()
+        let mut_start: u64 = 0
+        while mut_start < mut_command.len() {
+            let b = mut_command.byte(mut_start)
+            if b == 64 || b == 43 || b == 45 {
+                mut_start += 1
+            } else {
+                break
+            }
+        }
+        mut_command = mut_command[mut_start..].clone()
+        mut_command = mmj_strip_leading_groups(mut_command)
+        let effective = match parse_bootstrap_invocation(mut_command) {
+            .Some(inv) => inv.command.clone(),
+            .None => mut_command.clone()
+        }
+        let commands = shell_commands(effective)
+        let mut_words: Vec<str> = if commands.len() > 0 {
+            commands[0].clone()
+        } else {
+            Vec.new()
+        }
+        if mut_words.len() > 0 && (mut_words[0] == "env" || mut_words[0] == "export") {
+            mut_words = mut_words.slice(1, mut_words.len())
+        }
+        let mut_skip: u64 = 0
+        while mut_skip < mut_words.len() {
+            let word = mut_words[mut_skip]
+            if mmj_is_assignment_word(word) || word.starts_with("$(")
+                || word.starts_with("$${(")
+            {
+                mut_skip += 1
+            } else {
+                break
+            }
+        }
+        if mut_skip >= mut_words.len() {
+            mut_words = Vec.new()
+        } else if mut_skip > 0 {
+            mut_words = mut_words.slice(mut_skip, mut_words.len())
+        }
+        if mut_words.len() >= 2 {
+            let w0 = mut_words[0]
+            let w1 = mut_words[1]
+            if ((w0 == "pnpm" || w0 == "yarn") && w1 == "exec")
+                || (w0 == "npm" && (w1 == "exec" || w1 == "x"))
+            {
+                mut_words = mut_words.slice(2, mut_words.len())
+                if mut_words.len() > 0 && mut_words[0] == "--" {
+                    mut_words = mut_words.slice(1, mut_words.len())
+                }
+            }
+        }
+        if mut_words.len() == 0 {
+            continue
+        }
+        let executable = mmj_basename(mut_words[0])
+        let normalized = executable.clone()
+        let ni: u64 = 1
+        while ni < mut_words.len() {
+            normalized.push(" ")
+            normalized.push(mut_words[ni].clone())
+            ni += 1
+        }
+        if executable == "go" {
+            if mmj_contains_phrase(normalized, "go test")
+                || mmj_contains_phrase(normalized, "go vet")
+                || mmj_contains_phrase(normalized, "go build")
+            {
+                return true
+            }
+        } else if executable == "cargo" {
+            if mmj_contains_phrase(normalized, "cargo test")
+                || mmj_contains_phrase(normalized, "cargo build")
+                || mmj_contains_phrase(normalized, "cargo check")
+                || mmj_contains_phrase(normalized, "cargo clippy")
+            {
+                return true
+            }
+        } else if executable == "pytest" {
+            if mmj_contains_phrase(normalized, "pytest -n") {
+                return true
+            }
+        } else if executable == "vitest" {
+            if mmj_contains_phrase(normalized, "vitest") {
+                return true
+            }
+        } else if executable == "jest" {
+            if mmj_contains_phrase(normalized, "jest") {
+                return true
+            }
+        } else if executable == "turbo" {
+            if mmj_contains_phrase(normalized, "turbo run") {
+                return true
+            }
+        } else if executable == "nx" {
+            if mmj_contains_phrase(normalized, "nx run-many") {
+                return true
+            }
+        } else if executable == "pnpm" {
+            if mmj_contains_phrase(normalized, "pnpm -r") {
+                return true
+            }
+        } else if executable == "gradle" {
+            if mmj_contains_phrase(normalized, "gradle test")
+                || mmj_contains_phrase(normalized, "gradle build")
+                || mmj_contains_phrase(normalized, "gradle check")
+            {
+                return true
+            }
+        } else if executable == "mvn" {
+            if mmj_contains_phrase(normalized, "mvn -T") {
+                return true
+            }
+        } else if executable == "sbt" {
+            if mmj_contains_phrase(normalized, "sbt test")
+                || mmj_contains_phrase(normalized, "sbt compile")
+            {
+                return true
+            }
+        } else if executable == "crystal" {
+            if mmj_contains_phrase(normalized, "crystal build") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn mmj_detect_internal_parallel_tool(recipes: Vec<str>, variables: Map<str, str>) -> bool {
+    for recipe in recipes.clone() {
+        if mmj_detect_tool_in_text(recipe) {
+            return true
+        }
+        let expanded = expand_makefile_expression(recipe, variables)
+        if expanded != recipe && mmj_detect_tool_in_text(expanded) {
+            return true
+        }
+    }
+    false
+}
+
 fn mmj_target_is_internal_parallel(
     workflow: WorkflowDocument,
     command: MakeBuildCommand,
@@ -133,7 +389,7 @@ fn mmj_target_is_internal_parallel(
     for name in target_names {
         let recipes = collect_recipe_chain(name, parsed)
         if recipes.len() == 0
-            || !detect_internal_parallel_tool(recipes, parsed.variables)
+            || !mmj_detect_internal_parallel_tool(recipes, parsed.variables)
         {
             return false
         }
@@ -170,9 +426,7 @@ pub fn check_missing_make_j_flag_with_context(
                         .Some(dir) => {
                             let _ = generators.insert(dir.clone(), command.generator.clone())
                         }
-                        .None => {
-                            let _ = generators.insert("__none__", command.generator.clone())
-                        }
+                        .None => {}
                     }
                     continue
                 }
@@ -186,7 +440,7 @@ pub fn check_missing_make_j_flag_with_context(
                 }
                 let generator: Option<str> = match command.directory {
                     .Some(dir) => generators.get(dir.clone()) ?? .None,
-                    .None => generators.get("__none__") ?? .None
+                    .None => .None
                 }
                 if command.kind == "cmake" {
                     match generator {

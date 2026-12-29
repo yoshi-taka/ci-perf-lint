@@ -54,3 +54,40 @@ test "missing gradle build cache detects scanned settings and avrea runners" {
     assert f[0].score == 32
     assert f[0].message.contains("Avrea runner")
 }
+
+test "missing gradle build cache resolves nested build roots from scan context" {
+    let nested_wf = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: java\n    steps:\n      - run: ./gradlew test\n",
+    )?
+    let nested_ok = mgbc_ctx(false)
+    let nested_scan = RepositoryScanContext.new(".")
+    let _ = nested_scan.known_paths.insert("java/settings.gradle")
+    let _ = nested_scan.text_cache.insert(
+        "java/settings.gradle",
+        "buildCache { local { enabled = true } }\n",
+    )
+    nested_ok.scan_context = .Some(nested_scan)
+    assert check_missing_gradle_build_cache(nested_wf, nested_ok).len() == 0
+
+    let root_only = mgbc_ctx(false)
+    let root_scan = RepositoryScanContext.new(".")
+    let _ = root_scan.known_paths.insert("gradle.properties")
+    let _ = root_scan.text_cache.insert("gradle.properties", "org.gradle.caching=true\n")
+    let _ = root_scan.known_paths.insert("java/build.gradle")
+    root_only.scan_context = .Some(root_scan)
+    let w = mgbc_test_wf("gradle -p java build", "ubuntu-latest")?
+    assert check_missing_gradle_build_cache(w, root_only).len() == 1
+
+    let suffix = mgbc_test_wf("./gradlew buildFoo-bar", "ubuntu-latest")?
+    assert check_missing_gradle_build_cache(suffix, mgbc_ctx(false)).len() == 0
+    let suffix_ok = mgbc_test_wf("./gradlew buildRelease", "ubuntu-latest")?
+    assert check_missing_gradle_build_cache(suffix_ok, mgbc_ctx(false)).len() == 1
+
+    let build_file_ctx = mgbc_ctx(false)
+    let build_file_scan = RepositoryScanContext.new(".")
+    let _ = build_file_scan.text_cache.insert("settings.gradle.kts", "rootProject.name = \"x\"\n")
+    build_file_ctx.scan_context = .Some(build_file_scan)
+    assert mgbc_has_gradle_build_file(build_file_ctx)
+}

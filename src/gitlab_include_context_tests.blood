@@ -1,0 +1,364 @@
+namespace actions_performance_lint
+
+fn glit_write_disk(root: str, rel: str, text: str) needs { std.sys.Fs } {
+    if rel.contains("/") {
+        let slash = rel.rfind("/") ?? 0
+        let dir = rel[..slash].clone()
+        let _ = std.sys.Fs.make_dir_all("$root/$dir") ?? { () }
+    }
+    let _ = std.sys.write_text("$root/$rel", text) ?? { () }
+}
+
+fn glit_basename(path: str) -> str {
+    let slash = path.rfind("/") ?? 0
+    if slash < path.len() {
+        path[slash + 1..].clone()
+    } else {
+        path.clone()
+    }
+}
+
+fn glit_has_warning(warnings: Vec<AnalysisWarning>, needle: str) -> bool {
+    let found = false
+    for warning in warnings {
+        if warning.message.contains(needle) {
+            found = true
+        }
+    }
+    found
+}
+
+fn glit_has_warning_at(
+    warnings: Vec<AnalysisWarning>,
+    source: str,
+    needle: str,
+) -> bool {
+    let found = false
+    for warning in warnings {
+        if warning.source == source && warning.message.contains(needle) {
+            found = true
+        }
+    }
+    found
+}
+
+test "GitLab local includes follow root-relative paths recursively" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-gitlab-includes")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        glit_write_disk(
+            root,
+            ".gitlab-ci.yml",
+            "include:\n  - local: /ci/first.yml\n  - local: ci/first.yml\n",
+        )
+        glit_write_disk(
+            root,
+            "ci/first.yml",
+            "include: ci/nested/second.yml\nfirst_test:\n  script: npm test\n",
+        )
+        glit_write_disk(
+            root,
+            "ci/nested/second.yml",
+            "include: /ci/third.yml\nsecond_build:\n  script: docker build .\n",
+        )
+        glit_write_disk(
+            root,
+            "ci/third.yml",
+            "third_test:\n  script: npm test\n  timeout: 10m\n",
+        )
+        glit_write_disk(
+            root,
+            "ci/unreferenced.yml",
+            "unreferenced_test:\n  script: npm test\n",
+        )
+        let warnings: Vec<AnalysisWarning> = Vec.new()
+        let includes = collect_gitlab_local_includes(
+            "$root/.gitlab-ci.yml",
+            root,
+            mut warnings,
+        )
+        assert includes.len() == 4
+        assert includes == [
+            "$root/.gitlab-ci.yml",
+            "$root/ci/first.yml",
+            "$root/ci/nested/second.yml",
+            "$root/ci/third.yml",
+        ]
+        assert warnings.len() == 0
+    }
+}
+
+test "GitLab local includes accept scalar map and sequence forms" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-gitlab-forms")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        glit_write_disk(root, "ci/test.yml", "tests:\n  script: npm test\n")
+        for include_source in [
+            "include: ci/test.yml\n",
+            "include:\n  local: ci/test.yml\n",
+            "include:\n  - ci/test.yml\n",
+        ] {
+            glit_write_disk(root, ".gitlab-ci.yml", include_source)
+            let warnings: Vec<AnalysisWarning> = Vec.new()
+            let includes = collect_gitlab_local_includes(
+                "$root/.gitlab-ci.yml",
+                root,
+                mut warnings,
+            )
+            assert includes.len() == 2
+            assert includes.contains("$root/ci/test.yml".clone())
+            assert warnings.len() == 0
+        }
+    }
+}
+
+test "GitLab local includes warn on conditional external wildcard and dynamic forms" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-gitlab-unsupported")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        glit_write_disk(
+            root,
+            ".gitlab-ci.yml",
+            "include:\n  - local: ci/conditional.yml\n    rules:\n      - if: always()\n  - local: ci/$$TARGET.yml\n  - local: ci/*.yml\n  - remote: https://example.invalid/remote.yml\n  - project: other/project\n    file: ci/project.yml\n  - template: Jobs/Build.gitlab-ci.yml\n  - local: ci/inputs.yml\n    inputs:\n      name: test\n",
+        )
+        glit_write_disk(root, "ci/conditional.yml", "tests:\n  script: npm test\n")
+        glit_write_disk(root, "ci/inputs.yml", "tests:\n  script: npm test\n")
+        let warnings: Vec<AnalysisWarning> = Vec.new()
+        let includes = collect_gitlab_local_includes(
+            "$root/.gitlab-ci.yml",
+            root,
+            mut warnings,
+        )
+        assert includes == ["$root/.gitlab-ci.yml"]
+        assert warnings.len() == 7
+        assert glit_has_warning(warnings, "conditional or input-parameterized")
+        assert glit_has_warning(warnings, "non-literal, wildcard or external")
+        assert glit_has_warning(warnings, "external/project/template/component")
+        assert glit_has_warning_at(warnings, ".gitlab-ci.yml", "GitLab include: ")
+    }
+}
+
+test "GitLab local includes warn on cycles and missing files without stopping" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-gitlab-cycle")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        glit_write_disk(
+            root,
+            ".gitlab-ci.yml",
+            "include:\n  - ci/cycle.yml\n  - ci/missing.yml\n  - ci/ok.yml\n",
+        )
+        glit_write_disk(root, "ci/cycle.yml", "include: .gitlab-ci.yml\n")
+        glit_write_disk(root, "ci/ok.yml", "tests:\n  script: npm test\n")
+        let warnings: Vec<AnalysisWarning> = Vec.new()
+        let includes = collect_gitlab_local_includes(
+            "$root/.gitlab-ci.yml",
+            root,
+            mut warnings,
+        )
+        assert includes.len() == 3
+        assert includes.contains("$root/ci/ok.yml".clone())
+        assert glit_has_warning_at(warnings, ".gitlab-ci.yml", "cycle")
+        assert glit_has_warning_at(warnings, ".gitlab-ci.yml", "missing or unreadable")
+    }
+}
+
+test "GitLab local includes reject traversal and symlinks outside the repository" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let outside = std.r#test.TempDir.with_prefix("apl-gitlab-outside")?
+        defer std.r#test.TempDir.close_quiet(move outside)
+        let setup = std.r#test.TempDir.with_prefix("apl-gitlab-safe")?
+        defer std.r#test.TempDir.close_quiet(move setup)
+        let outside_root = std.r#test.TempDir.path(outside)
+        let root = std.r#test.TempDir.path(setup)
+        glit_write_disk(outside_root, "outside.yml", "tests:\n  script: npm test\n")
+        let outside_name = glit_basename(outside_root)
+        glit_write_disk(
+            root,
+            ".gitlab-ci.yml",
+            "include:\n  - ../${outside_name}/outside.yml\n  - linked.yml\n",
+        )
+        let _ = std.sys.Fs.symlink("$outside_root/outside.yml", "$root/linked.yml") ?? {
+            ()
+        }
+        let warnings: Vec<AnalysisWarning> = Vec.new()
+        let includes = collect_gitlab_local_includes(
+            "$root/.gitlab-ci.yml",
+            root,
+            mut warnings,
+        )
+        assert includes == ["$root/.gitlab-ci.yml"]
+        assert warnings.len() == 2
+        assert glit_has_warning(warnings, "unsafe local include path was rejected")
+        assert glit_has_warning(warnings, "local include escapes the repository")
+    }
+}
+
+test "GitLab local includes reject .git paths and directories" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-gitlab-dir")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        glit_write_disk(root, ".gitlab-ci.yml", "include: .git/config.yml\n")
+        let warnings: Vec<AnalysisWarning> = Vec.new()
+        let includes = collect_gitlab_local_includes(
+            "$root/.gitlab-ci.yml",
+            root,
+            mut warnings,
+        )
+        assert includes.len() == 1
+        assert glit_has_warning(warnings, "unsafe local include path was rejected")
+
+        std.sys.Fs.make_dir_all("$root/ci")?
+        glit_write_disk(root, ".gitlab-ci.yml", "include: ci\n")
+        let dir_warnings: Vec<AnalysisWarning> = Vec.new()
+        let dir_includes = collect_gitlab_local_includes(
+            "$root/.gitlab-ci.yml",
+            root,
+            mut dir_warnings,
+        )
+        assert dir_includes.len() == 1
+        assert glit_has_warning(dir_warnings, "local include is not a file")
+    }
+}
+
+test "GitLab local include traversal is bounded" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-gitlab-bounded")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        glit_write_disk(root, ".gitlab-ci.yml", "include: ci/0.yml\n")
+        let i: u64 = 0
+        while i < 40 {
+            glit_write_disk(root, "ci/$i.yml", "include: ci/${i + 1}.yml\n")
+            i += 1
+        }
+        let warnings: Vec<AnalysisWarning> = Vec.new()
+        let includes = collect_gitlab_local_includes(
+            "$root/.gitlab-ci.yml",
+            root,
+            mut warnings,
+        )
+        assert includes.len() < 40
+        assert glit_has_warning(warnings, "traversal limit")
+    }
+}
+
+test "GitLab CI parses include context flags and documented scalars" {
+    let doc = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "include: ci/jobs.yml\ndefault:\n  timeout: 30m\nvariables:\n  FOO: bar\nbefore_script:\n  - echo setup\nbuild:\n  script: echo hi\n  interruptible: true\n  allow_failure: true\n  parallel: 3\n.base:\n  script: echo base\nderive:\n  extends: .base\n  script: echo hi\n",
+    )?
+    assert doc.has_include
+    assert doc.has_default
+    assert doc.has_variables
+    assert doc.has_default_or_variables_or_global_scripts
+    assert doc.jobs.len() == 3
+    assert doc.jobs[0].name == "build"
+    assert doc.jobs[0].interruptible == .Some(true)
+    assert doc.jobs[0].allow_failure == .Some(true)
+    assert doc.jobs[0].parallel == .Some(3)
+    assert !doc.jobs[0].is_hidden
+    assert !doc.jobs[0].extends_present
+    assert doc.jobs[1].name == ".base"
+    assert doc.jobs[1].is_hidden
+    assert doc.jobs[1].allow_failure.is_none()
+    assert doc.jobs[2].name == "derive"
+    assert doc.jobs[2].extends_present
+    assert !doc.jobs[2].is_hidden
+
+    let scalars = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "build:\n  script: echo hi\n  interruptible: true\n  allow_failure: true\n  parallel: 3\ndeploy:\n  script: echo hi\n  interruptible: false\n  allow_failure: false\n",
+    )?
+    assert !scalars.has_include
+    assert !scalars.has_default_or_variables_or_global_scripts
+    assert scalars.jobs[0].interruptible == .Some(true)
+    assert scalars.jobs[0].allow_failure == .Some(true)
+    assert scalars.jobs[0].parallel == .Some(3)
+    assert scalars.jobs[1].interruptible == .Some(false)
+    assert scalars.jobs[1].allow_failure == .Some(false)
+    assert scalars.jobs[1].parallel.is_none()
+
+    let globals = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "inherit:\n  default: false\nhooks:\n  pre_get_sources_script:\n    - echo setup\nbuild:\n  script: echo hi\n",
+    )?
+    assert globals.jobs.len() == 1
+    assert globals.jobs[0].name == "build"
+}
+
+test "GitLab include preparation skips hidden duplicate and extends jobs with warnings" {
+    let root_doc = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "include: ci/jobs.yml\ntests:\n  script: echo overridden\n  timeout: 10m\ninherited_test:\n  extends: .base\n",
+    )?
+    let fragment = parse_gitlab_ci(
+        "/repo/ci/jobs.yml",
+        "/repo",
+        ".base:\n  script: npm test\n  timeout: 10m\ntests:\n  script: npm test\nindependent_test:\n  script: npm test\n",
+    )?
+    let docs: Vec<GitlabCiDocument> = Vec.new()
+    docs.push(root_doc)
+    docs.push(fragment)
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    let prepared = prepare_gitlab_include_documents(docs, mut warnings)
+    assert prepared.len() == 2
+    assert prepared[0].jobs.len() == 0
+    assert prepared[1].jobs.len() == 1
+    assert prepared[1].jobs[0].name == "independent_test"
+    assert warnings.len() == 2
+    assert warnings[0].kind == .ScanWarning
+    assert warnings[0].source == ".gitlab-ci.yml"
+    assert warnings[0].message == "GitLab include: jobs requiring override/extends composition were not audited: tests, inherited_test."
+    assert warnings[1].source == "ci/jobs.yml"
+    assert warnings[1].message == "GitLab include: jobs requiring override/extends composition were not audited: tests."
+}
+
+test "GitLab include preparation does not filter when no document includes" {
+    let first = parse_gitlab_ci(
+        "/repo/a.yml",
+        "/repo",
+        ".base:\n  script: echo hi\ntests:\n  script: echo one\n",
+    )?
+    let second = parse_gitlab_ci(
+        "/repo/b.yml",
+        "/repo",
+        "tests:\n  script: echo two\ninherited:\n  extends: .base\n  script: echo three\n",
+    )?
+    let docs: Vec<GitlabCiDocument> = Vec.new()
+    docs.push(first)
+    docs.push(second)
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    let prepared = prepare_gitlab_include_documents(docs, mut warnings)
+    assert prepared.len() == 2
+    assert prepared[0].jobs.len() == 2
+    assert prepared[1].jobs.len() == 2
+    assert warnings.len() == 0
+}
+
+test "GitLab include preparation warns about global defaults variables and scripts" {
+    let doc = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "include: ci/base.yml\ndefault:\n  timeout: 30m\nvariables:\n  FOO: bar\nbefore_script:\n  - echo setup\nbuild:\n  script: echo hi\n",
+    )?
+    let docs: Vec<GitlabCiDocument> = Vec.new()
+    docs.push(doc)
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    let prepared = prepare_gitlab_include_documents(docs, mut warnings)
+    assert prepared.len() == 1
+    assert prepared[0].jobs.len() == 1
+    assert prepared[0].jobs[0].name == "build"
+    assert warnings.len() == 1
+    assert warnings[0].kind == .ScanWarning
+    assert warnings[0].source == ".gitlab-ci.yml"
+    assert warnings[0].message == "GitLab include: source fragments are audited separately; global defaults, variables and before/after scripts are not composed across files."
+}

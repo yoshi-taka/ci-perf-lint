@@ -273,18 +273,41 @@ fn pnr_references(script_command: str, scripts: Map<str, str>) -> Vec<NpmRunDete
 
 fn pnr_npm_compat_evidence(scan: RepositoryScanContext, manifest_path: str, scripts: Map<str, str>) -> str {
     let parts: Vec<str> = Vec.new()
-    let dir = pnr_dirname(manifest_path)
-    let npmrc_path = if dir == "." || dir.len() == 0 {
-        ".npmrc"
-    } else {
-        "${dir}/.npmrc".clone()
-    };
-    let mut_files: Vec<str> = Vec.new()
-    if scan.cached_has(npmrc_path) || scan.cached_text(npmrc_path).is_some() {
-        mut_files.push(npmrc_path.clone())
+    let mut_dir = pnr_dirname(manifest_path)
+    let mut_dirs: Vec<str> = Vec.new()
+    if mut_dir == "" {
+        mut_dir = "."
     }
-    if !mut_files.contains(".npmrc") && scan.cached_text(".npmrc").is_some() {
-        mut_files.push(".npmrc")
+    let mut_cur = mut_dir.clone()
+    while true {
+        mut_dirs.push(mut_cur.clone())
+        if mut_cur == "." {
+            break
+        }
+        let slash = mut_cur.rfind("/") ?? mut_cur.len()
+        if slash >= mut_cur.len() {
+            mut_dirs.push(".")
+            break
+        }
+        mut_cur = mut_cur[..slash].clone()
+    }
+    mut_dirs.sort_by { a, b =>
+        let da = if a == "." { 0u64 } else { a.split("/").len() }
+        let db = if b == "." { 0u64 } else { b.split("/").len() }
+        if da < db { .Less } else if da > db { .Greater } else { .Equal }
+    }
+    let mut_files: Vec<str> = Vec.new()
+    for dir_item in mut_dirs {
+        let file = if dir_item == "." {
+            ".npmrc"
+        } else {
+            "${dir_item}/.npmrc".clone()
+        };
+        if scan.cached_has(file) || scan.cached_text(file).is_some() {
+            if !mut_files.contains(file.clone()) {
+                mut_files.push(file.clone())
+            }
+        }
     }
     if mut_files.len() > 0 {
         let settings: Vec<str> = Vec.new()
@@ -293,6 +316,9 @@ fn pnr_npm_compat_evidence(scan: RepositoryScanContext, manifest_path: str, scri
                 .Some(content) => {
                     for line in content.split("\n") {
                     let trimmed = line.trim().clone()
+                    if trimmed.len() == 0 || trimmed.starts_with("#") {
+                        continue
+                    }
                     let eq = trimmed.find("=") ?? trimmed.len()
                     if eq < trimmed.len() {
                         let key = trimmed[..eq].trim().clone()
@@ -310,6 +336,7 @@ fn pnr_npm_compat_evidence(scan: RepositoryScanContext, manifest_path: str, scri
                 .None => {}
             }
         }
+        settings.sort()
         if settings.len() > 0 {
             let mut_list = ""
             let si: u64 = 0
@@ -373,17 +400,7 @@ pub fn collect_package_json_node_run_repository(
         return findings
     }
     let .Some(scan) = context.scan_context else { return findings }
-    let mut_manifests: Vec<str> = Vec.new()
-    let .Some(root_text) = scan.cached_text("package.json") else { return findings }
-    if parse_package_json_object_text(root_text).is_none() {
-        return findings
-    }
-    mut_manifests.push("package.json")
-    for m in scan.workspace_manifests.clone() {
-        if !mut_manifests.contains(m.clone()) {
-            mut_manifests.push(m.clone())
-        }
-    }
+    let mut_manifests = ws_package_manifest_paths(scan)
     let meta = RuleMeta.new(
         "prefer-node-run-over-npm-run",
         .Warning,

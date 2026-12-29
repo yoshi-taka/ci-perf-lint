@@ -1,0 +1,312 @@
+namespace actions_performance_lint
+
+// End-to-end CLI report pipeline tests: exercise target resolution, workflow
+// and repository scanning, report assembly, aggregation, JSON schema, nested
+// workspaces, GitLab includes, and composite-action edit origins.
+
+fn crt_options(target: str, mode: str) -> CliOptions {
+    let opts = cli_default_options()
+    opts.target_path = target.clone()
+    opts.mode = mode.clone()
+    opts.top = 100
+    opts
+}
+
+fn crt_docker_workflow() -> str {
+    "name: CI\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker build --no-cache .\n"
+}
+
+test "cli report assembly aggregates groups and builds handoff metadata" {
+    let f1 = Diagnostic.new(
+        "missing-timeout-minutes",
+        .Warning,
+        ".github/workflows/a.yml",
+        SourceLocation.new(".github/workflows/a.yml", 3, 3),
+        "Job \"build\" does not define job-level timeout-minutes.",
+    )
+    f1.docs_path = "docs/rules/missing-timeout-minutes.md"
+    f1.suggestion = "Set a job-level timeout-minutes."
+    f1.measurement_hint = "Force a hung run."
+    f1.ai_handoff = "Review a.yml job \"build\"."
+    f1.score = 80
+    let f2 = Diagnostic.new(
+        "missing-timeout-minutes",
+        .Warning,
+        ".github/workflows/b.yml",
+        SourceLocation.new(".github/workflows/b.yml", 4, 3),
+        "Job \"build\" does not define job-level timeout-minutes.",
+    )
+    f2.docs_path = "docs/rules/missing-timeout-minutes.md"
+    f2.suggestion = "Set a job-level timeout-minutes."
+    f2.measurement_hint = "Force a hung run."
+    f2.ai_handoff = "Review b.yml job \"build\"."
+    f2.score = 79
+    let findings: Vec<Diagnostic> = Vec.new()
+    findings.push(f1)
+    findings.push(f2)
+    let summaries: Vec<WorkflowSummary> = Vec.new()
+    let report = cli_build_full_report(CliReportBuildInput {
+        target_path: "/repo",
+        workflow_count: 2,
+        scanned_at: "2026-04-20T00:00:00.000Z",
+        workflows: summaries,
+        findings,
+        compatibility_findings: Vec.new(),
+        analysis_warnings: Vec.new(),
+        measure_completeness: .None,
+        propagation_clusters: Vec.new(),
+        shared_diagnostics: Vec.new(),
+        remediation_checks: Vec.new(),
+        top: 5,
+    })
+    assert report.findings.len() == 2
+    assert report.top_findings.len() == 2
+    assert report.top_aggregated_findings.len() == 1
+    assert report.top_aggregated_findings[0].workflows.len() == 2
+    assert report.top_aggregated_findings[0].jobs.len() == 1
+    assert report.top_aggregated_findings[0].jobs[0] == "build"
+    assert report.fix_first.len() == 1
+    assert report.fix_first[0] == "Set a job-level timeout-minutes."
+    assert report.ai_handoff.len() == 2
+    assert report.ai_handoff[1].contains("Review repeated missing-timeout-minutes findings for jobs \"build\"")
+    let json = render_json(report)
+    assert json.contains("\"topAggregatedFindings\"")
+    assert json.contains("\"workflows\": [")
+}
+
+test "cli analyze target builds a full report with warnings and completeness" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.sys.SystemStdio,
+        std.sys.Clock.Live,
+        std.tasks.PoolTasks,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-cli-report")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/.github/workflows")?
+        std.sys.write_text("$root/package.json", "{\"name\": \"broken\"\n")?
+        std.sys.write_text("$root/.github/workflows/ok.yml", crt_docker_workflow())?
+        std.sys.write_text("$root/.github/workflows/broken.yml", "jobs: [\n")?
+        let report = cli_analyze_target(crt_options(root, "strict"))
+        assert report.target_path == root
+        assert report.workflow_count == 1
+        assert report.workflows.len() == 1
+        assert report.workflows[0].path == ".github/workflows/ok.yml"
+        assert report.findings.len() > 0
+        assert report.findings.filter({ f => f.rule_id == "docker-build-cache-disabled-in-ci" }).len() > 0
+        assert report.scanned_at.ends_with("Z")
+        assert report.scanned_at.len() == 24
+        let has_parser = report.analysis_warnings.filter({ w =>
+            w.kind == .ParserError && w.message.contains("Failed to parse workflow")
+        }).len() > 0
+        assert has_parser
+        let has_json_warning = report.analysis_warnings.filter({ w =>
+            w.kind == .ScanWarning && w.message.contains("Failed to parse JSON while collecting repository signals")
+        }).len() > 0
+        assert has_json_warning
+        let mc = report.measure_completeness ?? MeasureCompleteness {
+            total_workflows: 0,
+            evaluated_workflows: 0,
+            skipped_repository_diagnostics: false,
+            skipped_gates: Vec.new(),
+            max_findings_hit_rules: Vec.new(),
+            parser_failures: Vec.new(),
+            workflow_only_rules: Vec.new(),
+            abstentions: Vec.new(),
+        }
+        assert mc.total_workflows == 2
+        assert mc.parser_failures.len() == 1
+        assert mc.parser_failures[0].ends_with("broken.yml")
+        let remediation = report.remediation_checks.filter({ c =>
+            c.source_rule_id == "missing-concurrency" || c.implied_rule_id == "missing-timeout-minutes"
+        }).len() > 0
+        assert remediation || report.remediation_checks.len() == 0
+        let json = render_json(report)
+        assert json.contains("\"analysisWarnings\"")
+        assert json.contains("\"measureCompleteness\"")
+        assert json.contains("\"parserFailures\"")
+    }
+}
+
+test "cli analyze target prefixes nested workspace reports and workflows" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.sys.SystemStdio,
+        std.sys.Clock.Live,
+        std.tasks.PoolTasks,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-cli-ws")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        for service in ["service-a", "service-b"] {
+            std.sys.Fs.make_dir_all("$root/$service/.git")?
+            std.sys.Fs.make_dir_all("$root/$service/.github/workflows")?
+            std.sys.write_text("$root/$service/.git/HEAD", "ref: refs/heads/main\n")?
+            std.sys.write_text("$root/$service/.github/workflows/ci.yml", crt_docker_workflow())?
+        }
+        let report = cli_analyze_target(crt_options(root, "strict"))
+        assert report.target_path == root
+        assert report.workflow_count == 2
+        assert report.findings.len() > 0
+        for finding in report.findings.clone() {
+            assert finding.location.path.starts_with("service-a/")
+                || finding.location.path.starts_with("service-b/")
+        }
+        let has_nested = report.analysis_warnings.filter({ w =>
+            w.message.contains("nested repositories")
+        }).len() > 0
+        assert has_nested
+        assert report.workflows.len() == 2
+        assert report.workflows[0].path.starts_with("service-a/")
+        assert report.workflows[1].path.starts_with("service-b/")
+    }
+}
+
+test "cli analyze target resolves direct workflow directories and files" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.sys.SystemStdio,
+        std.sys.Clock.Live,
+        std.tasks.PoolTasks,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-cli-target")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/.github/workflows")?
+        std.sys.write_text("$root/.github/workflows/ci.yml", crt_docker_workflow())?
+        let workflows_dir = "$root/.github/workflows".clone()
+        let resolved_dir = cli_resolve_target(workflows_dir)
+        assert resolved_dir.repo_root == root
+        assert resolved_dir.workflow_paths.len() == 1
+        assert resolved_dir.workflow_paths[0].ends_with(".github/workflows/ci.yml")
+        let direct = "$root/.github/workflows/ci.yml".clone()
+        let resolved_file = cli_resolve_target(direct)
+        assert resolved_file.repo_root == root
+        assert resolved_file.workflow_paths.len() == 1
+        let report = cli_analyze_target(crt_options("$root/.github/workflows/ci.yml".clone(), "strict"))
+        assert report.workflow_count == 1
+        assert report.findings.filter({ f => f.rule_id == "docker-build-cache-disabled-in-ci" }).len() > 0
+    }
+}
+
+test "cli analyze target expands GitLab local includes" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.sys.SystemStdio,
+        std.sys.Clock.Live,
+        std.tasks.PoolTasks,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-cli-gitlab")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/ci/nested")?
+        std.sys.write_text("$root/.gitlab-ci.yml", "include:\n  - local: ci/first.yml\n")?
+        std.sys.write_text("$root/ci/first.yml", "include: ci/nested/second.yml\nfirst_test:\n  script: npm test\n")?
+        std.sys.write_text("$root/ci/nested/second.yml", "second_build:\n  script: docker build .\n")?
+        let report = cli_analyze_target(crt_options(root, "exploratory"))
+        assert report.workflow_count == 3
+        assert report.workflows.len() == 3
+        assert report.findings.filter({ f =>
+            f.rule_id == "missing-timeout-in-minutes-gitlab-ci" && f.location.path == "ci/first.yml"
+        }).len() > 0
+        assert report.findings.filter({ f =>
+            f.rule_id == "docker-build-without-layer-cache" && f.location.path == "ci/nested/second.yml"
+        }).len() > 0
+    }
+}
+
+test "cli analyze target emits composite action edit origin path" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.sys.SystemStdio,
+        std.sys.Clock.Live,
+        std.tasks.PoolTasks,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-cli-composite")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/.github/workflows")?
+        std.sys.Fs.make_dir_all("$root/.github/actions/setup")?
+        std.sys.write_text(
+            "$root/.github/workflows/ci.yml",
+            "name: CI\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.github/actions/setup\n",
+        )?
+        std.sys.write_text(
+            "$root/.github/actions/setup/action.yml",
+            "name: setup\nruns:\n  using: composite\n  steps:\n    - uses: docker/build-push-action@v6\n      with:\n        context: .\n        cache-to: type=gha,scope=app\n",
+        )?
+        let report = cli_analyze_target(crt_options(root, "strict"))
+        let edit_found = report.findings.filter({ f =>
+            f.rule_id == "docker-cache-export-without-import"
+                && f.edits.len() == 1
+                && f.edits[0].path == ".github/actions/setup/action.yml"
+        }).len() > 0
+        assert edit_found
+        let edit = report.findings.filter { f => f.rule_id == "docker-cache-export-without-import" }[0].edits[0]
+        let outcome = apply_suggested_edits(report.findings, root, false)
+        assert outcome.applied == 1
+        assert outcome.diff.contains("--- a/.github/actions/setup/action.yml")
+        assert edit.replacement.contains("cache-from: type=gha,scope=app")
+    }
+}
+
+test "cli analyze target preloads .cargo config for Rust nightly rule" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.sys.SystemStdio,
+        std.sys.Clock.Live,
+        std.tasks.PoolTasks,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-cli-rustfront")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/.github/workflows")?
+        std.sys.Fs.make_dir_all("$root/.cargo")?
+        std.sys.write_text(
+            "$root/.github/workflows/ci.yml",
+            "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: dtolnay/rust-toolchain@nightly\n      - run: cargo test\n",
+        )?
+        std.sys.write_text(
+            "$root/.cargo/config.toml",
+            "[build]\nrustflags = [\"-Z\", \"threads=0\"]\n",
+        )?
+        let report = cli_analyze_target(crt_options(root, "exploratory"))
+        assert report.findings.filter({ f => f.rule_id == "consider-rust-nightly-parallel-frontend" }).len() == 0
+    }
+}
+
+test "cli analyze target preloads .yarnrc.yml for frozen lockfile rule" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.sys.SystemStdio,
+        std.sys.Clock.Live,
+        std.tasks.PoolTasks,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-cli-yarnrc")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/.github/workflows")?
+        std.sys.write_text(
+            "$root/.github/workflows/ci.yml",
+            "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: yarn install\n",
+        )?
+        std.sys.write_text("$root/.yarnrc.yml", "enableImmutableInstalls: false\n")?
+        let report = cli_analyze_target(crt_options(root, "strict"))
+        assert report.findings.filter({ f => f.rule_id == "prefer-frozen-lockfile" }).len() == 1
+    }
+}

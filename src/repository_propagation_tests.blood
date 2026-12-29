@@ -1,0 +1,240 @@
+namespace actions_performance_lint
+
+// Focused port of v1.7.0 test/repository-propagation.test.ts.
+
+fn prop_test_diag(rule_id: str, workflow: str, score: u64) -> Diagnostic {
+    let location = SourceLocation.new(workflow, 1, 1)
+    let finding = Diagnostic.new(rule_id, .Warning, workflow, location, "test finding")
+    finding.confidence = .High
+    finding.docs_path = "docs/rules/${rule_id}.md".clone()
+    finding.why = "test"
+    finding.suggestion = "fix it"
+    finding.measurement_hint = "measure"
+    finding.ai_handoff = "handoff"
+    finding.score = score
+    finding
+}
+
+fn prop_test_parse(source: str, relative_path: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow("/repo/${relative_path}", "/repo", source)?
+}
+
+fn prop_test_workflow_base() -> str {
+    "name: test\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hello\n"
+}
+
+fn prop_test_workflow_node() -> str {
+    "name: node-app\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 20\n      - run: npm install\n"
+}
+
+fn prop_test_workflow_node_docker() -> str {
+    "name: node-docker-app\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 20\n      - run: npm install\n      - run: docker build .\n"
+}
+
+fn prop_test_workflow_python() -> str {
+    "name: python-app\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-python@v5\n        with:\n          python-version: 3.12\n      - run: pip install -r requirements.txt\n"
+}
+
+fn prop_test_workflow_scheduled() -> str {
+    "name: scheduled-task\non:\n  schedule:\n    - cron: '0 0 * * *'\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 20\n      - run: npm install\n"
+}
+
+test "repository-propagation: banded feature hash matches JS charCodeAt semantics" {
+    assert prop_hash_to_bit("trigger:push") == 28
+    assert prop_hash_to_bit("push:branch") == 2
+    assert prop_hash_to_bit("runner:ubuntu-latest") == 99
+    assert prop_hash_to_bit("tool:docker") == 66
+    assert prop_hash_to_bit("shape:heavy") == 46
+    assert prop_hash_to_bit("uses:actions/setup-node") == 18
+    assert prop_hash_to_bit("job:timeout") == 92
+    assert prop_hash_to_bit("kind:build") == 120
+    assert prop_hash_to_bit("setup:node") == 95
+    assert prop_hash_to_bit("install:npm") == 12
+    assert prop_hash_to_bit("uses:日本語") == 23
+    assert prop_hash_to_bit("runner:😀-x86") == 106
+}
+
+test "repository-propagation: clusters findings by ruleId across workflows" {
+    provide { std.sys.SystemFs } {
+        let wf1 = prop_test_parse(prop_test_workflow_node(), "node.yml")?
+        let wf2 = prop_test_parse(prop_test_workflow_node_docker(), "node-docker.yml")?
+        let wf3 = prop_test_parse(prop_test_workflow_python(), "python.yml")?
+        let wf4 = prop_test_parse(prop_test_workflow_scheduled(), "scheduled.yml")?
+        let wf5 = prop_test_parse(prop_test_workflow_base(), "base.yml")?
+        let workflows: Vec<WorkflowDocument> = Vec.new()
+        workflows.push(wf1)
+        workflows.push(wf2)
+        workflows.push(wf3)
+        workflows.push(wf4)
+        workflows.push(wf5)
+
+        let findings: Vec<Diagnostic> = Vec.new()
+        findings.push(prop_test_diag("npm-ci-over-npm-install", "node.yml", 60))
+        findings.push(prop_test_diag("npm-ci-over-npm-install", "node-docker.yml", 60))
+        findings.push(prop_test_diag("npm-ci-over-npm-install", "scheduled.yml", 60))
+        findings.push(prop_test_diag("pip-install-diagnostic", "python.yml", 50))
+
+        let clusters = build_propagation_clusters(findings, workflows, "/repo")
+        assert clusters.len() == 2
+
+        let npm_cluster: Option<PropagationCluster> = .None
+        let pip_cluster: Option<PropagationCluster> = .None
+        for cluster in clusters.clone() {
+            if cluster.rule_id == "npm-ci-over-npm-install" {
+                npm_cluster = .Some(cluster.clone())
+            }
+            if cluster.rule_id == "pip-install-diagnostic" {
+                pip_cluster = .Some(cluster.clone())
+            }
+        }
+
+        match npm_cluster {
+            .Some(cluster) => {
+                assert cluster.member_workflows.len() == 3
+                assert cluster.member_workflows.contains("node.yml")
+                assert cluster.member_workflows.contains("node-docker.yml")
+                assert cluster.member_workflows.contains("scheduled.yml")
+                assert !cluster.source_workflow.is_empty()
+                assert cluster.metrics.diffusion_coefficient > 0.0
+                assert cluster.metrics.weighted_diffusion_mass > 0.0
+            }
+            .None => assert false
+        }
+
+        match pip_cluster {
+            .Some(cluster) => {
+                assert cluster.member_workflows.len() == 1
+            }
+            .None => assert false
+        }
+    }
+}
+
+test "repository-propagation: computes diffusion metrics correctly" {
+    provide { std.sys.SystemFs } {
+        let wf1 = prop_test_parse(prop_test_workflow_node(), "a.yml")?
+        let wf2 = prop_test_parse(prop_test_workflow_node_docker(), "b.yml")?
+        let wf3 = prop_test_parse(prop_test_workflow_node(), "c.yml")?
+        let workflows: Vec<WorkflowDocument> = Vec.new()
+        workflows.push(wf1)
+        workflows.push(wf2)
+        workflows.push(wf3)
+        let repo_root = "/repo"
+
+        let findings: Vec<Diagnostic> = Vec.new()
+        findings.push(prop_test_diag("some-rule", "a.yml", 50))
+        findings.push(prop_test_diag("some-rule", "b.yml", 60))
+        findings.push(prop_test_diag("some-rule", "c.yml", 40))
+
+        let clusters = build_propagation_clusters(findings, workflows, repo_root)
+        assert clusters.len() == 1
+        let cluster = clusters[0].clone()
+        assert cluster.member_count == 3
+        assert cluster.metrics.diffusion_coefficient == 1.0
+        assert cluster.metrics.weighted_diffusion_mass > 0.0
+        assert cluster.metrics.propagation_depth >= 0
+        assert cluster.metrics.workflow_centrality > 0.0
+        assert !cluster.source_workflow.is_empty()
+    }
+}
+
+test "repository-propagation: single workflow cluster has zero depth and low confidence" {
+    provide { std.sys.SystemFs } {
+        let wf = prop_test_parse(prop_test_workflow_node(), "standalone.yml")?
+        let workflows: Vec<WorkflowDocument> = Vec.new()
+        workflows.push(wf)
+        let findings: Vec<Diagnostic> = Vec.new()
+        findings.push(prop_test_diag("unique-rule", "standalone.yml", 50))
+        let clusters = build_propagation_clusters(findings, workflows, "/repo")
+
+        assert clusters.len() == 1
+        let cluster = clusters[0].clone()
+        assert cluster.member_count == 1
+        assert cluster.metrics.propagation_depth == 0
+        assert cluster.metrics.diffusion_coefficient <= 1.0
+        assert cluster.source_confidence == .Low
+        assert cluster.source_reason == "single member cluster"
+    }
+}
+
+test "repository-propagation: empty findings produces empty clusters" {
+    provide { std.sys.SystemFs } {
+        let wf = prop_test_parse(prop_test_workflow_node(), "any.yml")?
+        let workflows: Vec<WorkflowDocument> = Vec.new()
+        workflows.push(wf)
+        let clusters = build_propagation_clusters(Vec.new(), workflows, "/repo")
+        assert clusters.len() == 0
+    }
+}
+
+test "repository-propagation: sorts clusters by weightedDiffusionMass descending" {
+    provide { std.sys.SystemFs } {
+        let wf1 = prop_test_parse(prop_test_workflow_node(), "a.yml")?
+        let wf2 = prop_test_parse(prop_test_workflow_node_docker(), "b.yml")?
+        let wf3 = prop_test_parse(prop_test_workflow_python(), "c.yml")?
+        let workflows: Vec<WorkflowDocument> = Vec.new()
+        workflows.push(wf1)
+        workflows.push(wf2)
+        workflows.push(wf3)
+
+        let findings: Vec<Diagnostic> = Vec.new()
+        findings.push(prop_test_diag("high-mass-rule", "a.yml", 100))
+        findings.push(prop_test_diag("high-mass-rule", "b.yml", 90))
+        findings.push(prop_test_diag("low-mass-rule", "c.yml", 10))
+
+        let clusters = build_propagation_clusters(findings, workflows, "/repo")
+        assert clusters.len() == 2
+        assert clusters[0].rule_id == "high-mass-rule"
+        assert clusters[1].rule_id == "low-mass-rule"
+    }
+}
+
+test "repository-propagation: preserves workflow membership for all findings" {
+    provide { std.sys.SystemFs } {
+        let wf1 = prop_test_parse(prop_test_workflow_node(), "first.yml")?
+        let wf2 = prop_test_parse(prop_test_workflow_node_docker(), "second.yml")?
+        let wf3 = prop_test_parse(prop_test_workflow_python(), "third.yml")?
+        let workflows: Vec<WorkflowDocument> = Vec.new()
+        workflows.push(wf1)
+        workflows.push(wf2)
+        workflows.push(wf3)
+
+        let findings: Vec<Diagnostic> = Vec.new()
+        findings.push(prop_test_diag("shared-rule", "first.yml", 50))
+        findings.push(prop_test_diag("shared-rule", "second.yml", 60))
+        findings.push(prop_test_diag("shared-rule", "third.yml", 50))
+
+        let clusters = build_propagation_clusters(findings, workflows, "/repo")
+        let found = false
+        for cluster in clusters {
+            if cluster.rule_id == "shared-rule" {
+                found = true
+                assert cluster.member_workflows.len() == 3
+                assert cluster.member_workflows.contains("first.yml")
+                assert cluster.member_workflows.contains("second.yml")
+                assert cluster.member_workflows.contains("third.yml")
+            }
+        }
+        assert found
+    }
+}
+
+test "repository-propagation: template-like workflow name contributes to source selection" {
+    provide { std.sys.SystemFs } {
+        let template_source = "name: starter-template\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hello\n"
+        let other_source = "name: release\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hello\n"
+        let wf1 = prop_test_parse(template_source, "a.yml")?
+        let wf2 = prop_test_parse(other_source, "b.yml")?
+        let workflows: Vec<WorkflowDocument> = Vec.new()
+        workflows.push(wf1)
+        workflows.push(wf2)
+        let findings: Vec<Diagnostic> = Vec.new()
+        findings.push(prop_test_diag("shared-rule", "a.yml", 50))
+        findings.push(prop_test_diag("shared-rule", "b.yml", 50))
+        let clusters = build_propagation_clusters(findings, workflows, "/repo")
+        assert clusters.len() == 1
+        let cluster = clusters[0].clone()
+        assert cluster.source_workflow == "a.yml"
+        assert cluster.source_reason.contains("template-like naming")
+    }
+}

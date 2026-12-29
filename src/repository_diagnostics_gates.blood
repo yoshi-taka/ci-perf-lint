@@ -1,0 +1,661 @@
+namespace actions_performance_lint
+
+// Port of src/repository-diagnostics/gates.ts and its signal inputs.
+// Used to reproduce collector gate-skipped/empty-result warnings and
+// measureCompleteness.skippedGates.
+
+pub struct RdGateResults {
+    pub flags: Map<str, bool>
+    pub skipped: Map<str, str>
+}
+
+pub fn rd_gate_results_true(results: RdGateResults, key: str) -> bool {
+    results.flags.get(key.clone()) ?? false
+}
+
+pub fn rd_gate_results_skipped_reason(results: RdGateResults, key: str) -> Option<str> {
+    if results.skipped.contains(key.clone()) {
+        return .Some(results.skipped.get(key) ?? "")
+    }
+    .None
+}
+
+fn rdg_scan_files(scan: RepositoryScanContext) -> Vec<str> {
+    let cached = scan.cached_paths()
+    if cached.len() > 0 {
+        return cached
+    }
+    scan.inventory_files.clone()
+}
+
+fn rdg_has_root_file(scan: RepositoryScanContext, name: str) -> bool needs { std.sys.Fs } {
+    if scan.cached_has(name) {
+        return true
+    }
+    scan.path_exists(scan.resolve(name))
+}
+
+fn rdg_read_root(scan: RepositoryScanContext, name: str) -> Option<str> needs { std.sys.Fs } {
+    match scan.cached_text(name) {
+        .Some(text) => return .Some(text),
+        .None => {}
+    }
+    if !rdg_has_root_file(scan, name) {
+        return .None
+    }
+    scan.read_text_file_or_warn(scan.resolve(name))
+}
+
+fn rdg_root_pkg(scan: RepositoryScanContext) -> YamlValue needs { std.sys.Fs } {
+    match scan.load_package_json("package.json").value {
+        .Some(value) => value,
+        .None => .Null
+    }
+}
+
+fn rdg_pkg_dep_has(pkg: YamlValue, name: str) -> bool {
+    for section in "dependencies|devDependencies|peerDependencies|optionalDependencies".split("|") {
+        match pkg.get(section) {
+            .Some(.Map(pairs)) => {
+                for pair in pairs {
+                    if pair.key == name {
+                        return true
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn rdg_manifest_paths(scan: RepositoryScanContext) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    out.push("package.json")
+    for manifest in scan.workspace_manifests.clone() {
+        if !out.contains(manifest.clone()) {
+            out.push(manifest.clone())
+        }
+    }
+    out
+}
+
+fn rdg_pkg_text_contains_babel_build(text: str) -> bool {
+    // Approximate /["'`](?:build|compile|transpile)[^"'`]*\b(?:babel|@babel\/cli)\b/i.
+    let lower = ascii_lower(text)
+    let i: u64 = 0
+    while i < lower.len() {
+        let b = lower.byte(i)
+        if b == 34 || b == 39 || b == 96 {
+            let j = i + 1
+            let words = "build compile transpile".split(" ")
+            for word in words {
+                if rdg_source_has_word_at(lower, j, word) {
+                    let k = j + word.len()
+                    while k < lower.len() {
+                        let c = lower.byte(k)
+                        if c == 34 || c == 39 || c == 96 || c == 10 || c == 13 {
+                            break
+                        }
+                        if rdg_source_has_word_at(lower, k, "babel")
+                            || rdg_source_has_word_at(lower, k, "babel/cli")
+                        {
+                            return true
+                        }
+                        k += 1
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn rdg_source_has_word_at(lower: str, start: u64, word: str) -> bool {
+    if start + word.len() > lower.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < word.len() {
+        if lower.byte(start + i) != word.byte(i) {
+            return false
+        }
+        i += 1
+    }
+    let end = start + word.len()
+    if start > 0 {
+        let before = lower.byte(start - 1)
+        if (before >= 48 && before <= 57) || (before >= 65 && before <= 90)
+            || (before >= 97 && before <= 122) || before == 95
+        {
+            return false
+        }
+    }
+    end >= lower.len() || {
+        let after = lower.byte(end)
+        !((after >= 48 && after <= 57) || (after >= 65 && after <= 90)
+            || (after >= 97 && after <= 122) || after == 95)
+    }
+}
+
+pub fn rd_gate_uses_babel(scan: RepositoryScanContext) -> bool needs { std.sys.Fs } {
+    let pkg = rdg_root_pkg(scan)
+    let pkg_text = scan.cached_text("package.json") ?? ""
+    if rdg_pkg_dep_has(pkg, "@babel/core") {
+        return true
+    }
+    if rdg_pkg_text_contains_babel_build(pkg_text) {
+        return true
+    }
+    let configs = "babel.config.js|babel.config.cjs|babel.config.mjs|babel.config.ts|babel.config.cts|babel.config.mts|babel.config.json|.babelrc|.babelrc.json|.babelrc.js|.babelrc.cjs|.babelrc.mjs"
+        .split("|")
+    for name in configs {
+        if rdg_has_root_file(scan, name) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn rd_gate_uses_playwright(scan: RepositoryScanContext) -> bool needs { std.sys.Fs } {
+    let pkg = rdg_root_pkg(scan)
+    let pkg_text = ascii_lower(scan.cached_text("package.json") ?? "")
+    if rdg_pkg_dep_has(pkg, "@playwright/test")
+        || rdg_pkg_dep_has(pkg, "playwright")
+        || rdg_pkg_dep_has(pkg, "playwright-core")
+        || pkg_text.contains("@playwright/test")
+        || pkg_text.contains("playwright-core")
+        || wa_has_word(pkg_text, "playwright")
+    {
+        return true
+    }
+    let configs = "playwright.config.js|playwright.config.ts|playwright.config.mjs|playwright.config.mts"
+        .split("|")
+    for name in configs {
+        if rdg_has_root_file(scan, name) {
+            return true
+        }
+    }
+    for path in rdg_scan_files(scan) {
+        let low = ascii_lower(path)
+        let slash = low.rfind("/") ?? low.len()
+        let base = if slash < low.len() { low[slash + 1..].clone() } else { low.clone() }
+        if base.starts_with("playwright.config.")
+            && (base.ends_with(".js") || base.ends_with(".ts")
+                || base.ends_with(".mjs") || base.ends_with(".cjs")
+                || base.ends_with(".mts") || base.ends_with(".cts"))
+        {
+            return true
+        }
+    }
+    false
+}
+
+pub fn rd_gate_uses_jvm(context: RuleContext, workflows: Vec<WorkflowDocument>) -> bool {
+    let _ = workflows;
+    let .Some(scan) = context.scan_context else { return false }
+    let _ = context
+    for name in [
+        "pom.xml", "mvnw", "mvnw.cmd", "gradlew", "gradlew.bat",
+        "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
+        "build.sbt",
+    ] {
+        if scan.cached_has(name) {
+            return true
+        }
+    }
+    for dir in [
+        "src/main/java", "src/test/java", "src/main/kotlin", "src/test/kotlin",
+        "src/main/scala", "src/main/groovy",
+    ] {
+        if scan.cached_has(dir) {
+            return true
+        }
+    }
+    false
+}
+
+struct RdGatePresence {
+    tool_presence: Map<str, bool>
+    ecosystems: Map<str, bool>
+}
+
+fn rdg_presence_put(mut presence: Map<str, bool>, key: str) {
+    let _ = presence.insert(key.clone(), true)
+}
+
+fn rdg_join_nl(items: Vec<str>) -> str {
+    let out = ""
+    for item in items {
+        out.push(item)
+        out.push("\n")
+    }
+    out
+}
+
+fn rdg_collect_presence(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+) -> RdGatePresence {
+    let tool_presence: Map<str, bool> = Map.new()
+    let ecosystems: Map<str, bool> = Map.new()
+    for wf in workflows {
+        let facts = get_workflow_facts_gha_pub(wf)
+        facts.tool_presence.for_each { key, present =>
+            if present {
+                let _ = tool_presence.insert(key.clone(), true)
+            }
+        }
+    }
+    if context.scan_context is .Some(scan) {
+        for doc in scan.circleci_docs.clone() {
+            if circleci_has_docker_build_evidence(doc) {
+                let _ = tool_presence.insert("hasDockerBuild", true)
+            }
+        }
+        let gl_lines: Vec<str> = Vec.new()
+        for doc in scan.gitlab_docs.clone() {
+            for job in doc.jobs.clone() {
+                for line in job.script.clone() {
+                    gl_lines.push(line.clone())
+                }
+            }
+        }
+        let gl_blob = ascii_lower(rdg_join_nl(gl_lines))
+        detect_tool_presence(gl_blob).presence.for_each { key, present =>
+            if present { let _ = tool_presence.insert(key.clone(), true) }
+        }
+        let bk_lines: Vec<str> = Vec.new()
+        for doc in scan.buildkite_docs.clone() {
+            for step in doc.steps.clone() {
+                if step.is_wait || step.is_block || step.is_trigger || step.is_group { continue }
+                if step.commands.len() > 0 {
+                    for cmd in step.commands.clone() { bk_lines.push(cmd.clone()) }
+                } else if !step.command.is_empty() {
+                    bk_lines.push(step.command.clone())
+                }
+            }
+        }
+        let bk_blob = ascii_lower(rdg_join_nl(bk_lines))
+        detect_tool_presence(bk_blob).presence.for_each { key, present =>
+            if present { let _ = tool_presence.insert(key.clone(), true) }
+        }
+        let cc_lines: Vec<str> = Vec.new()
+        for doc in scan.circleci_docs.clone() {
+            for job in doc.jobs.clone() {
+                for step in job.steps.clone() {
+                    if !step.command.is_empty() { cc_lines.push(step.command.clone()) }
+                }
+            }
+        }
+        let cc_blob = ascii_lower(rdg_join_nl(cc_lines))
+        detect_tool_presence(cc_blob).presence.for_each { key, present =>
+            if present { let _ = tool_presence.insert(key.clone(), true) }
+        }
+    }
+    let ecosystem_map = "javascript:hasNpmEcosystem|docker:hasDockerBuild|terraform:hasTerraform|python:hasPython|datadog:hasDatadog|elixir:hasElixir"
+        .split("|")
+    for pair in ecosystem_map {
+        let colon = pair.find(":") ?? pair.len()
+        let name = pair[..colon].clone()
+        let key = pair[colon + 1..].clone()
+        if tool_presence.get(key) ?? false {
+            let _ = ecosystems.insert(name, true)
+        }
+    }
+    RdGatePresence { tool_presence, ecosystems }
+}
+
+fn rdg_eco(presence: RdGatePresence, name: str) -> bool {
+    presence.ecosystems.get(name.clone()) ?? false
+}
+
+fn rdg_tool(presence: RdGatePresence, name: str) -> bool {
+    presence.tool_presence.get(name.clone()) ?? false
+}
+
+fn rdg_has_large_file_candidate(scan: RepositoryScanContext) -> bool {
+    let suffixes = ".csv,.tsv,.jsonl,.ndjson,.parquet,.pdf,.zip,.tar,.tgz,.tar.gz,.gz,.bz2,.7z,.rar,.exe,.dmg,.pkg,.msi,.war,.ear,.bin,.dat,.dump"
+        .split(",")
+    let ignored = ".git,node_modules,vendor,dist,build,.next,.turbo,coverage".split(",")
+    for path in rdg_scan_files(scan) {
+        let lower = ascii_lower(path)
+        let matched = false
+        for suffix in suffixes {
+            if lower.ends_with(suffix) {
+                matched = true
+            }
+        }
+        if !matched {
+            continue
+        }
+        let segments = path.split("/")
+        let skip = false
+        let i: u64 = 0
+        while i + 1 < segments.len() {
+            if ignored.contains(segments[i].trim().clone()) {
+                skip = true
+            }
+            i += 1
+        }
+        if !skip {
+            return true
+        }
+    }
+    false
+}
+
+fn rdg_json_text_has_quoted_workspaces(text: str) -> bool {
+    // Sufficient for detecting `"workspaces":` in package.json.
+    ascii_lower(text).contains("\"workspaces\"")
+}
+
+fn rdg_has_build_config_evidence(scan: RepositoryScanContext) -> bool needs { std.sys.Fs } {
+    let candidates = "vite.config.js|vite.config.ts|vite.config.mjs|vite.config.cjs|rollup.config.js|rollup.config.ts|rollup.config.mjs|rollup.config.cjs|tsup.config.js|tsup.config.ts|tsup.config.mjs|tsup.config.cjs|esbuild.config.js|esbuild.config.ts|esbuild.config.mjs|esbuild.config.cjs|webpack.config.js|webpack.config.ts|webpack.config.mjs|webpack.config.cjs|rspack.config.js|rspack.config.ts|rspack.config.mjs|rspack.config.cjs"
+        .split("|")
+    for name in candidates {
+        if rdg_has_root_file(scan, name) {
+            return true
+        }
+    }
+    let pkg = rdg_root_pkg(scan)
+    let text = scan.cached_text("package.json") ?? ""
+    if rdg_json_text_has_quoted_workspaces(text) {
+        return true
+    }
+    rdg_pkg_dep_has(pkg, "react-scripts")
+        || rdg_pkg_dep_has(pkg, "@rescripts/cli")
+        || rdg_pkg_dep_has(pkg, "@craco/craco")
+}
+
+fn rdg_workspace_tooling(scan: RepositoryScanContext) -> (bool, bool) needs { std.sys.Fs } {
+    let mut_linting = false
+    let mut_milestones = false
+    for manifest in rdg_manifest_paths(scan) {
+        let entry = scan.load_package_json(manifest)
+        let .Some(pkg) = entry.value else { continue }
+        if rdg_pkg_dep_has(pkg, "eslint")
+            || rdg_pkg_dep_has(pkg, "oxlint")
+            || rdg_pkg_dep_has(pkg, "oxlint-tsgolint")
+            || rdg_pkg_dep_has(pkg, "tsrs")
+        {
+            mut_linting = true
+        }
+        if rdg_pkg_dep_has(pkg, "typescript")
+            || rdg_pkg_dep_has(pkg, "vitest")
+        {
+            mut_milestones = true
+        }
+        if mut_linting && mut_milestones {
+            return (true, true)
+        }
+    }
+    (mut_linting, mut_milestones)
+}
+
+fn rdg_package_script_evidence(scan: RepositoryScanContext) -> bool needs { std.sys.Fs } {
+    for name in ["vercel.json", "wrangler.toml", "amplify.yml", "amplify.yaml"] {
+        if rdg_has_root_file(scan, name) {
+            return true
+        }
+    }
+    for manifest in rdg_manifest_paths(scan) {
+        let entry = scan.load_package_json(manifest)
+        let .Some(pkg) = entry.value else { continue }
+        match pkg.get("scripts") {
+            .Some(.Map(pairs)) => {
+                for pair in pairs {
+                    match pair.value {
+                        .Str(_) => return true,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn rdg_looks_like_js_repository(scan: RepositoryScanContext) -> bool needs { std.sys.Fs } {
+    for name in ["package.json", "tsconfig.json", "jsconfig.json"] {
+        if rdg_has_root_file(scan, name) {
+            return true
+        }
+    }
+    for name in ["vercel.json", "wrangler.toml", "amplify.yml", "amplify.yaml"] {
+        if rdg_has_root_file(scan, name) {
+            return true
+        }
+    }
+    for path in rdg_scan_files(scan) {
+        let slash = path.find("/") ?? path.len()
+        if slash + 1 >= path.len() {
+            continue
+        }
+        let rest = path[slash + 1..].clone()
+        if rest.contains("/") {
+            continue
+        }
+        if rest == "package.json" || rest == "tsconfig.json" || rest == "jsconfig.json" {
+            return true
+        }
+    }
+    false
+}
+
+fn rdg_looks_like_js_frameworks(scan: RepositoryScanContext) -> bool needs { std.sys.Fs } {
+    let pkg = rdg_root_pkg(scan)
+    if rdg_pkg_dep_has(pkg, "next")
+        || rdg_pkg_dep_has(pkg, "tailwindcss")
+        || rdg_pkg_dep_has(pkg, "jest")
+    {
+        return true
+    }
+    for dep in [
+        "@storybook/react",
+        "@storybook/vue",
+        "@storybook/angular",
+        "@storybook/svelte",
+        "@storybook/html",
+        "@storybook/web-components",
+    ] {
+        if rdg_pkg_dep_has(pkg, dep) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn rd_compute_gate_results(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+) -> RdGateResults needs { std.sys.Fs } {
+    let flags: Map<str, bool> = Map.new()
+    let skipped: Map<str, str> = Map.new()
+    let presence = rdg_collect_presence(context, workflows)
+    let .Some(scan) = context.scan_context.clone() else {
+        return RdGateResults { flags, skipped }
+    }
+    let mut_js_heavy = rdg_eco(presence, "javascript")
+    let mut_docker = rdg_eco(presence, "docker")
+    let mut_terraform = rdg_eco(presence, "terraform")
+    let mut_python = rdg_eco(presence, "python")
+    let mut_datadog = rdg_eco(presence, "datadog")
+    let mut_elixir = rdg_eco(presence, "elixir")
+    if !mut_elixir && rd_elixir_diagnostics_gate(context, workflows) {
+        mut_elixir = true
+    }
+    if !mut_docker {
+        let has_circleci_docker = {
+            let found = false
+            for doc in scan.circleci_docs.clone() {
+                if circleci_has_docker_build_evidence(doc)
+                    || circleci_has_opaque_orb_signal(doc)
+                {
+                    found = true
+                }
+            }
+            found
+        }
+        if has_circleci_docker {
+            for path in rdg_scan_files(scan) {
+                let low = ascii_lower(path)
+                let slash = low.rfind("/") ?? low.len()
+                let base = if slash < low.len() { low[slash + 1..].clone() } else { low.clone() }
+                if base == "dockerfile" || base.ends_with(".dockerfile") {
+                    mut_docker = true
+                }
+            }
+        }
+    }
+    let _ = flags.insert("hasJavaScriptHeavyWorkflow", mut_js_heavy)
+    let _ = flags.insert("hasDockerHeavyWorkflow", mut_docker)
+    let _ = flags.insert("hasTerraformHeavyWorkflow", mut_terraform)
+    let _ = flags.insert("hasDatadogHeavyWorkflow", mut_datadog)
+    let _ = flags.insert("hasPythonHeavyWorkflow", mut_python)
+    let _ = flags.insert("hasElixirHeavyWorkflow", mut_elixir)
+
+    let large_files = rdg_has_large_file_candidate(scan)
+    let pytest = rdt_pytest_gate(scan, workflows)
+    let renovate = {
+        let found = for path in ["renovate.json", ".github/renovate.json", ".renovaterc.json", ".renovaterc"] {
+            if rdg_has_root_file(scan, path) {
+                break true
+            }
+        } else { false }
+        if found { true } else {
+            match scan.load_package_json("package.json").value {
+                .Some(value) => match value.get("renovate") {
+                    .Some(_) => true,
+                    .None => false
+                },
+                .None => false
+            }
+        }
+    }
+    let cdk_manifest = scan.path_exists(scan.resolve("cdk.out/manifest.json"))
+    let _ = flags.insert("hasLargeFiles", large_files)
+    let _ = flags.insert("hasPytest", pytest)
+    let _ = flags.insert("hasRenovateConfig", renovate)
+    let _ = flags.insert("hasCdkManifest", cdk_manifest)
+
+    let has_husky = context.husky.hook_file_count > 0
+    let has_playwright = rd_gate_uses_playwright(scan)
+    let has_gradle = context.frameworks.uses_gradle
+    let has_jvm = rd_gate_uses_jvm(context, workflows)
+    let _ = flags.insert("hasHusky", has_husky)
+    let _ = flags.insert("hasPlaywright", has_playwright)
+    let _ = flags.insert("hasGradle", has_gradle)
+    let _ = flags.insert("hasJvm", has_jvm)
+
+    // JavaScript observations
+    let babel = rd_gate_uses_babel(scan)
+    let workflow_has_eslint = rdg_tool(presence, "hasEslintSignal")
+    let workflow_has_webpack = rdg_tool(presence, "hasWebpackOrRspackOrBabel")
+    let workflow_has_package_manager = rdg_tool(presence, "hasNpmOrPnpmOrYarnOrBun")
+    let obs_tooling = context.typescript.version_spec.is_some()
+        || context.jest.version_spec.is_some()
+        || context.jest.jsdom_version_spec.is_some()
+        || context.frameworks.uses_nextjs
+        || context.frameworks.uses_vite
+        || context.frameworks.storybook_version_spec.is_some()
+        || context.frameworks.uses_turbo
+        || context.eslint.uses_eslint
+        || context.eslint.uses_oxlint
+        || context.eslint.has_config
+        || context.eslint.plugin_names.len() > 0
+        || context.husky.uses_husky
+        || context.husky.uses_lint_staged
+        || babel
+        || context.prettier.uses_prettier
+        || context.npm.lifecycle_hook_scripts.len() > 0
+        || context.npm.npmrc_files.len() > 0
+        || context.npm.npmrc_relevant_settings.len() > 0
+        || context.npm.package_script_env_references.len() > 0
+        || context.npm.workflow_env_references.len() > 0
+        || context.native_packages.node.len() > 0
+        || workflow_has_eslint
+        || workflow_has_webpack
+        || workflow_has_package_manager
+    let obs_linting = context.eslint.uses_eslint
+        || context.eslint.uses_oxlint
+        || context.eslint.has_config
+        || context.eslint.plugin_names.len() > 0
+        || context.husky.uses_husky
+        || context.husky.uses_lint_staged
+        || workflow_has_eslint
+    let obs_build_config = context.frameworks.uses_nextjs
+        || context.frameworks.storybook_version_spec.is_some()
+        || context.frameworks.uses_turbo
+        || context.frameworks.uses_nx
+        || context.frameworks.uses_lerna
+        || context.frameworks.uses_angular_cli
+        || babel
+        || context.typescript.version_spec.is_some()
+        || context.jest.version_spec.is_some()
+        || context.eslint.uses_eslint
+        || context.prettier.uses_prettier
+        || workflow_has_webpack
+    let obs_package_scripts = context.npm.lifecycle_hook_scripts.len() > 0
+        || context.npm.npmrc_files.len() > 0
+        || context.npm.npmrc_relevant_settings.len() > 0
+        || context.npm.package_script_env_references.len() > 0
+        || context.npm.workflow_env_references.len() > 0
+        || context.native_packages.node.len() > 0
+        || workflow_has_package_manager
+    let obs_frameworks = context.frameworks.uses_nextjs
+        || context.frameworks.storybook_version_spec.is_some()
+        || context.frameworks.uses_turbo
+        || context.frameworks.uses_nx
+        || context.frameworks.uses_lerna
+        || context.frameworks.uses_angular_cli
+        || babel
+        || context.typescript.version_spec.is_some()
+        || context.jest.version_spec.is_some()
+        || workflow_has_webpack
+
+    let workspace_tooling = rdg_workspace_tooling(scan)
+    let package_script_evidence = rdg_package_script_evidence(scan)
+    let has_js_tooling = if obs_tooling {
+        true
+    } else {
+        workspace_tooling.0 || workspace_tooling.1 || package_script_evidence
+            || rdg_looks_like_js_repository(scan)
+    }
+    let _ = flags.insert("hasJavaScriptTooling", has_js_tooling)
+    let mut_js_linting = false
+    let mut_js_package_scripts = false
+    if has_js_tooling {
+        mut_js_linting = workspace_tooling.0 || obs_linting
+        mut_js_package_scripts = obs_package_scripts || package_script_evidence
+        let _ = flags.insert("hasJavaScriptLinting", mut_js_linting)
+        let _ = flags.insert("hasJavaScriptPackageScripts", mut_js_package_scripts)
+    } else {
+        let reason = "parent gate hasJavaScriptTooling is not resolved true"
+        let _ = flags.insert("hasJavaScriptLinting", false)
+        let _ = flags.insert("hasJavaScriptPackageScripts", false)
+        let _ = skipped.insert("hasJavaScriptLinting", reason.clone())
+        let _ = skipped.insert("hasJavaScriptPackageScripts", reason)
+    }
+    let has_js_build_config = obs_build_config
+        || rdg_has_build_config_evidence(scan)
+    let _ = flags.insert("hasJavaScriptBuildConfig", has_js_build_config)
+
+    let has_js_frameworks = if obs_frameworks
+        || context.tailwind.uses_tailwind
+        || context.jest.version_spec.is_some()
+    {
+        true
+    } else {
+        rdg_looks_like_js_frameworks(scan)
+    }
+    let _ = flags.insert("hasJavaScriptFrameworks", has_js_frameworks)
+
+    let has_rust = rdg_has_root_file(scan, "Cargo.toml")
+        || rdg_tool(presence, "hasRustSignal")
+    let _ = flags.insert("hasRust", has_rust)
+
+    RdGateResults { flags, skipped }
+}

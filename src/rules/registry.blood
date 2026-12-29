@@ -6,7 +6,7 @@ namespace actions_performance_lint
 // adds one line to each function (and to the id list).
 
 pub fn registered_workflow_rule_ids() -> Vec<str> {
-    "avoid-brew-update-on-hosted-macos avoid-broad-upload-artifact avoid-c-drive-on-windows-runner avoid-docker-image-via-uses avoid-xcode-install-on-hosted-macos disable-spotlight-indexing-on-hosted-macos docker-build-load-true-unnecessary outdated-datadog-lambda-extension runs-on-cache-configuration-mismatch runs-on-invalid-label runs-on-label-not-unique avoid-duplicate-prettier-check blacksmith-docker-cache-export blacksmith-sticky-disk-cache-overlap avoid-eslint-plugin-prettier avoid-prettier-eslint blacksmith-docker-builder-missing missing-concurrency prefer-pnpm-12-10 prefer-ruff-format-over-black prefer-standard-arm-runner-for-api-cli prefer-standard-arm-runner-for-portable-tooling cache-hit-compared-to-false step-output-compared-to-boolean prefer-setup-java-v6 prefer-bun-fmt-over-prettier prefer-setup-miniconda-v4 prefer-cache-apt-pkgs-action-1-3-1 prefer-install-action-2-38-for-nextest prefer-sccache-action-0-0-6 prefer-test-reporter-2-3-for-xml prefer-rust-cache-2-9-2 prefer-ccache-action-1-2-20-on-windows prefer-pulumi-actions-4-2 prefer-azurite-3-36 prefer-moto-5-1-21 prefer-localstack-alternatives prefer-ruff-import-sorting-over-isort prefer-uv-0-12 prefer-uv-pip-over-pip prefer-oxfmt-over-prettier duplicate-checkout-in-same-workflow missing-next-build-cache push-and-pull-request-double-run prefer-mise-over-nvm-in-ci avoid-prisma-migrate-dev-in-ci cache-terraform-providers ungated-pr-cache-save missing-angular-cli-cache duplicate-install-or-lint prefer-zstd-compression-for-pushed-docker-images vcpkg-install-without-binary-cache prefer-setup-gradle-6-2-for-enhanced-cache consider-slim-over-alpine-for-ci missing-fail-fast-cancellation unnecessary-checkout-when-only-using-artifacts consider-nodiscard-for-heavy-deletion ineffective-cache-save-condition prefer-pnpm-setup-for-store-only-cache prefer-setup-uv-for-lightweight-python-tooling prefer-setup-bun-for-lightweight-node-tooling ungated-pr-docker-gha-export prefer-workflow-dispatch-run-details unnecessary-app-install-for-lint-job prefer-lefthook-for-complex-git-hooks prefer-rails-performance-milestone prefer-ruby-3-yjit namespace-redundant-buildx-setup namespace-redundant-qemu-setup namespace-build-gha-cache-export prefer-npm-ci rails-db-schema-load-over-migrate prefer-setup-uv-v9-for-version-resolution consider-rust-nightly-parallel-frontend prefer-tuist-test-over-xcodebuild avrea-unsupported-trigger avrea-docker-cache-url-v2 avrea-run-id-as-github-id avrea-non-avrea-runner-label avrea-workflow-run-unmatched avrea-missing-github-token github-macos-concurrency-bottleneck avrea-duplicate-deploy-workflow redundant-npx-or-bootstrap repeated-install-in-same-job prefer-buildx-build-over-docker-build prefer-frozen-lockfile docker-build-cache-disabled-in-ci prefer-native-arm-runner-over-qemu depot-build-gha-cache-export prefer-buildx-bake-for-multiple-images cargo-build-before-test docker-build-without-layer-cache namespace-cache-before-checkout namespace-cache-before-toolchain namespace-cache-after-install matrix-test-job-without-test-sharding wasteful-package-install-in-container cuda-torch-install-on-cpu-runner native-dependency-may-fall-back-to-source-build unnecessary-npm-global-upgrade-before-npm-install wasteful-npm-global-install prefer-storybook-test-flag npm-audit-in-ci consider-caching-os-packages-or-using-a-custom-image matrix-shard-denominator-mismatch prefer-tailwind-v4-upgrade-tool ruby-setup-ruby-missing-bundler-cache tox-without-tox-uv nox-without-uv-backend node-modules-cache-with-npm-ci redundant-install-for-preinstalled-cli missing-turbo-cache cache-key-per-run-value cache-key-missing-runner-os prefer-oxlint-type-check-over-tsc prefer-prek-over-pre-commit workflow-input-condition-type fixed-sleep-with-service-containers namespace-unbalanced-runner-shape docker-gha-cache-scope-collision matrix-artifact-name-collision consider-dynamodb-local-in-memory repeated-bootstrap-setup repeated-lint-in-same-workflow docker-bake-file-unused-in-ci reusable-workflow-redundant-matrix prefer-python-3-11 prefer-dynamodb-local-3-1 repeated-build-in-same-workflow namespace-redundant-setup-cache namespace-artifact-actions outdated-setup-action-without-cache missing-paths-filter missing-release-downstream-success-guard missing-path-ignore-for-non-code ineffective-concurrency-group missing-timeout-minutes scheduled-heavy-workflow-without-throttling deep-checkout-excessive-depth prefer-sparse-checkout-for-scoped-workflow prefer-elixir-parallel-deps-compile depot-xcode-xcconfig-override prefer-download-artifact-v8-for-archives prefer-elasticmq-1-3-5 prefer-localstack-performance-milestone collapse-multiple-go-builds-in-job prefer-aws-cdk-cli-2-1125-for-hotswap prefer-cdk-express-mode-in-development db-io-reduce reusable-workflow-duplicate-trigger reusable-workflow-missing-concurrency depot-xcode-deriveddata-restore prefer-wiremock-3-11 elixir-otp-version-performance redundant-manual-cache-with-setup-action prefer-cdk-method-direct-in-development prefer-dorny-paths-filter-for-scoped-jobs docker-cache-export-without-import prefer-direct-upload-for-compressed-artifacts missing-dependency-cache missing-make-j-flag ungated-heavy-job prefer-jest-30-for-jest-29 missing-test-worker-tuning-for-standard-runner missing-gradle-build-cache consider-filter-blob-none-for-release-metadata prefer-elasticmq-native-image prefer-mockserver-9-1 prefer-eslint-concurrency prefer-fast-cache-action prefer-linux-cross-compile-for-apple-build prefer-oxlint-over-eslint prefer-nextjs-12-minor-performance-milestone prefer-nextjs-13-minor-performance-milestone prefer-nextjs-14-minor-performance-milestone prefer-nextjs-16-minor-performance-milestone prefer-storybook-6-minor-performance-milestone prefer-storybook-7-minor-performance-milestone deep-checkout-without-need go-test-repeats-vet-after-go-vet go-build-before-race-test go-test-broad-package-serial-p-one go-test-install-flag-removed prefer-nextest-for-heavy-rust-tests hatch-without-uv-installer pdm-without-use-uv prefer-node-run-over-npm-run prefer-parallel-checkout-for-large-checkout prefer-parallel-submodule-fetch prefer-reftable-checkout-for-many-refs prefer-submodule-filter-propagation missing-blood-cache".split(" ")
+    "avoid-brew-update-on-hosted-macos avoid-broad-upload-artifact avoid-c-drive-on-windows-runner avoid-docker-image-via-uses avoid-eslint-plugin-prettier avoid-prettier-eslint avoid-xcode-install-on-hosted-macos avrea-docker-cache-url-v2 avrea-duplicate-deploy-workflow avrea-missing-github-token avrea-non-avrea-runner-label avrea-run-id-as-github-id avrea-unsupported-trigger avrea-workflow-run-unmatched blacksmith-docker-builder-missing blacksmith-docker-cache-export blacksmith-sticky-disk-cache-overlap cache-hit-compared-to-false cache-key-missing-runner-os cache-key-per-run-value cache-terraform-providers cargo-build-before-test collapse-multiple-go-builds-in-job consider-filter-blob-none-for-release-metadata consider-nodiscard-for-heavy-deletion consider-rust-nightly-parallel-frontend consider-slim-over-alpine-for-ci cuda-torch-install-on-cpu-runner db-io-reduce deep-checkout-excessive-depth deep-checkout-without-need depot-build-gha-cache-export depot-xcode-deriveddata-restore depot-xcode-xcconfig-override disable-spotlight-indexing-on-hosted-macos docker-cache-export-without-import docker-gha-cache-scope-collision duplicate-checkout-in-same-workflow duplicate-install-or-lint elixir-otp-version-performance fixed-sleep-with-service-containers github-macos-concurrency-bottleneck go-build-before-race-test go-test-broad-package-serial-p-one go-test-install-flag-removed go-test-repeats-vet-after-go-vet hatch-without-uv-installer ineffective-cache-save-condition ineffective-concurrency-group matrix-artifact-name-collision matrix-shard-denominator-mismatch matrix-test-job-without-test-sharding missing-angular-cli-cache missing-blood-cache missing-concurrency missing-fail-fast-cancellation missing-make-j-flag missing-next-build-cache missing-path-ignore-for-non-code missing-paths-filter missing-release-downstream-success-guard missing-test-worker-tuning-for-standard-runner missing-timeout-minutes missing-turbo-cache namespace-artifact-actions namespace-build-gha-cache-export namespace-cache-after-install namespace-cache-before-checkout namespace-cache-before-toolchain namespace-redundant-buildx-setup namespace-redundant-qemu-setup namespace-redundant-setup-cache namespace-unbalanced-runner-shape native-dependency-may-fall-back-to-source-build node-modules-cache-with-npm-ci nox-without-uv-backend outdated-datadog-lambda-extension outdated-setup-action-without-cache pdm-without-use-uv prefer-aws-cdk-cli-2-1125-for-hotswap prefer-azurite-3-36 prefer-buildx-bake-for-multiple-images prefer-bun-fmt-over-prettier prefer-cache-apt-pkgs-action-1-3-1 prefer-ccache-action-1-2-20-on-windows prefer-cdk-express-mode-in-development prefer-cdk-method-direct-in-development prefer-direct-upload-for-compressed-artifacts prefer-dorny-paths-filter-for-scoped-jobs prefer-download-artifact-v8-for-archives prefer-elasticmq-1-3-5 prefer-elasticmq-native-image prefer-elixir-parallel-deps-compile prefer-eslint-concurrency prefer-fast-cache-action prefer-install-action-2-38-for-nextest prefer-jest-30-for-jest-29 prefer-lefthook-for-complex-git-hooks prefer-linux-cross-compile-for-apple-build prefer-localstack-alternatives prefer-localstack-performance-milestone prefer-mockserver-9-1 prefer-moto-5-1-21 prefer-native-arm-runner-over-qemu prefer-nextest-for-heavy-rust-tests prefer-nextjs-12-minor-performance-milestone prefer-nextjs-13-minor-performance-milestone prefer-nextjs-14-minor-performance-milestone prefer-nextjs-16-minor-performance-milestone prefer-npm-ci prefer-oxfmt-over-prettier prefer-oxlint-over-eslint prefer-oxlint-type-check-over-tsc prefer-parallel-checkout-for-large-checkout prefer-parallel-submodule-fetch prefer-pnpm-12-10 prefer-pnpm-setup-for-store-only-cache prefer-pulumi-actions-4-2 prefer-python-3-11 prefer-rails-performance-milestone prefer-reftable-checkout-for-many-refs prefer-ruby-3-yjit prefer-ruff-format-over-black prefer-ruff-import-sorting-over-isort prefer-rust-cache-2-9-2 prefer-sccache-action-0-0-6 prefer-setup-bun-for-lightweight-node-tooling prefer-setup-gradle-6-2-for-enhanced-cache prefer-setup-java-v6 prefer-setup-miniconda-v4 prefer-setup-uv-for-lightweight-python-tooling prefer-setup-uv-v9-for-version-resolution prefer-sparse-checkout-for-scoped-workflow prefer-standard-arm-runner-for-api-cli prefer-standard-arm-runner-for-portable-tooling prefer-storybook-6-minor-performance-milestone prefer-storybook-7-minor-performance-milestone prefer-storybook-test-flag prefer-submodule-filter-propagation prefer-tailwind-v4-upgrade-tool prefer-test-reporter-2-3-for-xml prefer-tuist-test-over-xcodebuild prefer-uv-0-12 prefer-uv-pip-over-pip prefer-wiremock-3-11 prefer-workflow-dispatch-run-details prefer-zstd-compression-for-pushed-docker-images push-and-pull-request-double-run rails-db-schema-load-over-migrate redundant-install-for-preinstalled-cli redundant-manual-cache-with-setup-action repeated-bootstrap-setup repeated-build-in-same-workflow repeated-lint-in-same-workflow reusable-workflow-duplicate-trigger reusable-workflow-missing-concurrency reusable-workflow-redundant-matrix ruby-setup-ruby-missing-bundler-cache runs-on-cache-configuration-mismatch runs-on-invalid-label runs-on-label-not-unique scheduled-heavy-workflow-without-throttling step-output-compared-to-boolean tox-without-tox-uv ungated-heavy-job ungated-pr-cache-save ungated-pr-docker-gha-export unnecessary-app-install-for-lint-job unnecessary-checkout-when-only-using-artifacts vcpkg-install-without-binary-cache wasteful-package-install-in-container workflow-input-condition-type avoid-duplicate-prettier-check avoid-prisma-migrate-dev-in-ci consider-caching-os-packages-or-using-a-custom-image consider-dynamodb-local-in-memory docker-bake-file-unused-in-ci docker-build-cache-disabled-in-ci docker-build-load-true-unnecessary docker-build-without-layer-cache missing-dependency-cache missing-gradle-build-cache npm-audit-in-ci prefer-buildx-build-over-docker-build prefer-dynamodb-local-3-1 prefer-frozen-lockfile prefer-mise-over-nvm-in-ci prefer-node-run-over-npm-run prefer-prek-over-pre-commit redundant-npx-or-bootstrap repeated-install-in-same-job unnecessary-npm-global-upgrade-before-npm-install wasteful-npm-global-install".split(" ")
 }
 
 pub fn rule_meta_for(id: str) -> Option<RuleMeta> {
@@ -423,64 +423,643 @@ fn workflow_rule_has_precheck(id: str) -> bool {
         || id == "redundant-npx-or-bootstrap"
 }
 
-pub fn evaluate_all_workflow_rules_with_context(
-    mut workflow: WorkflowDocument,
-    mut context: RuleContext,
-) -> Vec<Diagnostic> {
-    fill_workflow_fact_caches(mut workflow)
-    let findings = Vec.new()
-    let prechecked_seen: Vec<str> = Vec.new()
+fn registry_add_warning(mut context: RuleContext, warning: AnalysisWarning) {
+    context.analysis_warnings.push(warning.clone())
+}
+
+fn registry_tracker_skip_gate(mut context: RuleContext, rule_id: str) {
+    let tracker_opt = context.measure_completeness.clone()
+    if tracker_opt is .Some(t) {
+        let tracker = t.clone()
+        let _ = tracker.skipped_gates.insert(rule_id.clone())
+        context.measure_completeness = .Some(tracker)
+    }
+}
+
+fn registry_tracker_max_findings(mut context: RuleContext, rule_id: str) {
+    let tracker_opt = context.measure_completeness.clone()
+    if tracker_opt is .Some(t) {
+        let tracker = t.clone()
+        let _ = tracker.max_findings_hit_rules.insert(rule_id.clone())
+        context.measure_completeness = .Some(tracker)
+    }
+}
+
+fn registry_tracker_evaluated_workflow(mut context: RuleContext, workflow_path: str) {
+    let tracker_opt = context.measure_completeness.clone()
+    if tracker_opt is .Some(t) {
+        let tracker = t.clone()
+        let _ = tracker.evaluated_workflow_paths.insert(workflow_path.clone())
+        context.measure_completeness = .Some(tracker)
+    }
+}
+
+fn registry_push_gated_warning(mut context: RuleContext, warning: AnalysisWarning) {
+    if context.analysis_warnings_enabled {
+        context.analysis_warnings.push(warning.clone())
+    }
+}
+
+fn registry_rule_is_quarantined(context: RuleContext, rule_id: str) -> bool {
+    match context.singularities.clone() {
+        .Some(t) => t.is_quarantined(rule_id),
+        .None => false
+    }
+}
+
+fn registry_pole_quarantined(context: RuleContext, rule_id: str, workflow_path: str) -> bool {
+    match context.singularities.clone() {
+        .Some(t) => t.has_pole_trigger(rule_id, workflow_path),
+        .None => false
+    }
+}
+
+fn registry_rule_requires_trigger(rule_id: str) -> bool {
+    "missing-concurrency|missing-path-ignore-for-non-code|missing-paths-filter|push-and-pull-request-double-run|scheduled-heavy-workflow-without-throttling"
+        .split("|")
+        .contains(rule_id)
+}
+
+fn registry_gate_skip_message(
+    meta: RuleMeta,
+    workflow: WorkflowDocument,
+    workflow_path: str,
+    coarse: bool,
+) -> Option<str> {
+    let id = meta.id.clone()
+    match meta.skip_if {
+        .Some(pred) => {
+            if should_skip_for_workflow_doc(pred, workflow) {
+                if coarse {
+                    return .Some("Rule ${id} was not evaluated for ${workflow_path} because its skipIf predicate matched.")
+                }
+                return .Some("Rule ${id} was not evaluated because its skipIf predicate matched.")
+            }
+        }
+        .None => {}
+    }
+    match meta.required_features {
+        .Some(required) => {
+            if !required_features_match(required, workflow) {
+                if coarse {
+                    return .Some("Rule ${id} was not evaluated for ${workflow_path} because the workflow feature mask did not match.")
+                }
+                return .Some("Rule ${id} was not evaluated because the workflow feature mask did not match.")
+            }
+        }
+        .None => {}
+    }
+    if registry_rule_requires_trigger(id) && workflow.on_node.is_none() {
+        if coarse {
+            return .Some("Rule ${id} was not evaluated for ${workflow_path} because the workflow node types did not match its scope.")
+        }
+        return .Some("Rule ${id} was not evaluated because the workflow node types did not match its scope.")
+    }
+    .None
+}
+
+fn registry_implied_rule_ids() -> Set<str> {
+    let out = Set.new()
     for id in registered_workflow_rule_ids() {
-        let meta_opt = rule_meta_for(id)
-        match meta_opt {
+        match rule_meta_for(id) {
             .Some(meta) => {
-                match meta.skip_if {
-                    .Some(pred) => {
-                        if should_skip_for_workflow_doc(pred, workflow) {
-                            continue
-                        }
-                    }
-                    .None => {}
+                for target in meta.implied_checks {
+                    let _ = out.insert(target.clone())
                 }
-                match meta.required_features {
-                    .Some(required) => {
-                        if !required_features_match(required, workflow) {
-                            continue
-                        }
+                for imp in meta.implications {
+                    if imp.kind != .Ordering {
+                        let _ = out.insert(imp.target.clone())
                     }
-                    .None => {}
-                }
-                let diagnostics = evaluate_workflow_rule(id, workflow, mut context)
-                let capped = match meta.max_findings {
-                    .Some(limit) => {
-                        if diagnostics.len() > limit {
-                            let out = Vec.new()
-                            let i: u64 = 0
-                            while i < limit {
-                                out.push(diagnostics[i].clone())
-                                i += 1
-                            }
-                            out
-                        } else {
-                            diagnostics
-                        }
-                    }
-                    .None => diagnostics
-                }
-                if workflow_rule_has_precheck(id) {
-                    for d in capped {
-                        let key = "${d.location.path}:${d.location.line}"
-                        if !prechecked_seen.contains(key.clone()) {
-                            prechecked_seen.push(key)
-                            findings.push(d.clone())
-                        }
-                    }
-                } else {
-                    findings.append_move(capped)
                 }
             }
             .None => {}
         }
     }
+    out
+}
+
+fn registry_all_rule_metas() -> Vec<RuleMeta> {
+    let out: Vec<RuleMeta> = Vec.new()
+    for id in registered_workflow_rule_ids() {
+        match rule_meta_for(id) {
+            .Some(meta) => out.push(meta.clone()),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn registry_emit_drift(
+    mut context: RuleContext,
+    fired_ids: Set<str>,
+    evaluated_ids: Set<str>,
+    workflow_path: Option<str>,
+) {
+    let graph = build_inference_graph(registry_all_rule_metas())
+    let drift = detect_implication_drift(fired_ids, evaluated_ids, graph)
+    for warning in drift {
+        match workflow_path {
+            .Some(path) => {
+                registry_add_warning(
+                    mut context,
+                    AnalysisWarning.new(
+                        .RemediationDrift,
+                        path,
+                        "In workflow \"${path}\": ${warning.message}".clone(),
+                    ),
+                )
+            }
+            .None => registry_add_warning(mut context, warning)
+        }
+    }
+}
+
+fn registry_max_findings_refiner(
+    rule_results: Vec<Diagnostic>,
+    workflow_path: str,
+    mut context: RuleContext,
+) -> Vec<Diagnostic> {
+    let implied = registry_implied_rule_ids()
+    let caps: Map<str, u64> = Map.new()
+    let suppressed: Map<str, u64> = Map.new()
+    let suppressed_order: Vec<str> = Vec.new()
+    let out: Vec<Diagnostic> = Vec.new()
+    for d in rule_results {
+        let rid = d.rule_id.clone()
+        if implied.contains(rid.clone()) {
+            out.push(d.clone())
+            continue
+        }
+        let limit_opt: Option<u64> = match rule_meta_for(rid) {
+            .Some(meta) => meta.max_findings,
+            .None => .None
+        }
+        match limit_opt {
+            .Some(limit) => {
+                let kept = caps.get(rid.clone()) ?? 0
+                if kept < limit {
+                    let _ = caps.insert(rid.clone(), kept + 1)
+                    out.push(d.clone())
+                } else {
+                    if !suppressed.contains(rid.clone()) {
+                        suppressed_order.push(rid.clone())
+                    }
+                    let count = (suppressed.get(rid.clone()) ?? 0) + 1
+                    let _ = suppressed.insert(rid.clone(), count)
+                }
+            }
+            .None => out.push(d.clone())
+        }
+    }
+    let removed: u64 = 0
+    for rid in suppressed_order.clone() {
+        let count = suppressed.get(rid.clone()) ?? 0
+        removed += count
+        let limit_opt: Option<u64> = match rule_meta_for(rid) {
+            .Some(meta) => meta.max_findings,
+            .None => .None
+        }
+        match limit_opt {
+            .Some(limit) => {
+                registry_add_warning(
+                    mut context,
+                    AnalysisWarning.new(
+                        .MaxFindingsHit,
+                        workflow_path,
+                        "Rule ${rid} produced more than ${limit} findings and ${count} were suppressed by maxFindings.".clone(),
+                    ),
+                )
+            }
+            .None => {}
+        }
+    }
+    if context.analysis_warnings_enabled && removed > 0 {
+        registry_add_warning(
+            mut context,
+            AnalysisWarning.new(
+                .RefinerEffect,
+                workflow_path,
+                "[max-findings-cap] removed ${removed} diagnostics (list-op)".clone(),
+            ),
+        )
+    }
+    out
+}
+
+/// TS evaluateRules() first phase for one workflow: non-precheck rules only
+/// (unless repositoryOnly, which evaluates the two repository-scoped workflow
+/// rules and skips coarse-to-fine).
+pub fn evaluate_workflow_non_precheck_rules(
+    mut workflow: WorkflowDocument,
+    mut context: RuleContext,
+    repository_only: bool,
+) -> Vec<Diagnostic> {
+    fill_workflow_fact_caches(mut workflow)
+    let workflow_path = workflow.relative_path.clone()
+    let raw_results: Vec<Diagnostic> = Vec.new()
+    let deferred_empties: Vec<AnalysisWarning> = Vec.new()
+    let evaluated_ids: Set<str> = Set.new()
+    let fired_ids: Set<str> = Set.new()
+    let evaluated_any = false
+    for id in registered_workflow_rule_ids() {
+        let meta_opt = rule_meta_for(id)
+        match meta_opt {
+            .Some(meta) => {
+                let included = if repository_only {
+                    id == "prefer-oxlint-over-eslint"
+                        || id == "prefer-lefthook-for-complex-git-hooks"
+                } else {
+                    !workflow_rule_has_precheck(id)
+                }
+                if !included {
+                    registry_tracker_skip_gate(mut context, id)
+                    registry_push_gated_warning(
+                        mut context,
+                        AnalysisWarning.new(
+                            .GateSkipped,
+                            workflow_path,
+                            "Rule ${id} was not evaluated because the rule filter excluded it.".clone(),
+                        ),
+                    )
+                    continue
+                }
+                if registry_rule_is_quarantined(context, id) {
+                    registry_tracker_skip_gate(mut context, id)
+                    registry_push_gated_warning(
+                        mut context,
+                        AnalysisWarning.new(
+                            .GateSkipped,
+                            workflow_path,
+                            "Rule ${id} was not evaluated because it is quarantined by singularity handling.".clone(),
+                        ),
+                    )
+                    continue
+                }
+                match registry_gate_skip_message(meta, workflow, workflow_path, false) {
+                    .Some(message) => {
+                        registry_tracker_skip_gate(mut context, id)
+                        registry_push_gated_warning(
+                            mut context,
+                            AnalysisWarning.new(.GateSkipped, workflow_path, message),
+                        )
+                        continue
+                    }
+                    .None => {}
+                }
+                evaluated_any = true
+                let _ = evaluated_ids.insert(id.clone())
+                let diagnostics = evaluate_workflow_rule(id, workflow, mut context)
+                let raw_len = diagnostics.len()
+                if raw_len > 0 {
+                    let _ = fired_ids.insert(id.clone())
+                } else {
+                    deferred_empties.push(AnalysisWarning.new(
+                        .EmptyResult,
+                        "${workflow_path}#${id}".clone(),
+                        "Rule ${id} ran and found nothing for ${workflow_path}.".clone(),
+                    ))
+                }
+                for d in diagnostics {
+                    raw_results.push(d.clone())
+                }
+            }
+            .None => {}
+        }
+    }
+    if evaluated_any {
+        registry_tracker_evaluated_workflow(mut context, workflow_path)
+    }
+    for warning in deferred_empties {
+        registry_push_gated_warning(mut context, warning)
+    }
+    registry_emit_drift(
+        mut context,
+        fired_ids,
+        evaluated_ids,
+        .Some(workflow_path.clone()),
+    )
+    registry_max_findings_refiner(raw_results, workflow_path, mut context)
+}
+
+fn registry_precheck_source_has_ci(source: str, needle: str) -> bool {
+    ascii_lower(source).contains(ascii_lower(needle))
+}
+
+fn registry_source_matches_docker_build(source: str) -> bool {
+    let lower = ascii_lower(source)
+    if lower.contains("docker build") || lower.contains("docker buildx build") {
+        return true
+    }
+    let mut_pos: u64 = 0
+    while mut_pos < lower.len() {
+        let rel = lower[mut_pos..].find("docker") ?? lower.len()
+        if rel >= lower.len() {
+            return false
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || !wa_is_word_byte(lower.byte(idx - 1))
+        let p = idx + 6
+        let after_word = p >= lower.len() || !wa_is_word_byte(lower.byte(p))
+        if before_ok && after_word {
+            let had_space = false
+            while p < lower.len() {
+                let b = lower.byte(p)
+                if b == 32 || b == 9 || b == 10 || b == 13 {
+                    had_space = true
+                    p += 1
+                } else {
+                    break
+                }
+            }
+            if had_space {
+                if registry_source_has_word_at(lower, p, "buildx") {
+                    let end = p + 6
+                    let q = end
+                    while q < lower.len() {
+                        let b = lower.byte(q)
+                        if b == 32 || b == 9 || b == 10 || b == 13 {
+                            q += 1
+                        } else {
+                            break
+                        }
+                    }
+                    if registry_source_has_word_at(lower, q, "build") {
+                        return true
+                    }
+                } else if registry_source_has_word_at(lower, p, "build") {
+                    return true
+                }
+            }
+        }
+        mut_pos = idx + 6
+    }
+    false
+}
+
+fn registry_source_has_word_at(lower: str, start: u64, word: str) -> bool {
+    if start + word.len() > lower.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < word.len() {
+        if lower.byte(start + i) != word.byte(i) {
+            return false
+        }
+        i += 1
+    }
+    let end = start + word.len()
+    end >= lower.len() || !wa_is_word_byte(lower.byte(end))
+}
+
+fn registry_precheck_score(rule_id: str, workflow: WorkflowDocument) -> u64 {
+    let source = workflow.doc.src.clone()
+    let lower = ascii_lower(source)
+    match rule_id {
+        "docker-build-without-layer-cache" => {
+            if registry_precheck_source_has_ci(source, "docker/build-push-action")
+                || registry_precheck_source_has_ci(source, "--push")
+                || registry_source_matches_docker_build(source)
+            {
+                1
+            } else {
+                0
+            }
+        }
+        "prefer-tuist-test-over-xcodebuild" => {
+            if wa_has_word(lower, "xcodebuild") && wa_has_word(lower, "tuist") {
+                1
+            } else {
+                0
+            }
+        }
+        "redundant-npx-or-bootstrap" => {
+            if wa_has_word(lower, "npx")
+                || wa_has_word(lower, "pnpx")
+                || wa_has_word(lower, "bunx")
+                || wa_has_word(lower, "uvx")
+                || registry_precheck_source_has_ci(source, "npm bootstrap")
+                || registry_precheck_source_has_ci(source, "pnpm dlx")
+                || registry_precheck_source_has_ci(source, "yarn dlx")
+                || registry_precheck_source_has_ci(source, "uv tool run")
+            {
+                1
+            } else {
+                0
+            }
+        }
+        "prefer-aws-cdk-cli-2-1125-for-hotswap" => {
+            let score: u64 = 0
+            if source.contains("hotswap") { score += 1 }
+            if source.contains("cdk watch") { score += 1 }
+            if source.contains("aws-cdk watch") { score += 1 }
+            score
+        }
+        "prefer-cdk-express-mode-in-development"
+            | "prefer-cdk-method-direct-in-development" => {
+            if source.contains("cdk") { 1 } else { 0 }
+        }
+        "prefer-mise-over-nvm-in-ci" => {
+            if wa_has_word(lower, "nvm") { 1 } else { 0 }
+        }
+        "prefer-node-run-over-npm-run" => {
+            if source.contains("npm run") { 1 } else { 0 }
+        }
+        _ => 0
+    }
+}
+
+/// TS evaluateRulesCoarseToFine(): precheck rules across all workflows.
+/// Findings are grouped by original workflow order, then deduplicated by
+/// path:line before drift detection.
+pub fn evaluate_precheck_rules_across_workflows(
+    workflows: Vec<WorkflowDocument>,
+    mut context: RuleContext,
+) -> Vec<Diagnostic> {
+    if workflows.len() == 0 {
+        return Vec.new()
+    }
+    let workflow_paths: Vec<str> = Vec.new()
+    for workflow in workflows.clone() {
+        workflow_paths.push(workflow.relative_path.clone())
+    }
+    let results: Vec<Vec<Diagnostic>> = Vec.new()
+    let init_i: u64 = 0
+    while init_i < workflows.len() {
+        let empty: Vec<Diagnostic> = Vec.new()
+        results.push(empty)
+        init_i += 1
+    }
+    let evaluated_ids: Set<str> = Set.new()
+    let fired_ids: Set<str> = Set.new()
+    for id in registered_workflow_rule_ids() {
+        let meta_opt = rule_meta_for(id)
+        match meta_opt {
+            .Some(meta) => {
+                if !workflow_rule_has_precheck(id) {
+                    registry_tracker_skip_gate(mut context, id)
+                    registry_push_gated_warning(
+                        mut context,
+                        AnalysisWarning.new(
+                            .GateSkipped,
+                            id,
+                            "Rule ${id} was not evaluated because the rule filter excluded it.".clone(),
+                        ),
+                    )
+                    continue
+                }
+                if registry_rule_is_quarantined(context, id) {
+                    registry_tracker_skip_gate(mut context, id)
+                    registry_push_gated_warning(
+                        mut context,
+                        AnalysisWarning.new(
+                            .GateSkipped,
+                            id,
+                            "Rule ${id} was not evaluated because it is quarantined by singularity handling.".clone(),
+                        ),
+                    )
+                    continue
+                }
+                let _ = evaluated_ids.insert(id.clone())
+                let order: Vec<(u64, u64)> = Vec.new()
+                let wi: u64 = 0
+                while wi < workflows.len() {
+                    let wf = workflows[wi]
+                    let score = registry_precheck_score(id, wf)
+                    order.push((score, wi))
+                    wi += 1
+                }
+                order.sort_by { a, b =>
+                    if a.0 > b.0 {
+                        .Less
+                    } else if a.0 < b.0 {
+                        .Greater
+                    } else if a.1 < b.1 {
+                        .Less
+                    } else if a.1 > b.1 {
+                        .Greater
+                    } else {
+                        .Equal
+                    }
+                }
+                for pair in order {
+                    let index = pair.1
+                    let workflow = workflows[index]
+                    let workflow_path = workflow_paths[index].clone()
+                    registry_tracker_evaluated_workflow(mut context, workflow_path)
+                    if registry_pole_quarantined(context, id, workflow_path) {
+                        registry_tracker_skip_gate(mut context, id)
+                        registry_push_gated_warning(
+                            mut context,
+                            AnalysisWarning.new(
+                                .GateSkipped,
+                                workflow_path,
+                                "Rule ${id} was not evaluated for ${workflow_path} because the workflow is quarantined for this rule.".clone(),
+                            ),
+                        )
+                        continue
+                    }
+                    match registry_gate_skip_message(
+                        meta,
+                        workflow,
+                        workflow_path,
+                        true,
+                    ) {
+                        .Some(message) => {
+                            registry_tracker_skip_gate(mut context, id)
+                            registry_push_gated_warning(
+                                mut context,
+                                AnalysisWarning.new(
+                                    .GateSkipped,
+                                    workflow_path,
+                                    message,
+                                ),
+                            )
+                            continue
+                        }
+                        .None => {}
+                    }
+                    let raw = evaluate_workflow_rule(id, workflow, mut context)
+                    let raw_len = raw.len()
+                    let capped = match meta.max_findings {
+                        .Some(limit) => {
+                            if raw_len > limit {
+                                registry_tracker_max_findings(mut context, id)
+                                registry_push_gated_warning(
+                                    mut context,
+                                    AnalysisWarning.new(
+                                        .MaxFindingsHit,
+                                        workflow_path,
+                                        "Rule ${id} produced ${raw_len} findings and was capped at ${limit}.".clone(),
+                                    ),
+                                )
+                                let limited: Vec<Diagnostic> = Vec.new()
+                                let i: u64 = 0
+                                while i < limit && i < raw_len {
+                                    limited.push(raw[i].clone())
+                                    i += 1
+                                }
+                                limited
+                            } else {
+                                raw
+                            }
+                        }
+                        .None => raw
+                    }
+                    if capped.len() > 0 {
+                        let _ = fired_ids.insert(id.clone())
+                    } else {
+                        registry_push_gated_warning(
+                            mut context,
+                            AnalysisWarning.new(
+                                .EmptyResult,
+                                "${workflow_path}#${id}".clone(),
+                                "Rule ${id} ran and found nothing for ${workflow_path}.".clone(),
+                            ),
+                        )
+                    }
+                    let updated = results[index].clone()
+                    for d in capped {
+                        updated.push(d.clone())
+                    }
+                    results[index] = updated
+                }
+            }
+            .None => {}
+        }
+    }
+    let combined: Vec<Diagnostic> = Vec.new()
+    for arr in results {
+        for d in arr {
+            combined.push(d.clone())
+        }
+    }
+    let deduped: Vec<Diagnostic> = Vec.new()
+    let seen: Set<str> = Set.new()
+    for d in combined {
+        let key = "${d.location.path}:${d.location.line}"
+        if !seen.contains(key.clone()) {
+            let _ = seen.insert(key)
+            deduped.push(d.clone())
+        }
+    }
+    registry_emit_drift(mut context, fired_ids, evaluated_ids, .None)
+    deduped
+}
+
+/// Combined single-workflow entry point retained for tests and direct callers.
+pub fn evaluate_all_workflow_rules_with_context(
+    mut workflow: WorkflowDocument,
+    mut context: RuleContext,
+) -> Vec<Diagnostic> {
+    let findings = evaluate_workflow_non_precheck_rules(
+        mut workflow,
+        mut context,
+        false,
+    )
+    let wf_copy = workflow.clone()
+    let pre: Vec<WorkflowDocument> = Vec.new()
+    pre.push(wf_copy)
+    let prechecked = evaluate_precheck_rules_across_workflows(pre, mut context)
+    findings.append_move(prechecked)
     findings
 }

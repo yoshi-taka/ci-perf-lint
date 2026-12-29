@@ -812,7 +812,7 @@ fn bk_parse_steps(
     }
     let count = doc.len(node)
     let i: u64 = 0
-    while i < count && out.len() < 5000 {
+    while i < count {
         match doc.at(node, i) {
             .Some(item) => {
                 let parsed = bk_parse_step(doc, relative_path, item)
@@ -836,17 +836,24 @@ pub fn parse_buildkite_pipeline(
         fail WorkflowParseError.new("Pipeline source too large: $full_path")
     }
     let relative_path = relative_workflow_path(full_path, repo_root)
-    let doc = YamlDoc.parse(source) ?? { fail WorkflowParseError.new("Failed to parse Buildkite pipeline $relative_path") }
+    let parse_result: Result<YamlDoc, yaml.Error> = try { .Ok(YamlDoc.parse_ci(source, true)?) } catch { e => .Err(e) }
+    let doc = match parse_result {
+        .Ok(parsed_doc) => parsed_doc
+        .Err(e) => fail WorkflowParseError.new("Failed to parse pipeline $relative_path: ${workflow_yaml_error_detail(source, e)}")
+    }
     let .Some(root) = doc.root() else {
-        fail WorkflowParseError.new("Expected Buildkite pipeline in $full_path")
+        fail WorkflowParseError.new("Expected pipeline content in $full_path")
     }
     let steps = match doc.kind(root) {
         .Map => match doc.get(root, "steps") {
             .Some(steps_node) => bk_parse_steps(doc, relative_path, steps_node),
-            .None => fail WorkflowParseError.new("Expected steps in $full_path")
+            .None => Vec.new()
         },
         .Seq => bk_parse_steps(doc, relative_path, root),
-        _ => fail WorkflowParseError.new("Expected Buildkite pipeline in $full_path")
+        _ => fail WorkflowParseError.new("Expected pipeline mapping or sequence in $full_path")
+    }
+    if steps.len() > 5000u64 {
+        fail WorkflowParseError.new("Pipeline step limit exceeded in $relative_path")
     }
     let has_cache_attribute = doc.kind(root) == .Map && doc.get(root, "cache").is_some()
     let env_compose_file = if doc.kind(root) == .Map {

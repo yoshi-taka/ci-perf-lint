@@ -256,12 +256,16 @@ pub fn MeasureCompletenessTracker.abstain_known(
 pub fn MeasureCompletenessTracker.finish(move t: MeasureCompletenessTracker) -> MeasureCompleteness {
     let skipped_gates = Vec.new()
     t.skipped_gates.for_each { g => skipped_gates.push(g.clone()) }
+    skipped_gates.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
     let max_findings = Vec.new()
     t.max_findings_hit_rules.for_each { r => max_findings.push(r.clone()) }
+    max_findings.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
     let parser_failures = Vec.new()
     t.parser_failures.for_each { p => parser_failures.push(p.clone()) }
+    parser_failures.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
     let workflow_only = Vec.new()
     t.workflow_only_rules.for_each { r => workflow_only.push(r.clone()) }
+    workflow_only.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
     MeasureCompleteness {
         total_workflows: t.total_workflows,
         evaluated_workflows: t.evaluated_workflow_paths.len(),
@@ -479,7 +483,7 @@ pub struct SharedDiagnostic {
     pub representative_location: SourceLocation
     pub representative_message: str
     pub severity: Severity
-    pub score: u64
+    pub score: f64
     pub why: str
     pub suggestion: str
     pub measurement_hint: str
@@ -507,6 +511,7 @@ pub struct ReportData {
     pub measure_completeness: Option<MeasureCompleteness>
     pub propagation_clusters: Vec<PropagationCluster>
     pub shared_diagnostics: Vec<SharedDiagnostic>
+    pub include_shared_diagnostics: bool
     pub remediation_checks: Vec<ImpliedCheck>
 }
 

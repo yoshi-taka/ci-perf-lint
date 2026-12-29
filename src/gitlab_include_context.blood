@@ -1,0 +1,432 @@
+namespace actions_performance_lint
+
+// Port of src/gitlab-ci-includes.ts and src/gitlab-ci-include-context.ts.
+// Discover literal, unconditional, repository-local GitLab includes; never
+// fetch or execute. Source-fragment audit, not a GitLab configuration compiler.
+
+fn gli_warn(
+    mut warnings: Vec<AnalysisWarning>,
+    root_display: str,
+    source: str,
+    message: str,
+) {
+    let relative = std.path.relative(root_display, source)
+    warnings.push(AnalysisWarning.new(
+        .ScanWarning,
+        relative,
+        "GitLab include: ${message}",
+    ))
+}
+
+fn gli_strip_leading_slashes(local: str) -> str {
+    let i: u64 = 0
+    while i < local.len() && local.byte(i) == 47 {
+        i += 1
+    }
+    local[i..].clone()
+}
+
+fn gli_unsafe_relative(relative: str) -> bool {
+    if relative == ".." || relative.starts_with("../") || relative.starts_with("/") {
+        return true
+    }
+    for part in relative.split("/") {
+        if part == ".git" {
+            return true
+        }
+    }
+    false
+}
+
+fn gli_path_inside(root: str, target: str) -> bool {
+    let prefix = if root.ends_with("/") {
+        root.clone()
+    } else {
+        "${root}/".clone()
+    }
+    target.starts_with(prefix)
+}
+
+fn gli_nonliteral_or_external(local: str) -> bool {
+    if local.len() == 0 {
+        return true
+    }
+    let i: u64 = 0
+    while i < local.len() {
+        let b = local.byte(i)
+        if b == 36 || b == 42 || b == 63 || b == 91 || b == 93 || b == 123 || b == 125 {
+            return true
+        }
+        i += 1
+    }
+    // /^[a-z][a-z0-9+.-]*:/i
+    if local.len() >= 2 {
+        let b0 = local.byte(0)
+        let starts_letter = (b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122)
+        if starts_letter {
+            let j: u64 = 1
+            while j < local.len() {
+                let b = local.byte(j)
+                if b == 58 {
+                    return true
+                }
+                let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+                let digit = b >= 48 && b <= 57
+                let ok = letter || digit || b == 43 || b == 46 || b == 45
+                if !ok {
+                    break
+                }
+                j += 1
+            }
+        }
+    }
+    false
+}
+
+fn gli_visit_body(
+    file_path: str,
+    depth: u64,
+    root_display: str,
+    root_canonical: str,
+    mut files: Vec<str>,
+    mut active: Vec<str>,
+    mut warnings: Vec<AnalysisWarning>,
+) needs { std.sys.Fs } {
+    let canonical = std.path.resolve(file_path) ?? ""
+    if canonical.len() == 0 {
+        return
+    }
+    let stat_result = try std.sys.Fs.stat(canonical)
+    let size = match stat_result {
+        .Ok(st) => st.len,
+        .Err(_) => return
+    }
+    if size > 5_000_000 {
+        return
+    }
+    let source = std.sys.Fs.read_text(file_path) ?? { return }
+    let doc = YamlDoc.parse(source) ?? { return }
+    let .Some(root) = doc.root() else { return }
+    if doc.kind(root) != .Map {
+        return
+    }
+    let .Some(include_node) = doc.get(root, "include") else { return }
+    let include_value = doc.value(include_node)
+    match include_value {
+        .Seq(items) => {
+            for item in items {
+                gli_process_include_item(
+                    item,
+                    file_path,
+                    depth,
+                    root_display,
+                    root_canonical,
+                    mut files,
+                    mut active,
+                    mut warnings,
+                )
+            }
+        }
+        single => {
+            gli_process_include_item(
+                single,
+                file_path,
+                depth,
+                root_display,
+                root_canonical,
+                mut files,
+                mut active,
+                mut warnings,
+            )
+        }
+    }
+}
+
+fn gli_process_include_item(
+    item: YamlValue,
+    file_path: str,
+    depth: u64,
+    root_display: str,
+    root_canonical: str,
+    mut files: Vec<str>,
+    mut active: Vec<str>,
+    mut warnings: Vec<AnalysisWarning>,
+) needs { std.sys.Fs } {
+    let local = match item {
+        .Str(s) => s.clone(),
+        .Map(pairs) => {
+            let conditional = false
+            let has_local = false
+            let local_text = ""
+            let local_is_string = false
+            for pair in pairs {
+                if pair.key == "rules" || pair.key == "inputs" {
+                    conditional = true
+                }
+                if pair.key == "local" {
+                    has_local = true
+                    match pair.value.clone() {
+                        .Str(s) => {
+                            local_text = s.clone()
+                            local_is_string = true
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if conditional {
+                gli_warn(
+                    mut warnings,
+                    root_display,
+                    file_path,
+                    "conditional or input-parameterized include was not resolved.",
+                )
+                return
+            }
+            if !has_local {
+                gli_warn(
+                    mut warnings,
+                    root_display,
+                    file_path,
+                    "external/project/template/component include was not resolved.",
+                )
+                return
+            }
+            if !local_is_string {
+                gli_warn(
+                    mut warnings,
+                    root_display,
+                    file_path,
+                    "non-literal, wildcard or external include was not resolved.",
+                )
+                return
+            }
+            local_text
+        }
+        _ => {
+            gli_warn(
+                mut warnings,
+                root_display,
+                file_path,
+                "non-literal, wildcard or external include was not resolved.",
+            )
+            return
+        }
+    }
+    if gli_nonliteral_or_external(local) {
+        gli_warn(
+            mut warnings,
+            root_display,
+            file_path,
+            "non-literal, wildcard or external include was not resolved.",
+        )
+        return
+    }
+    let stripped = gli_strip_leading_slashes(local)
+    // GitLab local paths are relative to the repository root, not the including file.
+    let target = mbc_posix_normalize("${root_display}/${stripped}")
+    let relative = std.path.relative(root_display, target)
+    if gli_unsafe_relative(relative) {
+        gli_warn(
+            mut warnings,
+            root_display,
+            file_path,
+            "unsafe local include path was rejected: ${local}",
+        )
+        return
+    }
+    let resolved = std.path.resolve(target) ?? ""
+    if resolved.len() == 0 {
+        gli_warn(
+            mut warnings,
+            root_display,
+            file_path,
+            "local include is missing or unreadable: ${local}",
+        )
+        return
+    }
+    let resolved_stat_result = try std.sys.Fs.stat(resolved)
+    let resolved_stat = match resolved_stat_result {
+        .Ok(st) => st,
+        .Err(_) => {
+            gli_warn(
+                mut warnings,
+                root_display,
+                file_path,
+                "local include is missing or unreadable: ${local}",
+            )
+            return
+        }
+    }
+    if !gli_path_inside(root_canonical, resolved) {
+        gli_warn(
+            mut warnings,
+            root_display,
+            file_path,
+            "local include escapes the repository: ${local}",
+        )
+        return
+    }
+    if resolved_stat.kind != .File {
+        gli_warn(
+            mut warnings,
+            root_display,
+            file_path,
+            "local include is not a file: ${local}",
+        )
+        return
+    }
+    gli_visit(
+        target,
+        depth + 1,
+        root_display,
+        root_canonical,
+        mut files,
+        mut active,
+        mut warnings,
+    )
+}
+
+fn gli_visit(
+    file_path: str,
+    depth: u64,
+    root_display: str,
+    root_canonical: str,
+    mut files: Vec<str>,
+    mut active: Vec<str>,
+    mut warnings: Vec<AnalysisWarning>,
+) needs { std.sys.Fs } {
+    if active.contains(file_path.clone()) {
+        gli_warn(
+            mut warnings,
+            root_display,
+            file_path,
+            "include cycle detected; repeated edge was not followed.",
+        )
+        return
+    }
+    if files.contains(file_path.clone()) {
+        return
+    }
+    if depth > 30 || files.len() >= 150 {
+        gli_warn(
+            mut warnings,
+            root_display,
+            file_path,
+            "local include traversal limit reached; analysis is incomplete.",
+        )
+        return
+    }
+    files.push(file_path.clone())
+    active.push(file_path.clone())
+    gli_visit_body(
+        file_path,
+        depth,
+        root_display,
+        root_canonical,
+        mut files,
+        mut active,
+        mut warnings,
+    )
+    let _ = active.pop() ?? { "" }
+}
+
+/// Discover literal, unconditional, repository-local includes; never fetch or execute.
+pub fn collect_gitlab_local_includes(
+    entry_path: str,
+    repo_root: str,
+    mut warnings: Vec<AnalysisWarning>,
+) -> Vec<str> needs { std.sys.Fs } {
+    let root_canonical = std.path.resolve(repo_root) ?? mbc_posix_normalize(repo_root)
+    let root_display = if repo_root.starts_with("/") {
+        mbc_posix_normalize(repo_root)
+    } else {
+        root_canonical.clone()
+    }
+    let entry = if entry_path.starts_with("/") {
+        mbc_posix_normalize(entry_path)
+    } else {
+        std.path.resolve(entry_path) ?? mbc_posix_normalize(entry_path)
+    }
+    let files: Vec<str> = Vec.new()
+    let active: Vec<str> = Vec.new()
+    gli_visit(
+        entry,
+        0,
+        root_display,
+        root_canonical,
+        mut files,
+        mut active,
+        mut warnings,
+    )
+    files.sort()
+    files
+}
+
+/// Source-fragment audit, not a GitLab configuration compiler. Abstain on ambiguous jobs.
+pub fn prepare_gitlab_include_documents(
+    docs: Vec<GitlabCiDocument>,
+    mut warnings: Vec<AnalysisWarning>,
+) -> Vec<GitlabCiDocument> {
+    let any_include = false
+    for doc in docs.clone() {
+        if doc.has_include {
+            any_include = true
+        }
+    }
+    if !any_include {
+        return docs.clone()
+    }
+    let counts: Map<str, u64> = Map.new()
+    for doc in docs.clone() {
+        for job in doc.jobs.clone() {
+            let current = counts.get(job.name.clone()) ?? 0
+            let _ = counts.insert(job.name.clone(), current + 1)
+        }
+    }
+    let out: Vec<GitlabCiDocument> = Vec.new()
+    for doc in docs.clone() {
+        let kept: Vec<GitlabCiJob> = Vec.new()
+        let skipped: Vec<str> = Vec.new()
+        for job in doc.jobs.clone() {
+            if job.is_hidden || job.name.starts_with(".") {
+                continue
+            }
+            let count = counts.get(job.name.clone()) ?? 0
+            if count > 1 || job.extends_present {
+                skipped.push(job.name.clone())
+                continue
+            }
+            kept.push(job.clone())
+        }
+        if skipped.len() > 0 {
+            let names = ""
+            let i: u64 = 0
+            while i < skipped.len() {
+                if i > 0 {
+                    names.push(", ")
+                }
+                names.push(skipped[i].clone())
+                i += 1
+            }
+            warnings.push(AnalysisWarning.new(
+                .ScanWarning,
+                doc.relative_path,
+                "GitLab include: jobs requiring override/extends composition were not audited: ${names}.",
+            ))
+        }
+        if doc.has_default_or_variables_or_global_scripts
+            || doc.has_default || doc.has_variables
+        {
+            warnings.push(AnalysisWarning.new(
+                .ScanWarning,
+                doc.relative_path,
+                "GitLab include: source fragments are audited separately; global defaults, variables and before/after scripts are not composed across files.",
+            ))
+        }
+        let filtered = doc.clone()
+        filtered.jobs = kept
+        out.push(filtered)
+    }
+    out
+}
