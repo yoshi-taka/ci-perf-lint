@@ -7,6 +7,8 @@ actions-performance-lint の Blood port で実際に踏んだものだけ。現�
 - [リリースノート](https://github.com/anomalyco/blood/releases/tag/v0.0.26)。`package.blood` で版を固定し、`blood pkg update` で `git`、`walk` と推移依存を同期する。
 - UTF-8 の探索起点は `walk.Options.from_strs`。`Walk.next()` は UTF-8 名だけを返す。生の OS パスを扱う場合だけ `next_raw()` を使う。
 - `entry.rel`、`entry.name`、`entry.path` は `OsPath`。文字列として扱う箇所では `.to_str()` の失敗を処理する。直下だけを列挙する指定は `opts.max_depth = .Some(1)`。
+- `std.sys.SystemFs.list` と `list_lossless` は名前順にソートする。`walk` 側で `sorted = false` にしても、下層で失われた列挙順は復元できない。実装は `blood show std.sys.SystemFs` で確認できる。
+- `std.sys.Fs.read_text` で読み込んだ UTF-8 の先頭に BOM が残る。旧 CLI と同じ編集範囲を使うため、ワークフローの解析と修正で `read_workflow_text` を共有する。
 - 借用した文字列を含む `Option` を所有値に変える箇所では `.cloned()` を使う。
 - パターンの `{ CONST }` はローカル束縛になる。定数との照合には `{ CONST: CONST }` と書く。
 
@@ -94,7 +96,7 @@ actions-performance-lint の Blood port で実際に踏んだものだけ。現�
    0.0.24 でも未公開、#7190 open。
 2. `yaml` パッケージがコメントを公開していない (pin/ratchet 注記の port ができない)。
    `emit` がコメントを落とす #446 とは別に、パーサ API から取得不能。
-   0.0.24 でも未公開。
+   0.0.26 でも未公開。[#11600](https://github.com/anomalyco/blood/issues/11600) で読み取り API を提案した。
 3. ~~`for move x in v` / `Vec.into_iter()` のような by-value 反復ができない~~
    → **`for x in move v` は既存対応** (0.0.24 で確認、maintainer comment 済み)。
    `for move x in v` は syntax_error のままで、#7193 は parser hint 改善に限定する必要あり。

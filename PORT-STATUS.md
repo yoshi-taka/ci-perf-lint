@@ -12,12 +12,25 @@ below missed differences in rule activation, source analysis, YAML inheritance,
 package versions, file ownership and CLI error handling. Compare diagnostic
 multiplicity, exit codes and full reports separately.
 
-After the fixes, all 6,535 captured invocations matched the TypeScript CLI
-on shared rule counts and exit codes, both in their original modes and when
-replayed in each mode separately. Full reports differed on 52 original-mode
-invocations and 53 per forced mode (wording, list order, additional warnings
-and the Blood-only cache rule). `blood test` passed 1,872 tests on rerun;
-the first run timed out on one Unicode MemFs case. Check and lint passed.
+At `6ffb484`, all 6,535 captured invocations matched the TypeScript CLI on
+shared rule counts and exit codes. A second review added 1,976 workflow
+sources, 185 test repositories and 241 repositories with an unrelated CI
+job. These revealed 12 inputs with different shared rule counts, including
+five with different exit codes. Several collectors ran even when the report
+recorded that their gates had skipped them. The dispatcher and the warning
+report now use the same gate results.
+
+After the second round of fixes, all 2,402 additional exploratory inputs
+matched on shared findings, warning multisets, stderr and exit codes.
+Regression tests also cover the output of `--fix` on BOM-prefixed files,
+write permission errors, and Gradle commands expanded from CircleCI jobs.
+
+The final 19,605 replays (6,535 inputs in the original, strict and exploratory
+modes) matched on shared rule counts, exit codes and stderr. Excluding two
+Blood-only reports per mode, the remaining differences were directory order
+in eight messages and warning order in 12 original-mode reports or 11 per
+forced mode. All 1,967 Blood tests passed on rerun after a timeout during
+concurrent CLI comparisons. Check and lint passed.
 
 ## Verification snapshot (2026-12-29, Blood 0.0.25)
 
