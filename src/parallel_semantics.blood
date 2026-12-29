@@ -1,0 +1,43 @@
+namespace actions_performance_lint
+
+fn collect_semantic_caches_parallel(
+    workflows: Vec<WorkflowDocument>,
+    workers: u64,
+) -> Vec<Vec<SemanticStep>> needs { std.tasks.Tasks } {
+    let n = workflows.len()
+    let next = std.sync.Atomic.new<u64>(0)
+    let parts = std.tasks.run_workers(workers, |_wi| {
+        let claimed: Vec<ParallelIndexed<Vec<SemanticStep>>> = Vec.new()
+        loop {
+            let i = next.fetch_add(1u64, std.sync.Ordering.AcqRel)
+            if i >= n {
+                break
+            }
+            let steps = sem_collect_steps(workflows[i])
+            claimed.push(ParallelIndexed { index: i, value: steps })
+        }
+        claimed
+    })
+    parallel_index_merge(n, move parts)
+}
+
+pub fn fill_semantic_caches(mut workflows: Vec<WorkflowDocument>) needs { std.tasks.Tasks } {
+    let n = workflows.len()
+    let workers = workflow_workers(n)
+    // Avoid scheduling and merging results for small workflow sets.
+    if workers < 2 {
+        for i in 0..n {
+            let steps = sem_collect_steps(workflows[i])
+            workflows[i].semantic_steps_cache = .Some(steps)
+        }
+        return
+    }
+
+    // Workers only read the documents; publish their results after joining.
+    let caches = collect_semantic_caches_parallel(workflows, workers)
+    let i: u64 = 0
+    for steps in move caches {
+        workflows[i].semantic_steps_cache = .Some(steps)
+        i += 1
+    }
+}

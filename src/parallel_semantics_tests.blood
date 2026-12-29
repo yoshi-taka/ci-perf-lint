@@ -1,0 +1,34 @@
+namespace actions_performance_lint
+
+test "semantic caches keep each workflow's step order and locations" {
+    provide { std.tasks.PoolTasks } {
+        let workflows: Vec<WorkflowDocument> = Vec.new()
+        let run_prefix = "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n"
+        for i in 0u64..8u64 {
+            let source = if i == 1 {
+                "${run_prefix}      - uses: actions/checkout@v4\n"
+            } else {
+                "${run_prefix}      - run: npm ci\n        working-directory: dir-$i\n      - run: echo workflow-$i\n"
+            }
+            workflows.push(parse_workflow("workflow-$i.yml", "", source)?)
+        }
+
+        fill_semantic_caches(mut workflows)
+
+        for i in 0..workflows.len() {
+            let workflow = workflows[i]
+            assert workflow.path == "workflow-$i.yml"
+            assert workflow.semantic_steps_cache is .Some(_)
+            let cached = extract_semantic_steps(workflow)
+            let expected = sem_collect_steps(workflow)
+            assert cached.len() == expected.len()
+            for j in 0..expected.len() {
+                assert cached[j].text == expected[j].text
+                assert cached[j].node == expected[j].node
+                assert cached[j].command_type == expected[j].command_type
+                assert cached[j].working_directory == expected[j].working_directory
+                assert cached[j].commands.project_install == expected[j].commands.project_install
+            }
+        }
+    }
+}

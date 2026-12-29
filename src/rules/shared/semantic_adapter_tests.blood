@@ -1,5 +1,14 @@
 namespace actions_performance_lint
 
+test "semantic commands preserve wrappers, substitutions and display boundaries" {
+    let facts = sem_commands("echo $(npm install -g npm); sudo docker build .; pnpm install")
+    assert facts.npm_upgrade && facts.docker_build && facts.alternative_install
+    assert !facts.other_npm
+    let other = sem_commands("echo docker build; npm ci; npm publish")
+    assert !other.docker_build && other.other_npm && other.project_install && other.npm_publish
+    assert !sem_commands("cat <<EOF\nnpm ci\nEOF").project_install
+}
+
 // Mirrors the intent of semantic-adapter in the TS suite.
 
 fn sem_workflow() -> WorkflowDocument fails { WorkflowParseError } {

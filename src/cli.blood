@@ -898,32 +898,14 @@ priv fn cli_scan_paths(
 ) -> CliScanResult needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.tasks.Tasks } {
     let findings: Vec<Diagnostic> = Vec.new()
     let workflows: Vec<WorkflowDocument> = Vec.new()
-    let workflow_count: u64 = 0
-    let parse_ms: u64 = 0
     let eval_ms: u64 = 0
     let total_timer = std.time.Timer.start()
     let parse_warnings: Vec<AnalysisWarning> = Vec.new()
     let parser_failures: Vec<str> = Vec.new()
-    for wf_path in paths {
-        let source = read_workflow_text(wf_path) ?? { continue }
-        let parse_timer = std.time.Timer.start()
-        let parsed = try parse_workflow(wf_path, repo_root, source)
-        parse_ms += parse_timer.elapsed_ms()
-        match parsed {
-            .Ok(workflow) => {
-                workflow_count += 1
-                workflows.push(workflow)
-            }
-            .Err(e) => {
-                cli_record_parse_error(
-                    mut parse_warnings,
-                    mut parser_failures,
-                    wf_path,
-                    e.message,
-                )
-            }
-        }
-    }
+    let parse_ms = cli_parse_workflows(
+        paths, repo_root, mut workflows, mut parse_warnings, mut parser_failures,
+    )
+    let workflow_count = workflows.len()
     let action_root = if repo_root.trim().len() == 0 { "." } else { repo_root.clone() }
     let expanded_workflows = expand_composite_action_steps(move workflows, action_root)
     let recorded_workflows: Vec<WorkflowDocument> = Vec.new()
@@ -1105,25 +1087,20 @@ priv fn cli_scan_paths(
         else if a > b { .Greater }
         else { .Equal }
     }
-    for eval_i in eval_order {
-        // Populate after composite expansion and the graph snapshots. Both
-        // regular and precheck rules use the same command classifications.
-        if !repository_only {
-            let steps = sem_collect_steps(workflows[eval_i])
-            workflows[eval_i].semantic_steps_cache = .Some(steps)
-        }
-        let eval_timer = std.time.Timer.start()
-        let workflow_findings = evaluate_workflow_non_precheck_rules(
-            mut workflows[eval_i],
-            mut context,
-            repository_only,
-        )
-        eval_ms += eval_timer.elapsed_ms()
-        findings.append_move(workflow_findings)
+    let plan = workflow_rule_plan()
+    // Keep semantic caches out of the graph and repository snapshots.
+    if !repository_only {
+        fill_semantic_caches(mut workflows)
     }
+    let eval_timer = std.time.Timer.start()
+    findings.append_move(evaluate_workflow_non_precheck_rules(
+        plan, workflows, eval_order, mut context, repository_only,
+    ))
+    eval_ms += eval_timer.elapsed_ms()
     if !repository_only {
         let precheck_timer = std.time.Timer.start()
         let prechecked = evaluate_precheck_rules_across_workflows(
+            plan,
             workflows,
             mut context,
         )

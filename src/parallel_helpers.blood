@@ -14,6 +14,13 @@ pub fn parallel_index_workers(n: u64) -> u64 needs { std.tasks.Tasks } {
     if w > n { n } else { w }
 }
 
+// Bound per-worker YAML and rule scratch space even on wide schedulers.
+fn workflow_workers(n: u64) -> u64 needs { std.tasks.Tasks } {
+    if n < 4 { return 1 }
+    let width = parallel_index_workers(n)
+    if width > 8 { 8 } else { width }
+}
+
 pub fn parallel_index_merge<T>(
     n: u64,
     move parts: Vec<Vec<ParallelIndexed<T>>>,

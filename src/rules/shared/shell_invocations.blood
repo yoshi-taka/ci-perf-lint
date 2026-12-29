@@ -27,9 +27,7 @@ fn is_python_runner(s: str) -> bool {
 /// Command-position words, not tool names found in arguments or step labels.
 pub fn shell_invocations(text: str, unwrap_tools: bool) -> Vec<Vec<str>> {
     let invocations = Vec.new()
-    if has_shell_input_document(text) {
-        return invocations
-    }
+    // shell_execution_texts already rejects input documents at every depth.
     for source in shell_execution_texts(text, 0) {
         for words in shell_commands(source) {
             let index: u64 = 0
@@ -65,52 +63,59 @@ pub fn shell_invocations(text: str, unwrap_tools: bool) -> Vec<Vec<str>> {
             if index >= words.len() {
                 continue
             }
-            let runner = words[index]
-            if !unwrap_tools {
-                invocations.push(words.slice(index, words.len()))
-                continue
+            if unwrap_tools {
+                index = shell_tool_index(words, index)
+                if index >= words.len() || words[index].starts_with("-") { continue }
             }
-            if in_strs(["npx", "pnpx", "bunx", "uvx"], runner) {
-                index += 1
-                if runner == "uvx" {
-                    index = skip_uv_options(words, index)
-                } else {
-                    while index < words.len()
-                        && in_strs(["--yes", "-y", "--no-install", "--"], words[index])
-                    {
-                        index += 1
-                    }
-                }
-            } else if in_strs(["pnpm", "yarn", "bun"], runner)
-                && index + 1 < words.len()
-                && in_strs(["exec", "dlx", "run", "x"], words[index + 1])
-            {
-                index += 2
-            } else if runner == "uv" && index + 1 < words.len() && words[index + 1] == "run" {
-                index = skip_uv_options(words, index + 2)
-            } else if runner == "npm" && index + 1 < words.len() && words[index + 1] == "exec" {
-                index += 2
-                while index < words.len() && in_strs(["--yes", "-y", "--no", "--"], words[index]) {
-                    index += 1
-                }
-            } else if runner == "uv"
-                && index + 2 < words.len()
-                && words[index + 1] == "tool"
-                && words[index + 2] == "run"
-            {
-                index = skip_uv_options(words, index + 3)
-            } else if is_python_runner(runner)
-                && index + 1 < words.len()
-                && words[index + 1] == "-m"
-            {
-                index += 2
-            }
-            if index < words.len() && !words[index].starts_with("-") {
-                invocations.push(words.slice(index, words.len()))
-            }
+            invocations.push(words.slice(index, words.len()))
         }
     }
     invocations
+}
+
+fn shell_tool_index(words: Vec<str>, start: u64) -> u64 {
+    let index = start
+    let runner = words[index]
+    if in_strs(["npx", "pnpx", "bunx", "uvx"], runner) {
+        index += 1
+        if runner == "uvx" {
+            index = skip_uv_options(words, index)
+        } else {
+            while index < words.len()
+                && in_strs(["--yes", "-y", "--no-install", "--"], words[index])
+            {
+                index += 1
+            }
+        }
+    } else if in_strs(["pnpm", "yarn", "bun"], runner)
+        && index + 1 < words.len()
+        && in_strs(["exec", "dlx", "run", "x"], words[index + 1])
+    {
+        index += 2
+    } else if runner == "uv" && index + 1 < words.len() && words[index + 1] == "run" {
+        index = skip_uv_options(words, index + 2)
+    } else if runner == "npm" && index + 1 < words.len() && words[index + 1] == "exec" {
+        index += 2
+        while index < words.len() && in_strs(["--yes", "-y", "--no", "--"], words[index]) {
+            index += 1
+        }
+    } else if runner == "uv"
+        && index + 2 < words.len()
+        && words[index + 1] == "tool"
+        && words[index + 2] == "run"
+    {
+        index = skip_uv_options(words, index + 3)
+    } else if is_python_runner(runner)
+        && index + 1 < words.len()
+        && words[index + 1] == "-m"
+    {
+        index += 2
+    }
+    index
+}
+
+fn shell_display_tool(tool: str) -> bool {
+    in_strs(["echo", "printf", "/bin/echo", "/usr/bin/echo", "/bin/printf", "/usr/bin/printf"], tool)
 }
 
 /// Display arguments are data; substitutions within them remain separate
@@ -119,10 +124,7 @@ pub fn shell_non_display_invocations(text: str, unwrap_tools: bool) -> Vec<Vec<s
     let out = Vec.new()
     for inv in shell_invocations(text, unwrap_tools) {
         let tool = if inv.len() > 0 { inv[0] } else { "" }
-        if !in_strs(
-            ["echo", "printf", "/bin/echo", "/usr/bin/echo", "/bin/printf", "/usr/bin/printf"],
-            tool,
-        ) {
+        if !shell_display_tool(tool) {
             out.push(inv.slice(0, inv.len()))
         }
     }

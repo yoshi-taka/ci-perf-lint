@@ -142,17 +142,25 @@ pub fn repository_command_head(words: Vec<str>) -> Vec<str> {
 }
 
 pub fn repository_invocations(text: str) -> Vec<Vec<str>> {
-    let all = Vec.new()
-    let direct = shell_non_display_invocations(text, false)
-    for words in direct {
-        all.push(words.slice(0, words.len()))
-    }
+    // Preserve direct, unwrapped, then package-manager order (including duplicates).
+    let out = Vec.new()
+    let unwrapped = Vec.new()
     let wrapped = Vec.new()
-    for words in direct {
-        let .Some(index) = command_action_index(words) else { continue }
-        if words.len() == 0 || !in_strs(["npm", "pnpm", "yarn", "bun"], words[0]) {
+    for words in shell_invocations(text, false) {
+        if words.len() == 0 || shell_display_tool(words[0]) { continue }
+        if words[0] != "<" && words[0] != ">" {
+            out.push(words.slice(0, words.len()))
+        }
+        let pos = shell_tool_index(words, 0)
+        if pos < words.len() && !words[pos].starts_with("-")
+            && !shell_display_tool(words[pos]) && words[pos] != "<" && words[pos] != ">"
+        {
+            unwrapped.push(words.slice(pos, words.len()))
+        }
+        if !in_strs(["npm", "pnpm", "yarn", "bun"], words[0]) {
             continue
         }
+        let .Some(index) = command_action_index(words) else { continue }
         if index >= words.len() || !in_strs(["exec", "dlx", "x"], words[index]) {
             continue
         }
@@ -162,25 +170,14 @@ pub fn repository_invocations(text: str) -> Vec<Vec<str>> {
         {
             tool_index += 1
         }
-        if tool_index < words.len() && !words[tool_index].starts_with("-") {
+        if tool_index < words.len() && !words[tool_index].starts_with("-")
+            && !shell_display_tool(words[tool_index]) && words[tool_index] != "<" && words[tool_index] != ">"
+        {
             wrapped.push(words.slice(tool_index, words.len()))
         }
     }
-    for words in shell_non_display_invocations(text, true) {
-        all.push(words.slice(0, words.len()))
-    }
-    all.append_move(wrapped)
-    let out = Vec.new()
-    for words in all {
-        let tool = if words.len() > 0 { words[0] } else { "" }
-        if in_strs(
-            ["<", ">", "echo", "printf", "/bin/echo", "/usr/bin/echo", "/bin/printf", "/usr/bin/printf"],
-            tool,
-        ) {
-            continue
-        }
-        out.push(words.slice(0, words.len()))
-    }
+    out.append_move(unwrapped)
+    out.append_move(wrapped)
     out
 }
 

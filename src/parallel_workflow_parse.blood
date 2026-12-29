@@ -1,0 +1,80 @@
+namespace actions_performance_lint
+
+struct CliWorkflowParse {
+    outcome: Option<Result<WorkflowDocument, WorkflowParseError>>
+    parse_ms: u64
+}
+
+fn cli_read_and_parse_workflow(path: str, repo_root: str) -> CliWorkflowParse needs { std.sys.Fs, std.sys.Clock } {
+    let source = read_workflow_text(path) ?? {
+        return CliWorkflowParse { outcome: .None, parse_ms: 0 }
+    }
+    let timer = std.time.Timer.start()
+    let outcome = try parse_workflow(path, repo_root, source)
+    CliWorkflowParse { outcome: .Some(outcome), parse_ms: timer.elapsed_ms() }
+}
+
+fn cli_append_workflow_parse(
+    path: str,
+    move parsed: CliWorkflowParse,
+    mut workflows: Vec<WorkflowDocument>,
+    mut parse_warnings: Vec<AnalysisWarning>,
+    mut parser_failures: Vec<str>,
+) -> u64 {
+    let parse_ms = parsed.parse_ms
+    match parsed.outcome {
+        .None => {}
+        .Some(outcome) => {
+            match outcome {
+                .Ok(workflow) => workflows.push(workflow)
+                .Err(e) => cli_record_parse_error(mut parse_warnings, mut parser_failures, path, e.message)
+            }
+        }
+    }
+    parse_ms
+}
+
+fn cli_parse_workflows(
+    paths: Vec<str>,
+    repo_root: str,
+    mut workflows: Vec<WorkflowDocument>,
+    mut parse_warnings: Vec<AnalysisWarning>,
+    mut parser_failures: Vec<str>,
+) -> u64 needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let n = paths.len()
+    let parse_ms: u64 = 0
+    let workers = workflow_workers(n)
+    if workers < 2 {
+        for path in paths {
+            let parsed = cli_read_and_parse_workflow(path, repo_root)
+            parse_ms += cli_append_workflow_parse(
+                path, move parsed, mut workflows, mut parse_warnings, mut parser_failures,
+            )
+        }
+        return parse_ms
+    }
+
+    let root = repo_root.clone()
+    let next = std.sync.Atomic.new<u64>(0)
+    let parts = std.tasks.run_workers(workers, |_wi| {
+        let claimed: Vec<ParallelIndexed<CliWorkflowParse>> = Vec.new()
+        loop {
+            let i = next.fetch_add(1u64, std.sync.Ordering.AcqRel)
+            if i >= n {
+                break
+            }
+            let parsed = cli_read_and_parse_workflow(paths[i], root)
+            claimed.push(ParallelIndexed { index: i, value: parsed })
+        }
+        claimed
+    })
+    let results = parallel_index_merge(n, move parts)
+    let i: u64 = 0
+    for parsed in move results {
+        parse_ms += cli_append_workflow_parse(
+            paths[i], move parsed, mut workflows, mut parse_warnings, mut parser_failures,
+        )
+        i += 1
+    }
+    parse_ms
+}

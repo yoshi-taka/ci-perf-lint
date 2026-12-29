@@ -1,6 +1,6 @@
 // Exercise the packaged executable, including native paths with spaces.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -31,6 +31,32 @@ try {
   const workspace = JSON.parse(run(root, "--mode", "exploratory", "--format", "json", "--exit-zero"));
   assert.ok(workspace.findings.some(f => f.ruleId === "prefer-typescript-7-native-compiler" &&
     f.location.path === "packages/app/package.json"), "expected a workspace manifest diagnostic");
+
+  // Cross a rule batch boundary, interleaving parse failures and valid jobs.
+  const repo = join(root, "parallel");
+  const workflows = join(repo, ".github", "workflows");
+  mkdirSync(workflows, { recursive: true });
+  for (let i = 0; i < 37; i++) {
+    const trigger = i % 2 ? "workflow_dispatch" : "push";
+    writeFileSync(join(workflows, `${i}.yml`), i === 3 || i === 19 ? "[broken\n" :
+      `on: ${trigger}\njobs:\n  job${i}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install -g npm\n      - run: npm ci\n`);
+  }
+  function scan(threads) {
+    const child = spawnSync(bin, [repo, "--workflow-only", "--format", "json", "--exit-zero"], {
+      env: { ...process.env, BLOOD_THREADS: String(threads) },
+      encoding: "utf8", timeout: 60000, maxBuffer: 16 * 1024 * 1024,
+    });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stderr);
+    const result = JSON.parse(child.stdout);
+    delete result.scannedAt;
+    return { result, warnings: child.stderr };
+  }
+  const serial = scan(1);
+  assert.equal(serial.result.workflowCount, 35);
+  assert.match(serial.warnings, /19\.yml[\s\S]*3\.yml/);
+  assert.ok(serial.result.findings.some(f => f.ruleId === "unnecessary-npm-global-upgrade-before-npm-install"));
+  assert.deepEqual(scan(4), serial, "parallel scan changed the report or its order");
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

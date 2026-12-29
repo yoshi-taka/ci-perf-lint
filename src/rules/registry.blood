@@ -209,6 +209,13 @@ pub fn rule_meta_for(id: str) -> Option<RuleMeta> {
 }
 
 pub fn evaluate_workflow_rule(id: str, workflow: WorkflowDocument, mut context: RuleContext) -> Vec<Diagnostic> {
+    if id == "missing-concurrency" {
+        return check_missing_concurrency(workflow, mut context)
+    }
+    registry_readonly_rule(id, workflow, context)
+}
+
+fn registry_readonly_rule(id: str, workflow: WorkflowDocument, context: RuleContext) -> Vec<Diagnostic> {
     match id {
         "avoid-brew-update-on-hosted-macos" => check_avoid_brew_update_on_hosted_macos(workflow),
         "avoid-broad-upload-artifact" => check_avoid_broad_upload_artifact(workflow),
@@ -345,7 +352,6 @@ pub fn evaluate_workflow_rule(id: str, workflow: WorkflowDocument, mut context: 
         "blacksmith-docker-builder-missing" => check_blacksmith_docker_builder_missing(workflow),
         "blacksmith-docker-cache-export" => check_blacksmith_docker_cache_export(workflow),
         "blacksmith-sticky-disk-cache-overlap" => check_blacksmith_sticky_disk_cache_overlap(workflow, context),
-        "missing-concurrency" => check_missing_concurrency(workflow, mut context),
         "prefer-pnpm-12-10" => check_prefer_pnpm_12_10(workflow),
         "prefer-ruff-format-over-black" => check_prefer_ruff_format_over_black(workflow, context),
         "prefer-standard-arm-runner-for-api-cli" => check_prefer_standard_arm_runner_for_api_cli(workflow),
@@ -506,7 +512,7 @@ fn registry_gate_skip_message(
         }
         .None => {}
     }
-    if registry_rule_requires_trigger(id) && workflow.on_node.is_none() {
+    if workflow.on_node.is_none() && registry_rule_requires_trigger(id) {
         if coarse {
             return .Some("Rule ${id} was not evaluated for ${workflow_path} because the workflow node types did not match its scope.")
         }
@@ -515,44 +521,38 @@ fn registry_gate_skip_message(
     .None
 }
 
-fn registry_implied_rule_ids() -> Set<str> {
-    let out = Set.new()
-    for id in registered_workflow_rule_ids() {
-        match rule_meta_for(id) {
-            .Some(meta) => {
-                for target in meta.implied_checks {
-                    let _ = out.insert(target.clone())
-                }
-                for imp in meta.implications {
-                    if imp.kind != .Ordering {
-                        let _ = out.insert(imp.target.clone())
-                    }
-                }
-            }
-            .None => {}
-        }
-    }
-    out
+pub struct WorkflowRulePlan {
+    pub metas: Vec<RuleMeta>
+    pub graph: InferenceGraph
+    pub implied: Set<str>
 }
 
-fn registry_all_rule_metas() -> Vec<RuleMeta> {
-    let out: Vec<RuleMeta> = Vec.new()
+fn workflow_rule_plan() -> WorkflowRulePlan {
+    let metas: Vec<RuleMeta> = Vec.new()
+    let implied = Set.new()
     for id in registered_workflow_rule_ids() {
-        match rule_meta_for(id) {
-            .Some(meta) => out.push(meta.clone()),
-            .None => {}
+        let .Some(meta) = rule_meta_for(id) else { continue }
+        for target in meta.implied_checks {
+            let _ = implied.insert(target.clone())
         }
+        for imp in meta.implications {
+            if imp.kind != .Ordering {
+                let _ = implied.insert(imp.target.clone())
+            }
+        }
+        metas.push(meta)
     }
-    out
+    let graph = build_inference_graph(metas)
+    WorkflowRulePlan { metas: metas, graph: graph, implied: implied }
 }
 
 fn registry_emit_drift(
+    graph: InferenceGraph,
     mut context: RuleContext,
     fired_ids: Set<str>,
     evaluated_ids: Set<str>,
     workflow_path: Option<str>,
 ) {
-    let graph = build_inference_graph(registry_all_rule_metas())
     let drift = detect_implication_drift(fired_ids, evaluated_ids, graph)
     for warning in drift {
         match workflow_path {
@@ -572,11 +572,11 @@ fn registry_emit_drift(
 }
 
 fn registry_max_findings_refiner(
+    implied: Set<str>,
     rule_results: Vec<Diagnostic>,
     workflow_path: str,
     mut context: RuleContext,
 ) -> Vec<Diagnostic> {
-    let implied = registry_implied_rule_ids()
     let caps: Map<str, u64> = Map.new()
     let suppressed: Map<str, u64> = Map.new()
     let suppressed_order: Vec<str> = Vec.new()
@@ -643,93 +643,98 @@ fn registry_max_findings_refiner(
     out
 }
 
-/// TS evaluateRules() first phase for one workflow: non-precheck rules only
-/// (unless repositoryOnly, which evaluates the two repository-scoped workflow
-/// rules and skips coarse-to-fine).
-fn registry_non_precheck_rules(
-    mut workflow: WorkflowDocument,
-    mut context: RuleContext,
+enum WorkflowRuleResult {
+    Skipped(str)
+    Deferred
+    Ready(Vec<Diagnostic>)
+}
+
+// Workers only borrow the scan snapshot. Keep one slot per rule so the
+// coordinator can replay gates, abstentions and findings in registry order.
+fn registry_collect_rules(
+    plan: WorkflowRulePlan,
+    workflow: WorkflowDocument,
+    context: RuleContext,
     repository_only: bool,
-    checkout_results: Option<Vec<Diagnostic>>,
+    move checkout_results: Option<Vec<Diagnostic>>,
+) -> Vec<WorkflowRuleResult> {
+    let results: Vec<WorkflowRuleResult> = Vec.new()
+    let workflow_path = workflow.relative_path
+    for meta in plan.metas {
+        let id = meta.id
+        let included = if repository_only {
+            id == "prefer-oxlint-over-eslint"
+                || id == "prefer-lefthook-for-complex-git-hooks"
+        } else {
+            !workflow_rule_has_precheck(id)
+        }
+        if !included {
+            results.push(.Skipped("Rule ${id} was not evaluated because the rule filter excluded it.".clone()))
+            continue
+        }
+        if registry_rule_is_quarantined(context, id) {
+            results.push(.Skipped("Rule ${id} was not evaluated because it is quarantined by singularity handling.".clone()))
+            continue
+        }
+        match registry_gate_skip_message(meta, workflow, workflow_path, false) {
+            .Some(message) => {
+                results.push(.Skipped(message))
+                continue
+            }
+            .None => {}
+        }
+        if id == "missing-concurrency" {
+            results.push(.Deferred)
+        } else if id == "deep-checkout-without-need" && checkout_results.is_some() {
+            let checkout = std.mem.replace<Option<Vec<Diagnostic>>>(mut checkout_results, .None)
+            results.push(.Ready(checkout ?? Vec.new()))
+        } else {
+            results.push(.Ready(registry_readonly_rule(id, workflow, context)))
+        }
+    }
+    results
+}
+
+fn registry_apply_rules(
+    plan: WorkflowRulePlan,
+    workflow: WorkflowDocument,
+    mut context: RuleContext,
+    move results: Vec<WorkflowRuleResult>,
 ) -> Vec<Diagnostic> {
-    fill_workflow_fact_caches(mut workflow)
     let workflow_path = workflow.relative_path.clone()
     let raw_results: Vec<Diagnostic> = Vec.new()
     let deferred_empties: Vec<AnalysisWarning> = Vec.new()
     let evaluated_ids: Set<str> = Set.new()
     let fired_ids: Set<str> = Set.new()
     let evaluated_any = false
-    for id in registered_workflow_rule_ids() {
-        let meta_opt = rule_meta_for(id)
-        match meta_opt {
-            .Some(meta) => {
-                let included = if repository_only {
-                    id == "prefer-oxlint-over-eslint"
-                        || id == "prefer-lefthook-for-complex-git-hooks"
-                } else {
-                    !workflow_rule_has_precheck(id)
-                }
-                if !included {
-                    registry_tracker_skip_gate(mut context, id)
-                    registry_push_gated_warning(
-                        mut context,
-                        AnalysisWarning.new(
-                            .GateSkipped,
-                            workflow_path,
-                            "Rule ${id} was not evaluated because the rule filter excluded it.".clone(),
-                        ),
-                    )
-                    continue
-                }
-                if registry_rule_is_quarantined(context, id) {
-                    registry_tracker_skip_gate(mut context, id)
-                    registry_push_gated_warning(
-                        mut context,
-                        AnalysisWarning.new(
-                            .GateSkipped,
-                            workflow_path,
-                            "Rule ${id} was not evaluated because it is quarantined by singularity handling.".clone(),
-                        ),
-                    )
-                    continue
-                }
-                match registry_gate_skip_message(meta, workflow, workflow_path, false) {
-                    .Some(message) => {
-                        registry_tracker_skip_gate(mut context, id)
-                        registry_push_gated_warning(
-                            mut context,
-                            AnalysisWarning.new(.GateSkipped, workflow_path, message),
-                        )
-                        continue
-                    }
-                    .None => {}
-                }
-                evaluated_any = true
-                let _ = evaluated_ids.insert(id.clone())
-                let diagnostics = if id == "deep-checkout-without-need" {
-                    match checkout_results {
-                        .Some(results) => results.clone(),
-                        .None => check_deep_checkout_without_need_cached(workflow, context)
-                    }
-                } else {
-                    evaluate_workflow_rule(id, workflow, mut context)
-                }
-                let raw_len = diagnostics.len()
-                if raw_len > 0 {
-                    let _ = fired_ids.insert(id.clone())
-                } else {
-                    deferred_empties.push(AnalysisWarning.new(
-                        .EmptyResult,
-                        "${workflow_path}#${id}".clone(),
-                        "Rule ${id} ran and found nothing for ${workflow_path}.".clone(),
-                    ))
-                }
-                for d in diagnostics {
-                    raw_results.push(d.clone())
-                }
+    let index: u64 = 0
+    for result in move results {
+        let id = plan.metas[index].id
+        index += 1
+        let diagnostics = match result {
+            .Skipped(message) => {
+                registry_tracker_skip_gate(mut context, id)
+                registry_push_gated_warning(
+                    mut context, AnalysisWarning.new(.GateSkipped, workflow_path, message),
+                )
+                continue
             }
-            .None => {}
+            .Deferred => evaluate_workflow_rule(id, workflow, mut context),
+            .Ready(items) => items
         }
+        evaluated_any = true
+        let _ = evaluated_ids.insert(id.clone())
+        let raw_len = diagnostics.len()
+        if raw_len > 0 {
+            let _ = fired_ids.insert(id.clone())
+        } else if context.analysis_warnings_enabled {
+            deferred_empties.push(AnalysisWarning.new(
+                .EmptyResult,
+                "${workflow_path}#${id}".clone(),
+                "Rule ${id} ran and found nothing for ${workflow_path}.".clone(),
+            ))
+        }
+        raw_results.append_move(diagnostics)
     }
     if evaluated_any {
         registry_tracker_evaluated_workflow(mut context, workflow_path)
@@ -738,25 +743,74 @@ fn registry_non_precheck_rules(
         registry_push_gated_warning(mut context, warning)
     }
     registry_emit_drift(
+        plan.graph,
         mut context,
         fired_ids,
         evaluated_ids,
         .Some(workflow_path.clone()),
     )
-    registry_max_findings_refiner(raw_results, workflow_path, mut context)
+    registry_max_findings_refiner(plan.implied, raw_results, workflow_path, mut context)
 }
 
-/// Workflow rule evaluation for repository scans. Runs the Cargo build-script
-/// history check with filesystem evidence before falling back to cached text.
+/// Facts have already been filled after composite action expansion. Schedule
+/// large workflows first, then apply results in the original evaluation order.
 pub fn evaluate_workflow_non_precheck_rules(
-    mut workflow: WorkflowDocument,
+    plan: WorkflowRulePlan,
+    workflows: Vec<WorkflowDocument>,
+    order: Vec<u64>,
     mut context: RuleContext,
     repository_only: bool,
-) -> Vec<Diagnostic> needs { std.sys.Fs } {
-    let checkout_results: Option<Vec<Diagnostic>> = if repository_only { .None } else {
-        .Some(check_deep_checkout_without_need(workflow, context))
+) -> Vec<Diagnostic> needs { std.sys.Fs, std.tasks.Tasks } {
+    let n = order.len()
+    let findings: Vec<Diagnostic> = Vec.new()
+    let width = workflow_workers(n)
+    if repository_only || width < 2 {
+        for i in order {
+            let checkout: Option<Vec<Diagnostic>> = if repository_only { .None } else {
+                .Some(check_deep_checkout_without_need(workflows[i], context))
+            }
+            let results = registry_collect_rules(plan, workflows[i], context, repository_only, move checkout)
+            findings.append_move(registry_apply_rules(plan, workflows[i], mut context, move results))
+        }
+        return findings
     }
-    registry_non_precheck_rules(mut workflow, mut context, repository_only, checkout_results)
+    // Bound pending results independently of the number of workflows.
+    let start: u64 = 0
+    while start < n {
+        let count = if n - start > 32 { 32 } else { n - start }
+        let ordered = registry_rule_batch(plan, workflows, order, context, start, count, width)
+        for results in move ordered {
+            findings.append_move(registry_apply_rules(plan, workflows[order[start]], mut context, move results))
+            start += 1
+        }
+    }
+    findings
+}
+
+fn registry_rule_batch(
+    plan: WorkflowRulePlan,
+    workflows: Vec<WorkflowDocument>,
+    order: Vec<u64>,
+    context: RuleContext,
+    start: u64,
+    n: u64,
+    width: u64,
+) -> Vec<Vec<WorkflowRuleResult>> needs { std.sys.Fs, std.tasks.Tasks } {
+    let next = std.sync.Atomic.new<u64>(0)
+    let parts = std.tasks.run_workers(if width > n { n } else { width }, |_wi| {
+        let claimed: Vec<ParallelIndexed<Vec<WorkflowRuleResult>>> = Vec.new()
+        loop {
+            let ticket = next.fetch_add(1u64, std.sync.Ordering.AcqRel)
+            if ticket >= n { break }
+            let index = n - 1 - ticket
+            let wf = workflows[order[start + index]]
+            let checkout = check_deep_checkout_without_need(wf, context)
+            let value = registry_collect_rules(plan, wf, context, false, .Some(checkout))
+            claimed.push(ParallelIndexed { index, value })
+        }
+        claimed
+    })
+    parallel_index_merge(n, move parts)
 }
 
 fn registry_source_matches_docker_build(lower: str) -> bool {
@@ -883,6 +937,7 @@ fn registry_precheck_score(rule_id: str, source: str, lower: str) -> u64 {
 /// Findings are grouped by original workflow order, then deduplicated by
 /// path:line before drift detection.
 pub fn evaluate_precheck_rules_across_workflows(
+    plan: WorkflowRulePlan,
     workflows: Vec<WorkflowDocument>,
     mut context: RuleContext,
 ) -> Vec<Diagnostic> {
@@ -902,139 +957,130 @@ pub fn evaluate_precheck_rules_across_workflows(
     }
     let evaluated_ids: Set<str> = Set.new()
     let fired_ids: Set<str> = Set.new()
-    for id in registered_workflow_rule_ids() {
-        let meta_opt = rule_meta_for(id)
-        match meta_opt {
-            .Some(meta) => {
-                if !workflow_rule_has_precheck(id) {
-                    registry_tracker_skip_gate(mut context, id)
-                    registry_push_gated_warning(
-                        mut context,
-                        AnalysisWarning.new(
-                            .GateSkipped,
-                            id,
-                            "Rule ${id} was not evaluated because the rule filter excluded it.".clone(),
-                        ),
-                    )
-                    continue
-                }
-                if registry_rule_is_quarantined(context, id) {
-                    registry_tracker_skip_gate(mut context, id)
-                    registry_push_gated_warning(
-                        mut context,
-                        AnalysisWarning.new(
-                            .GateSkipped,
-                            id,
-                            "Rule ${id} was not evaluated because it is quarantined by singularity handling.".clone(),
-                        ),
-                    )
-                    continue
-                }
-                let _ = evaluated_ids.insert(id.clone())
-                let order: Vec<(u64, u64)> = Vec.new()
-                let wi: u64 = 0
-                while wi < workflows.len() {
-                    let score = registry_precheck_score(id, workflows[wi].doc.src, lower_sources[wi])
-                    order.push((score, wi))
-                    wi += 1
-                }
-                order.sort_by { a, b =>
-                    if a.0 > b.0 {
-                        .Less
-                    } else if a.0 < b.0 {
-                        .Greater
-                    } else if a.1 < b.1 {
-                        .Less
-                    } else if a.1 > b.1 {
-                        .Greater
-                    } else {
-                        .Equal
-                    }
-                }
-                for pair in order {
-                    let index = pair.1
-                    let workflow = workflows[index]
-                    let workflow_path = workflow.relative_path.clone()
-                    registry_tracker_evaluated_workflow(mut context, workflow_path)
-                    if registry_pole_quarantined(context, id, workflow_path) {
-                        registry_tracker_skip_gate(mut context, id)
-                        registry_push_gated_warning(
-                            mut context,
-                            AnalysisWarning.new(
-                                .GateSkipped,
-                                workflow_path,
-                                "Rule ${id} was not evaluated for ${workflow_path} because the workflow is quarantined for this rule.".clone(),
-                            ),
-                        )
-                        continue
-                    }
-                    match registry_gate_skip_message(
-                        meta,
-                        workflow,
-                        workflow_path,
-                        true,
-                    ) {
-                        .Some(message) => {
-                            registry_tracker_skip_gate(mut context, id)
-                            registry_push_gated_warning(
-                                mut context,
-                                AnalysisWarning.new(
-                                    .GateSkipped,
-                                    workflow_path,
-                                    message,
-                                ),
-                            )
-                            continue
-                        }
-                        .None => {}
-                    }
-                    let raw = evaluate_workflow_rule(id, workflow, mut context)
-                    let raw_len = raw.len()
-                    let capped = match meta.max_findings {
-                        .Some(limit) => {
-                            if raw_len > limit {
-                                registry_tracker_max_findings(mut context, id)
-                                registry_push_gated_warning(
-                                    mut context,
-                                    AnalysisWarning.new(
-                                        .MaxFindingsHit,
-                                        workflow_path,
-                                        "Rule ${id} produced ${raw_len} findings and was capped at ${limit}.".clone(),
-                                    ),
-                                )
-                                let limited: Vec<Diagnostic> = Vec.new()
-                                let i: u64 = 0
-                                while i < limit && i < raw_len {
-                                    limited.push(raw[i].clone())
-                                    i += 1
-                                }
-                                limited
-                            } else {
-                                raw
-                            }
-                        }
-                        .None => raw
-                    }
-                    if capped.len() > 0 {
-                        let _ = fired_ids.insert(id.clone())
-                    } else {
-                        registry_push_gated_warning(
-                            mut context,
-                            AnalysisWarning.new(
-                                .EmptyResult,
-                                "${workflow_path}#${id}".clone(),
-                                "Rule ${id} ran and found nothing for ${workflow_path}.".clone(),
-                            ),
-                        )
-                    }
-                    let updated = results[index].clone()
-                    for d in capped {
-                        updated.push(d.clone())
-                    }
-                    results[index] = updated
-                }
+    for meta in plan.metas {
+        let id = meta.id
+        if !workflow_rule_has_precheck(id) {
+            registry_tracker_skip_gate(mut context, id)
+            registry_push_gated_warning(
+                mut context,
+                AnalysisWarning.new(
+                    .GateSkipped,
+                    id,
+                    "Rule ${id} was not evaluated because the rule filter excluded it.".clone(),
+                ),
+            )
+            continue
+        }
+        if registry_rule_is_quarantined(context, id) {
+            registry_tracker_skip_gate(mut context, id)
+            registry_push_gated_warning(
+                mut context,
+                AnalysisWarning.new(
+                    .GateSkipped,
+                    id,
+                    "Rule ${id} was not evaluated because it is quarantined by singularity handling.".clone(),
+                ),
+            )
+            continue
+        }
+        let _ = evaluated_ids.insert(id.clone())
+        let order: Vec<(u64, u64)> = Vec.new()
+        let wi: u64 = 0
+        while wi < workflows.len() {
+            let score = registry_precheck_score(id, workflows[wi].doc.src, lower_sources[wi])
+            order.push((score, wi))
+            wi += 1
+        }
+        order.sort_by { a, b =>
+            if a.0 > b.0 {
+                .Less
+            } else if a.0 < b.0 {
+                .Greater
+            } else if a.1 < b.1 {
+                .Less
+            } else if a.1 > b.1 {
+                .Greater
+            } else {
+                .Equal
             }
-            .None => {}
+        }
+        for pair in order {
+            let index = pair.1
+            let workflow = workflows[index]
+            let workflow_path = workflow.relative_path.clone()
+            registry_tracker_evaluated_workflow(mut context, workflow_path)
+            if registry_pole_quarantined(context, id, workflow_path) {
+                registry_tracker_skip_gate(mut context, id)
+                registry_push_gated_warning(
+                    mut context,
+                    AnalysisWarning.new(
+                        .GateSkipped,
+                        workflow_path,
+                        "Rule ${id} was not evaluated for ${workflow_path} because the workflow is quarantined for this rule.".clone(),
+                    ),
+                )
+                continue
+            }
+            match registry_gate_skip_message(
+                meta,
+                workflow,
+                workflow_path,
+                true,
+            ) {
+                .Some(message) => {
+                    registry_tracker_skip_gate(mut context, id)
+                    registry_push_gated_warning(
+                        mut context,
+                        AnalysisWarning.new(
+                            .GateSkipped,
+                            workflow_path,
+                            message,
+                        ),
+                    )
+                    continue
+                }
+                .None => {}
+            }
+            let raw = evaluate_workflow_rule(id, workflow, mut context)
+            let raw_len = raw.len()
+            let capped = match meta.max_findings {
+                .Some(limit) => {
+                    if raw_len > limit {
+                        registry_tracker_max_findings(mut context, id)
+                        registry_push_gated_warning(
+                            mut context,
+                            AnalysisWarning.new(
+                                .MaxFindingsHit,
+                                workflow_path,
+                                "Rule ${id} produced ${raw_len} findings and was capped at ${limit}.".clone(),
+                            ),
+                        )
+                        let limited: Vec<Diagnostic> = Vec.new()
+                        let i: u64 = 0
+                        while i < limit && i < raw_len {
+                            limited.push(raw[i].clone())
+                            i += 1
+                        }
+                        limited
+                    } else {
+                        raw
+                    }
+                }
+                .None => raw
+            }
+            if capped.len() > 0 {
+                let _ = fired_ids.insert(id.clone())
+            } else {
+                registry_push_gated_warning(
+                    mut context,
+                    AnalysisWarning.new(
+                        .EmptyResult,
+                        "${workflow_path}#${id}".clone(),
+                        "Rule ${id} ran and found nothing for ${workflow_path}.".clone(),
+                    ),
+                )
+            }
+            results[index].append_move(capped)
         }
     }
     let combined: Vec<Diagnostic> = Vec.new()
@@ -1052,7 +1098,7 @@ pub fn evaluate_precheck_rules_across_workflows(
             deduped.push(d.clone())
         }
     }
-    registry_emit_drift(mut context, fired_ids, evaluated_ids, .None)
+    registry_emit_drift(plan.graph, mut context, fired_ids, evaluated_ids, .None)
     deduped
 }
 
@@ -1061,16 +1107,14 @@ pub fn evaluate_all_workflow_rules_with_context(
     mut workflow: WorkflowDocument,
     mut context: RuleContext,
 ) -> Vec<Diagnostic> {
-    let findings = registry_non_precheck_rules(
-        mut workflow,
-        mut context,
-        false,
-        .None,
-    )
+    let plan = workflow_rule_plan()
+    fill_workflow_fact_caches(mut workflow)
+    let results = registry_collect_rules(plan, workflow, context, false, .None)
+    let findings = registry_apply_rules(plan, workflow, mut context, move results)
     let wf_copy = workflow.clone()
     let pre: Vec<WorkflowDocument> = Vec.new()
     pre.push(wf_copy)
-    let prechecked = evaluate_precheck_rules_across_workflows(pre, mut context)
+    let prechecked = evaluate_precheck_rules_across_workflows(plan, pre, mut context)
     findings.append_move(prechecked)
     findings
 }

@@ -91,17 +91,11 @@ fn clone_words(v: Vec<str>) -> Vec<str> {
 }
 
 pub fn tool_invocations(text: str) -> Vec<Vec<str>> {
-    let commands = Vec.new()
-    let direct = repository_invocations(text)
-    for words in direct {
-        commands.push(words.slice(0, words.len()))
-    }
+    let commands = repository_invocations(text)
     for segment in shell_execution_texts(text, 0) {
         for segment_text in shell_command_segments(segment) {
             let .Some(invocation) = parse_bootstrap_invocation(segment_text) else { continue }
-            for words in shell_non_display_invocations(invocation.command, true) {
-                commands.push(words.slice(0, words.len()))
-            }
+            commands.append_move(shell_non_display_invocations(invocation.command, true))
         }
     }
     let seen = Set.new()

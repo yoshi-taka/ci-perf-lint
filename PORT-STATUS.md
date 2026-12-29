@@ -882,3 +882,54 @@ The same 78 report comparisons passed. With `CI_PERF_LINT_DUMP_STATE=1`,
 all 12 comparisons on these four inputs also matched. Peak RSS on the
 Blood archive was 59.5 → 59.6 MiB for default scans and 43.8 → 39.2 MiB
 for workflow-only scans.
+
+### Rule metadata and shell evidence
+
+The CLI now builds the workflow rule list, implication graph and implied
+ID set once per scan. Two npm rules and the Docker build rule share
+per-step command flags. Repository checks derive direct and unwrapped
+invocations from one parse. Candidate checks for pip, CDK and Torch
+fall back to parsing when quotes or escapes could split a tool or package
+name.
+
+Same M1 protocol as above, compared with `1b06375` (median ms):
+
+| Input | Default | Workflow only | Repository only |
+| --- | ---: | ---: | ---: |
+| Working checkout | 83.6 → 78.3 | 67.9 → 63.7 | 57.2 → 54.7 |
+| fast-cache-action `a8d350b` | 155.5 → 145.9 | 139.5 → 131.0 | 85.0 → 77.9 |
+| blood `0b1897c` | 627.5 → 542.1 | 530.6 → 463.4 | 315.8 → 275.0 |
+| setup-node `ebcb37d` | 68.5 → 66.6 | 58.7 → 57.0 | 45.1 → 43.8 |
+
+On the Blood archive, one release allocation profile per version reported
+5.51 → 4.70 million allocations and 1157.1 → 923.0 MiB cumulatively.
+Default peak RSS stayed near 60 MiB (60.3 → 60.1). All 78 report
+comparisons and 12 state comparisons matched.
+
+### Parallel workflow analysis
+
+Compared with the preceding local build (including shared shell evidence),
+using the same M1 protocol and default pool width. YAML reads and parsing,
+semantic classification and read-only rule evaluation use up to eight
+workers for four or more workflows. The coordinator applies results in
+the original order in batches of at most 32 workflows, including the
+stateful `missing-concurrency` check. Repository-only rule evaluation and
+the cross-workflow precheck pass stay sequential.
+
+| Input | Default (ms) | Workflow only (ms) | Repository only (ms) |
+| --- | ---: | ---: | ---: |
+| Working checkout | 78.8 → 69.5 | 65.8 → 55.3 | 57.4 → 55.2 |
+| fast-cache-action `a8d350b` | 142.1 → 114.7 | 117.7 → 90.1 | 97.1 → 99.1 |
+| blood `0b1897c` | 1229.0 → 695.9 | 782.6 → 513.7 | 601.2 → 555.2 |
+| setup-node `ebcb37d` | 90.1 → 83.2 | 75.3 → 74.9 | 71.0 → 67.3 |
+
+Blood default peak RSS was 61.0 → 60.8 MiB; workflow-only was
+39.7 → 41.1 MiB. Host load varied substantially. Separate full-scan
+comparisons with `BLOOD_THREADS=2,4,8` each favored the new build, but
+the single-thread result changed direction on repetition. These settings
+control pool width, not CPU affinity. A single `npm ci` workflow at width
+8 measured 11.47 → 11.45 ms over 51 runs.
+
+All 78 report and 12 state comparisons matched. The executable smoke test
+also compares reports and stderr at widths 1 and 4 for 35 valid workflows
+and two parse errors, covering the batch boundary.

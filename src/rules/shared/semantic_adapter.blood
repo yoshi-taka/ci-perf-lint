@@ -30,7 +30,44 @@ pub struct SemanticStep {
     pub job_name: str
     pub step_name: str
     pub command_type: SemanticCommandType
+    pub commands: SemanticCommands
     pub working_directory: Option<str>
+}
+
+// Keep the evidence used by the three rules, without retaining token arrays.
+@derive(Copy)
+pub struct SemanticCommands {
+    pub npm_upgrade: bool = false
+    pub other_npm: bool = false
+    pub npm_publish: bool = false
+    pub project_install: bool = false
+    pub alternative_install: bool = false
+    pub docker_build: bool = false
+}
+
+fn sem_commands(text: str) -> SemanticCommands {
+    let facts = SemanticCommands {}
+    // Quotes and escapes can split a tool name. Fall back to parsing in that case.
+    if !text.contains("npm") && !text.contains("yarn") && !text.contains("bun")
+        && !text.contains("docker") && !shell_may_join_words(text)
+    {
+        return facts
+    }
+    for words in shell_invocations(text, false) {
+        if words.len() == 0 || shell_display_tool(words[0]) { continue }
+        if words[0] == "npm" {
+            if ngc_is_npm_global_upgrade(words) {
+                facts.npm_upgrade = true
+            } else {
+                facts.other_npm = true
+            }
+            if words.len() > 1 && words[1] == "publish" { facts.npm_publish = true }
+            if ngc_is_project_npm_install(words) { facts.project_install = true }
+        }
+        if ngc_is_alternative_package_install(words) { facts.alternative_install = true }
+        if pbb_is_legacy_build(words) { facts.docker_build = true }
+    }
+    facts
 }
 
 pub fn sem_classify_command_type(step_name: str, text: str) -> SemanticCommandType {
@@ -64,6 +101,7 @@ fn sem_copy_step(step: SemanticStep) -> SemanticStep {
         job_name: step.job_name.clone(),
         step_name: step.step_name.clone(),
         command_type: step.command_type,
+        commands: step.commands,
         working_directory: match step.working_directory {
             .Some(v) => .Some(v.clone()),
             .None => .None
@@ -85,6 +123,7 @@ fn sem_collect_steps(workflow: WorkflowDocument) -> Vec<SemanticStep> {
             job_name: entry.job_name.clone(),
             step_name: entry.step_name.clone(),
             command_type: sem_classify_command_type(entry.step_name, entry.text),
+            commands: sem_commands(entry.text),
             working_directory: match entry.working_directory {
                 .Some(v) => .Some(v.clone()),
                 .None => .None

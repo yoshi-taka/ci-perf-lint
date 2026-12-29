@@ -206,60 +206,19 @@ pub fn check_wasteful_npm_global_install(workflow: WorkflowDocument) -> Vec<Diag
 
     for job in workflow.jobs {
         let steps: Vec<SemanticStep> = groups.get(job.id) ?? Vec.new()
-        let commands: Vec<Vec<str>> = Vec.new()
-        for step in steps {
-            let invocations = shell_invocations(step.text, false)
-            for inv in invocations {
-                commands.push(inv.slice(0, inv.len()))
-            }
-        }
-
         let has_alternative = false
-        for inv in commands {
-            if ngc_is_alternative_package_install(inv) {
-                has_alternative = true
-            }
-        }
-        if !has_alternative {
-            continue
-        }
-
-        // npm can be a compatibility-test client or tool installer even when
-        // root deps use Yarn.
         let npm_without_upgrade = false
-        for inv in commands {
-            let tool = if inv.len() > 0 { inv[0] } else { "" }
-            if tool == "npm" && !ngc_is_npm_global_upgrade(inv) {
-                npm_without_upgrade = true
-            }
-        }
-        if npm_without_upgrade {
-            continue
-        }
-
         let has_global_upgrade = false
-        for inv in commands {
-            if ngc_is_npm_global_upgrade(inv) {
-                has_global_upgrade = true
-            }
+        for step in steps {
+            if step.commands.alternative_install { has_alternative = true }
+            if step.commands.other_npm { npm_without_upgrade = true }
+            if step.commands.npm_upgrade { has_global_upgrade = true }
         }
-        if has_global_upgrade
-            && wng_job_has_trusted_publishing_evidence(workflow, job)
-        {
-            continue
-        }
+        if !has_alternative || npm_without_upgrade || !has_global_upgrade { continue }
+        if wng_job_has_trusted_publishing_evidence(workflow, job) { continue }
 
         for step in steps {
-            let matches = false
-            let invocations = shell_invocations(step.text, false)
-            for inv in invocations {
-                if ngc_is_npm_global_upgrade(inv) {
-                    matches = true
-                }
-            }
-            if !matches {
-                continue
-            }
+            if !step.commands.npm_upgrade { continue }
 
             let details = LegacyWorkflowDiagnosticDetails.new(
                 "Step \"${step.step_name}\" uses yarn/pnpm/bun but also upgrades npm globally.",

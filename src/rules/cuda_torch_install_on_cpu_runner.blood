@@ -504,6 +504,13 @@ pub fn check_cuda_torch_install_on_cpu_runner(
         if !ctc_job_targets_standard_ubuntu_x64(workflow, job) {
             continue
         }
+        // Package names come from literal operands. Once a candidate exists,
+        // every step still contributes environment and GPU evidence.
+        let candidate = for step in job.steps {
+            let run = step.run ?? ""
+            if shell_may_join_words(run) || find_ci(run, "torch", 0).is_some() { break true }
+        } else { false }
+        if !candidate { continue }
 
         let packages: Vec<str> = Vec.new()
         let persisted: Map<str, str> = Map.new()

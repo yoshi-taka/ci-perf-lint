@@ -188,11 +188,22 @@ pub fn shell_tokens(text: str) -> Vec<ShellToken> from { text } {
 /// Recognize input-document operators without confusing quoted text or comments.
 pub fn has_shell_input_document(text: str) -> bool {
     if !text.contains("<<") { return false }
+    if has_line_continuation(text) {
+        return has_input_document_joined(join_continuations(text))
+    }
+    has_input_document_joined(text)
+}
+
+fn has_input_document_joined(text: str) -> bool {
     let comment = false
     let previous_less_than_end: Option<u64> = .None
-    for token in shell_tokens(text) {
-        let token_text = token.text.as_str()
-        if token_text == "\n" {
+    let i: u64 = 0
+    while i < text.len() {
+        let (start, end) = shell_next_range(text, i)
+        if start == end { break }
+        i = end
+        let token_text = text[start..end]
+        if token_text == "\n" || text.byte(start) == 13 {
             comment = false
         }
         if comment {
@@ -200,10 +211,10 @@ pub fn has_shell_input_document(text: str) -> bool {
         }
         if token_text.starts_with("#") {
             comment = true
-        } else if token_text == "<" && previous_less_than_end == .Some(token.index) {
+        } else if token_text == "<" && previous_less_than_end == .Some(start) {
             return true
         }
-        previous_less_than_end = if token_text == "<" { .Some(token.index + 1) } else { .None }
+        previous_less_than_end = if token_text == "<" { .Some(end) } else { .None }
     }
     false
 }
@@ -628,9 +639,23 @@ fn is_yes_no_bool(t: str) -> bool {
         || t == "--no=false"
 }
 
+// Static shell words can join quoted fragments or consume escapes.
+fn shell_may_join_words(text: str) -> bool {
+    text.contains("\\") || text.contains("'") || text.contains("\"")
+}
+
 /// Resolve a known bootstrap prefix without rebuilding the command's arguments.
 pub fn parse_bootstrap_invocation(text: str) -> Option<BootstrapInvocation> {
     let trimmed = text.trim()
+    if trimmed.is_empty() { return .None }
+    // Only reject ordinary ASCII letters outside the supported runner initials.
+    let first = trimmed.byte(0)
+    let lower = if first >= 65 && first <= 90 { first + 32 } else { first }
+    if lower >= 97 && lower <= 122
+        && lower != 110 && lower != 112 && lower != 121 && lower != 98 && lower != 117
+    {
+        return .None
+    }
     let tokens = shell_tokens(trimmed)
     let runner = ascii_lower(static_command_word(trimmed, tokens, 0) ?? "")
     let index: u64 = 1
@@ -957,6 +982,7 @@ fn is_python_interp_flag(s: str) -> bool {
 
 pub fn collect_plain_pip_installs(text: str) -> Vec<PlainPipInstall> {
     let installs = Vec.new()
+    if !text.contains("pip") && !shell_may_join_words(text) { return installs }
     if has_shell_input_document(text) {
         return installs
     }

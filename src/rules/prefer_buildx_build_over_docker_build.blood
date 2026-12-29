@@ -74,10 +74,14 @@ fn pbb_docker_index(words: Vec<str>) -> u64 {
     0
 }
 
+fn pbb_is_legacy_build(words: Vec<str>) -> bool {
+    let index = pbb_docker_index(words)
+    index + 1 < words.len() && words[index] == "docker" && words[index + 1] == "build"
+}
+
 fn pbb_runs_legacy_docker_build(text: str) -> bool {
     for words in shell_non_display_invocations(text, false) {
-        let index = pbb_docker_index(words)
-        if index + 1 < words.len() && words[index] == "docker" && words[index + 1] == "build" {
+        if pbb_is_legacy_build(words) {
             return true
         }
     }
@@ -87,7 +91,7 @@ fn pbb_runs_legacy_docker_build(text: str) -> bool {
 pub fn check_prefer_buildx_build_over_docker_build(workflow: WorkflowDocument) -> Vec<Diagnostic> {
     let findings = Vec.new()
     for step in extract_semantic_steps(workflow) {
-        if !pbb_runs_legacy_docker_build(step.text) {
+        if !step.commands.docker_build {
             continue
         }
         let details = LegacyWorkflowDiagnosticDetails.new(

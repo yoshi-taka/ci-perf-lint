@@ -1,5 +1,15 @@
 namespace actions_performance_lint
 
+test "repository invocations retain direct, unwrapped and exec order" {
+    let inv = repository_invocations("env A=1 npm exec eslint .; echo $(git log); python3 -m pip")
+    assert inv == [
+        ["npm", "exec", "eslint", "."], ["python3", "-m", "pip"], ["git", "log"],
+        ["eslint", "."], ["pip"], ["git", "log"], ["eslint", "."],
+    ]
+    assert repository_invocations("npm exec echo hello") == [["npm", "exec", "echo", "hello"]]
+    assert repository_invocations("cat <<EOF\nnpm exec eslint\nEOF").len() == 0
+}
+
 test "repository command heads skip option values" {
     let head = repository_command_head(["git", "-C", "repo", "status"])
     assert head.len() == 2

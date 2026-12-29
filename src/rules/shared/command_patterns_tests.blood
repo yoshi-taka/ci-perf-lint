@@ -16,12 +16,20 @@ test "simple npm run matches Unicode padding and rejects multiline passthrough" 
 }
 
 test "heredoc detection needs adjacent input redirects" {
+    assert has_shell_input_document("# << ignored\r\ncat \\\n<<EOF")
+    assert !has_shell_input_document("echo '<<' \\\n# << ignored\r\ncat < < file")
     assert has_shell_input_document("cat <<EOF\nhi\nEOF")
     assert has_shell_input_document("cmd <<(other)")
     assert !has_shell_input_document("cat < file")
     assert !has_shell_input_document("echo \"<<\"")
     assert !has_shell_input_document("# <<\necho hi")
     assert !has_shell_input_document("echo '<' '<'")
+}
+
+test "tool candidate checks allow quoted fragments and uppercase runners" {
+    assert parse_bootstrap_invocation("NPX eslint .").is_some()
+    assert parse_bootstrap_invocation("'n'px eslint .").is_some()
+    assert collect_plain_pip_installs("p'i'p install requests").len() == 1
 }
 
 test "line continuations join before tokenizing" {

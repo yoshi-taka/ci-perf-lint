@@ -30,6 +30,12 @@ pub fn check_prefer_aws_cdk_cli_2_1125_for_hotswap(
         let step_index: u64 = 0
         while step_index < job.steps.len() {
             let run_text = job.steps[step_index].run ?? ""
+            // Every supported executable contains "cdk". Quotes and escapes
+            // can split that spelling, so let the full parser handle those.
+            if !run_text.contains("cdk") && !shell_may_join_words(run_text) {
+                step_index += 1
+                continue
+            }
             let matched = for segment in shell_command_segments(run_text) {
                 if pcdk_text_uses_cdk_hotswap(segment) {
                     break true
