@@ -1,8 +1,6 @@
 namespace actions_performance_lint
 
-// Port of src/rules/prefer-mise-over-nvm-in-ci.ts. The GHA-only command entry
-// collector stands in for the multi-CI CIDocument. The TS meta `precheck`
-// (source contains "nvm") has no RuleMeta field in the Blood port yet.
+// GitHub Actions path. Other providers use cross_ci_more_rules.blood.
 
 pub fn prefer_mise_over_nvm_in_ci_meta() -> RuleMeta {
     let m = RuleMeta.new(

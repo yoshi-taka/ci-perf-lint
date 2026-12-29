@@ -43,6 +43,91 @@ test "source audit parses dynamic imports with trivia and rejects non-literal ar
     assert audit.imports[1].extensions
 }
 
+test "source audit uses the entire dynamic import argument in scripts and templates" {
+    let audit = source_audit_parse(
+        "a.ts",
+        "import('pkg' + suffix);\nimport(('pkg'));\nimport('pkg', { with: { type: 'json' } });\nimport('pkg' as string);\nconst tpl = `value $${import('pkg' + suffix)} $${import('nested')}`;",
+    )
+    assert !audit.failed
+    assert audit.imports.len() == 2
+    assert audit.imports[0].source == "pkg"
+    assert audit.imports[0].line == 3
+    assert audit.imports[1].source == "nested"
+}
+
+test "source audit visits JSX attribute and child expressions in source order" {
+    let audit = source_audit_parse(
+        "a.tsx",
+        "const tree = <Box text=\"import('attribute-text')\" loader={import('attribute')}>import('child-text'){import('child')}<Inner {...import('spread')} /></Box>;\nimport('after');\nconst tpl = `node $${<Box loader={import('nested')} />}`;",
+    )
+    assert !audit.failed
+    assert audit.imports.len() == 5
+    assert audit.imports[0].source == "attribute"
+    assert audit.imports[1].source == "child"
+    assert audit.imports[2].source == "spread"
+    assert audit.imports[3].source == "after"
+    assert audit.imports[4].source == "nested"
+}
+
+test "source audit does not treat import types as runtime when semicolons are omitted" {
+    let audit = source_audit_parse(
+        "a.ts",
+        "const tag = 3\ntype T = import('alias').T\ntype Nested = { child: import('nested').T };\ninterface Shape { x: import('interface').X }\nconst x: import('annotation').X = something\nconst obj = { x: import('value') };\nimport('after');",
+    )
+    assert !audit.failed
+    assert audit.imports.len() == 2
+    assert audit.imports[0].source == "value"
+    assert audit.imports[1].source == "after"
+}
+
+test "source audit distinguishes import types in declarations and expressions from runtime imports" {
+    let audit = source_audit_parse(
+        "a.tsx",
+        "type Shape = { first: number; child: { before: string; value: import('member').T } };\ninterface Model {\n first: number\n second: import('interface').T\n}\nfunction f(first: string, value: import('parameter').T): import('return').T { return value; }\nconst cast = (value as import('assertion').T);\nconst typed = value satisfies Promise<import('satisfies').T>;\nconst arrow = (value?: import('arrow').T): import('arrow-return').T => value;\nconst delayed = (value as Shape) || import('runtime-or');\nconst object = { field: import('runtime-field') };\nfunction g(flag = ready ? x : import('runtime-default')) {}\nconst tpl = `$${value as import('template-type').T}`;",
+    )
+    assert !audit.failed
+    assert audit.imports.len() == 3
+    assert audit.imports[0].source == "runtime-or"
+    assert audit.imports[1].source == "runtime-field"
+    assert audit.imports[2].source == "runtime-default"
+}
+
+test "source audit rejects unclosed JSX nodes rather than extracting their text as imports" {
+    for source in [
+        "import('before');\nconst broken = <Panel>text;\nimport {x} from 'after';",
+        "const broken = <>text;\nimport {x} from 'after';",
+        "const broken = <Outer><Inner></Outer>;\nimport {x} from 'after';",
+        "const broken = <Outer>{<Inner>}</Outer>;\nimport {x} from 'after';",
+    ] {
+        let audit = source_audit_parse("a.tsx", source)
+        assert audit.failed
+        assert audit.imports.len() == 0
+    }
+}
+
+test "source audit accepts JSX fragments and TSX generic signatures" {
+    let audit = source_audit_parse(
+        "a.tsx",
+        "type Fn = <T>(x: T) => T;\nconst id = <T,>(x: T) => x;\nconst typed = <T extends { name: string; age: number }>(x: T): T => x;\nconst value = a<<b;\nconst element = <><Panel<List<Item>> loader={import('jsx')} /></>;\nimport('after');",
+    )
+    assert !audit.failed
+    assert audit.imports.len() == 2
+    assert audit.imports[0].source == "jsx"
+    assert audit.imports[1].source == "after"
+}
+
+test "source audit reads executable scripts and JS whitespace and regex trivia" {
+    let audit = source_audit_parse(
+        "bin/cli.ts",
+        "#!/usr/bin/env -S node --import tsx\nif ((ready)) /* comment */ /[{}'\"]/g.test(s);\nconst z = Number(3) / 2;\nimport\u{00a0}{x} from\u{2003}'pkg';",
+    )
+    assert !audit.failed
+    assert audit.imports.len() == 1
+    assert audit.imports[0].source == "pkg"
+    assert audit.imports[0].line == 4
+    assert source_audit_parse("bad.ts", "const value = ;\nimport { x } from 'pkg';").failed
+}
+
 test "source audit supports type-only specifiers and string import/export names" {
     let audit = source_audit_parse(
         "a.ts",

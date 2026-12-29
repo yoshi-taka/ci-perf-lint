@@ -36,14 +36,6 @@ fn rdcx_basename(path: str) -> str {
     }
 }
 
-fn rdcx_trim_start(text: str) -> str {
-    let i: u64 = 0
-    while i < text.len() && (text.byte(i) == 32 || text.byte(i) == 9 || text.byte(i) == 10 || text.byte(i) == 13) {
-        i += 1
-    }
-    text[i..].clone()
-}
-
 fn rdcx_normalize(value: str) -> str {
     let trimmed = value.trim().clone()
     let stripped = if trimmed.starts_with("./") && trimmed.len() > 2 {
@@ -82,97 +74,67 @@ fn rdcx_with_string(workflow: WorkflowDocument, step: WorkflowStep, key: str) ->
     }
 }
 
-fn rdcx_unquote(value: str) -> str {
+fn rdcx_build_path_value(value: str) -> Option<str> {
     let trimmed = value.trim().clone()
-    if trimmed.len() >= 2
-        && ((trimmed.starts_with("\"") && trimmed.ends_with("\""))
-            || (trimmed.starts_with("'") && trimmed.ends_with("'")))
-    {
-        trimmed[1..trimmed.len() - 1].clone()
-    } else {
-        trimmed
+    let start: u64 = if trimmed.starts_with("\"") || trimmed.starts_with("'") { 1 } else { 0 }
+    let end = if trimmed.len() > start && (trimmed.ends_with("\"") || trimmed.ends_with("'")) {
+        trimmed.len() - 1
+    } else { trimmed.len() }
+    let path = trimmed[start..end].clone()
+    if path.is_empty() || path.starts_with("$${{") {
+        return .None
     }
+    .Some(path)
 }
 
-fn rdcx_is_compose_option_value(arg: str) -> bool {
-    let names = "-f --file -p --project-name --project-directory --env-file --profile --parallel --progress --ansi --build-arg --builder --ssh --platform --memory -m --memory-swap --shm-size --ulimit --build-context --secret --label --network --iidfile --metadata-file --allow --attest --provenance --output --target --cache-from --cache-to > <"
+fn rdcx_compose_value_options() -> Vec<str> {
+    "-f --file -p --project-name --project-directory --env-file --profile --parallel --progress --ansi --build-arg --builder --ssh --platform --memory -m --memory-swap --shm-size --ulimit --build-context --secret --label --network --iidfile --metadata-file --allow --attest --provenance --output --target --cache-from --cache-to"
         .split(" ")
-    names.contains(arg.clone())
 }
 
 fn rdcx_parse_compose_build(inv: Vec<str>) -> Option<(Option<str>, Vec<str>)> {
     if inv.len() < 3 || inv[0] != "docker" || inv[1] != "compose" {
         return .None
     }
+    let command = inv.slice(1, inv.len())
+    let value_options = rdcx_compose_value_options()
     let file: Option<str> = .None
-    let operands: Vec<str> = Vec.new()
-    let mut_i: u64 = 2
-    while mut_i < inv.len() {
-        let arg = inv[mut_i].clone()
-        if arg == "--help" || arg == "-h" || arg == "--version" {
+    for option in invocation_options(command, value_options) {
+        if in_strs(["--help", "-h", "--version"], option.name) {
             return .None
         }
-        if arg.starts_with("--") && arg.contains("=") {
-            let eq = arg.find("=") ?? arg.len()
-            let name = arg[..eq].clone()
-            if name == "--file" {
-                file = .Some(arg[eq + 1..].clone())
-            }
-            mut_i += 1
-            continue
+        if file.is_none() && (option.name == "-f" || option.name == "--file") {
+            file = .Some((option.value ?? "").clone())
         }
-        if rdcx_is_compose_option_value(arg) {
-            if arg == "-f" || arg == "--file" {
-                if mut_i + 1 < inv.len() {
-                    file = .Some(inv[mut_i + 1].clone())
-                }
-            }
-            mut_i += 2
-            continue
-        }
-        if arg.starts_with("-") {
-            mut_i += 1
-            continue
-        }
-        operands.push(arg.clone())
-        mut_i += 1
     }
-    if operands.len() == 0 || operands[0] != "build" {
+    let operands = invocation_operands(command, value_options)
+    let filename = file ?? ""
+    if operands.len() == 0 || operands[0] != "build" || filename.contains("$")
+        || filename.contains("`") || filename.contains("__shell_substitution__") {
         return .None
     }
-    let services: Vec<str> = Vec.new()
-    let mut_s: u64 = 1
-    while mut_s < operands.len() {
-        services.push(operands[mut_s].clone())
-        mut_s += 1
-    }
-    .Some((file, services))
+    .Some((if filename.is_empty() { .None } else { file }, operands.slice(1, operands.len())))
 }
 
-fn rdcx_compose_file_exists(scan: RepositoryScanContext, directory: str, name: str) -> Option<str> {
-    let rel = rdcx_join(directory, name)
-    if scan.cached_has(rel) || scan.cached_has_text(rel) {
-        return .Some(rel)
+fn rdcx_compose_build_paths(directory: str, file: Option<str>) -> Vec<str> {
+    if directory.contains("$") || directory.contains("`") {
+        return Vec.new()
     }
-    .None
+    if file is .Some(name) {
+        return [rdcx_join(directory, name)]
+    }
+    let paths: Vec<str> = Vec.new()
+    for name in ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"] {
+        paths.push(rdcx_join(directory, name))
+    }
+    paths
 }
 
 fn rdcx_compose_services(scan: RepositoryScanContext, path: str) -> Option<YamlValue> {
-    let text_opt = scan.cached_text(path)
-    let .Some(text) = text_opt else { return .None }
+    let text = scan.cached_text(path) ?? return .None
     let doc = YamlDoc.parse(text) ?? { return .None }
-    let .Some(root) = doc.root() else { return .None }
-    let value = doc.value(root)
-    let services_opt = value.get("services")
-    match services_opt {
-        .Some(services) => {
-            match services {
-                .Map(_) => .Some(services),
-                _ => .None
-            }
-        }
-        .None => .None
-    }
+    let root = doc.root() ?? return .None
+    doc.value(root).get("services")
 }
 
 fn rdcx_collect_compose_targets(
@@ -186,96 +148,50 @@ fn rdcx_collect_compose_targets(
     let parsed_opt = rdcx_parse_compose_build(inv)
     let .Some(parsed) = parsed_opt else { return out }
     let directory = rdcx_normalize(workflow_working_directory(workflow, job, step))
-    let compose_file_opt: Option<str> = match parsed.0.clone() {
-        .Some(f) => rdcx_compose_file_exists(scan, directory, f),
-        .None => {
-            let found: Option<str> = .None
-            for name in ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"] {
-                if found.is_none() {
-                    found = rdcx_compose_file_exists(scan, directory, name)
-                }
-            }
-            found
+    let compose_file_opt: Option<str> = .None
+    for path in rdcx_compose_build_paths(directory, parsed.0) {
+        if scan.cached_has(path) || scan.cached_has_text(path) {
+            compose_file_opt = .Some(path.clone())
+            break
         }
     }
     let .Some(compose_file) = compose_file_opt else { return out }
-    let services_opt = rdcx_compose_services(scan, compose_file)
-    let .Some(services) = services_opt else { return out }
+    let services = rdcx_compose_services(scan, compose_file) ?? return out
+    let .Map(pairs) = services.clone() else { return out }
     let compose_dir = rdcx_dirname(compose_file)
-    let requested = parsed.1.clone()
-    let names: Vec<str> = Vec.new()
-    match services.clone() {
-        .Map(pairs) => {
-            if requested.len() > 0 {
-                for req in requested.clone() {
-                    let mut_present = false
-                    for pair in pairs {
-                        if pair.key == req {
-                            mut_present = true
-                        }
-                    }
-                    if mut_present {
-                        names.push(req.clone())
-                    }
-                }
-            } else {
-                for pair in pairs {
-                    names.push(pair.key.clone())
-                }
-            }
+    let names = parsed.1.clone()
+    if names.is_empty() {
+        for pair in pairs {
+            names.push(pair.key.clone())
         }
-        _ => {}
     }
     for service_name in names {
         let service_opt = services.get(service_name)
         let .Some(service) = service_opt else { continue }
-        let build_opt = service.get("build")
-        let .Some(build) = build_opt else { continue }
-        let context_raw = ""
-        let dockerfile_raw = ""
-        let target_stage: Option<str> = .None
-        match build.clone() {
-            .Str(s) => {
-                context_raw = s.clone()
-            }
-            .Map(_) => {
-                match build.get("target") {
-                    .Some(.Str(s)) => {
-                        target_stage = .Some(s.clone())
-                    }
-                    _ => {}
-                }
-                match build.get("context") {
-                    .Some(.Str(s)) => {
-                        context_raw = s.clone()
-                    }
-                    _ => {}
-                }
-                match build.get("dockerfile") {
-                    .Some(.Str(s)) => {
-                        dockerfile_raw = s.clone()
-                    }
-                    _ => {}
-                }
-            }
-            _ => { continue }
+        let build = service.get("build") ?? .Null
+        let context_raw = match build {
+            .Str(s) => s.clone(),
+            _ => match build.get("context") {
+                .Some(.Str(s)) => s.clone(),
+                _ => "",
+            },
         }
-        let context_value = if context_raw.trim().len() == 0 {
+        let context_value = if context_raw.is_empty() {
             "."
         } else {
-            context_raw.trim().clone()
+            let .Some(path) = rdcx_build_path_value(context_raw) else { continue }
+            path
         }
-        if context_value.starts_with("$${{") {
-            continue
+        let dockerfile_value: Option<str> = match build.get("dockerfile") {
+            .Some(.Str(s)) => rdcx_build_path_value(s),
+            _ => .None,
+        }
+        let target_stage: Option<str> = match build.get("target") {
+            .Some(.Str(s)) => .Some(s.clone()),
+            _ => .None,
         }
         let context_rel = rdcx_join(compose_dir, context_value)
-        let dockerfile_rel = if dockerfile_raw.trim().len() == 0 {
-            rdcx_join(context_rel, "Dockerfile")
-        } else if dockerfile_raw.trim().starts_with("/") {
-            rdcx_normalize(dockerfile_raw.trim().clone())
-        } else {
-            rdcx_join(context_rel, dockerfile_raw.trim().clone())
-        }
+        let dockerfile_rel = rdcx_join(context_rel, dockerfile_value ?? "Dockerfile")
         out.push(DcxTarget {
             workflow: workflow.relative_path.clone(),
             job_id: job.id.clone(),
@@ -385,6 +301,9 @@ fn rdcx_parse_build_command(words: Vec<str>) -> Option<RdcxBuildCommand> {
             }
             index += 1
             let value = args[index].clone()
+            if value.is_empty() {
+                return .None
+            }
             if arg == "-f" || arg == "--file" {
                 mut_file = .Some(value.clone())
             } else if arg == "--builder" {
@@ -416,14 +335,8 @@ fn rdcx_parse_build_command(words: Vec<str>) -> Option<RdcxBuildCommand> {
 
 fn rdcx_resolve_target_file(directory: str, context_rel: str, file: Option<str>) -> str {
     match file {
-        .Some(f) => {
-            if f.starts_with("/") {
-                rdcx_normalize(f)
-            } else {
-                rdcx_join(directory, f)
-            }
-        }
-        .None => rdcx_join(context_rel, "Dockerfile")
+        .Some(f) if !f.is_empty() => rdcx_join(directory, f),
+        _ => rdcx_join(context_rel, "Dockerfile"),
     }
 }
 
@@ -510,6 +423,7 @@ fn rdcx_collect_run_targets(
     job: WorkflowJob,
     step: WorkflowStep,
     scan: RepositoryScanContext,
+    mut compose_targets: Vec<DcxTarget>,
 ) -> Vec<DcxTarget> {
     let out: Vec<DcxTarget> = Vec.new()
     let run = step.run ?? ""
@@ -530,7 +444,7 @@ fn rdcx_collect_run_targets(
                 scan,
             )
             for target in nested_targets {
-                out.push(target.clone())
+                compose_targets.push(target.clone())
             }
             continue
         }
@@ -556,43 +470,15 @@ fn rdcx_collect_build_push_targets(workflow: WorkflowDocument) -> Vec<DcxTarget>
             if !starts_with_ci(uses, "docker/build-push-action@") {
                 continue
             }
-            let context_value_opt: Option<str> = match rdcx_with_string(workflow, step, "context") {
-                .Some(value) => {
-                    let mut_trimmed = value.trim().clone()
-                    if mut_trimmed.starts_with("\"") || mut_trimmed.starts_with("'") {
-                        mut_trimmed = mut_trimmed[1..].clone()
-                    }
-                    if mut_trimmed.ends_with("\"") || mut_trimmed.ends_with("'") {
-                        if mut_trimmed.len() > 0 {
-                            mut_trimmed = mut_trimmed[..mut_trimmed.len() - 1].clone()
-                        }
-                    }
-                    if mut_trimmed.len() == 0 || mut_trimmed.starts_with("$${{") {
-                        .None
-                    } else {
-                        .Some(mut_trimmed)
-                    }
-                }
-                .None => .Some(".")
+            let context_raw = rdcx_with_string(workflow, step, "context") ?? ""
+            let context_value = if context_raw.is_empty() {
+                "."
+            } else {
+                let .Some(path) = rdcx_build_path_value(context_raw) else { continue }
+                path
             }
-            let .Some(context_value) = context_value_opt else { continue }
             let dockerfile_value_opt: Option<str> = match rdcx_with_string(workflow, step, "file") {
-                .Some(value) => {
-                    let mut_trimmed = value.trim().clone()
-                    if mut_trimmed.starts_with("\"") || mut_trimmed.starts_with("'") {
-                        mut_trimmed = mut_trimmed[1..].clone()
-                    }
-                    if mut_trimmed.ends_with("\"") || mut_trimmed.ends_with("'") {
-                        if mut_trimmed.len() > 0 {
-                            mut_trimmed = mut_trimmed[..mut_trimmed.len() - 1].clone()
-                        }
-                    }
-                    if mut_trimmed.len() == 0 || mut_trimmed.starts_with("$${{") {
-                        .None
-                    } else {
-                        .Some(mut_trimmed)
-                    }
-                }
+                .Some(value) => rdcx_build_path_value(value),
                 .None => .None
             }
             let target_stage: Option<str> = match rdcx_with_string(workflow, step, "target") {
@@ -1384,6 +1270,7 @@ pub fn rdcx_collect_scan_targets(
         for target in rdcx_collect_build_push_targets(workflow) {
             all.push(target.clone())
         }
+        let compose_targets: Vec<DcxTarget> = Vec.new()
         for job in workflow.jobs.clone() {
             for step in job.steps.clone() {
                 if (step.run ?? "").len() == 0 {
@@ -1394,10 +1281,14 @@ pub fn rdcx_collect_scan_targets(
                     job,
                     step,
                     scan,
+                    mut compose_targets,
                 ) {
                     all.push(target.clone())
                 }
             }
+        }
+        for target in compose_targets {
+            all.push(target.clone())
         }
     }
     for target in rdcx_collect_doc_command_targets(scan, workflows) {
@@ -1486,6 +1377,20 @@ fn rdcx_visible_names(scan: RepositoryScanContext, context: str) -> Vec<str> {
         }
     }
     out.sort()
+    if scan.docker_context_entries.get_view(context) is .Some(entries) {
+        let ordered: Vec<str> = Vec.new()
+        for name in entries {
+            if out.contains(name.clone()) {
+                ordered.push(name.clone())
+            }
+        }
+        for name in out {
+            if !ordered.contains(name.clone()) {
+                ordered.push(name.clone())
+            }
+        }
+        return ordered
+    }
     out
 }
 
@@ -1494,13 +1399,13 @@ fn rdcx_looks_like_relevant_build_context(
     target: DcxTarget,
 ) -> bool {
     let context_rel = target.context
-    if !rdcx_file_exists(scan, context_rel) {
+    if !scan.docker_context_entries.contains(context_rel) && !rdcx_file_exists(scan, context_rel) {
         return false
     }
     if rdcx_file_exists(scan, target.dockerfile) {
         return true
     }
-    let visible = rdcx_visible_names(scan, context_rel)
+    let visible = scan.docker_context_entries.get(context_rel) ?? rdcx_visible_names(scan, context_rel)
     let manifests = "package.json|package-lock.json|pnpm-lock.yaml|yarn.lock|requirements.txt|pyproject.toml|Gemfile|Gemfile.lock|go.mod|go.sum|Cargo.toml|Cargo.lock"
         .split("|")
     for name in visible {
@@ -1585,11 +1490,11 @@ fn rdcx_noisy_root_names(include_ci_metadata: bool) -> Vec<str> {
 }
 
 fn rdcx_line_looks_wide_copy(line: str) -> bool {
-    let lower = ascii_lower(line.trim().clone())
+    let lower = ascii_lower(rdcx_without_trailing_comment(line))
     let mut_rest = lower.clone()
-    if mut_rest.starts_with("copy") {
+    if mut_rest.starts_with("copy ") {
         mut_rest = mut_rest[4..].trim().clone()
-    } else if mut_rest.starts_with("add") {
+    } else if mut_rest.starts_with("add ") {
         mut_rest = mut_rest[3..].trim().clone()
     } else {
         return false
@@ -1642,26 +1547,39 @@ fn rdcx_line_looks_wide_copy(line: str) -> bool {
 }
 
 fn rdcx_line_looks_install(line: str) -> bool {
-    let lower = ascii_lower(line.trim().clone())
-    if !lower.starts_with("run") {
-        return false
-    }
-    if lower.len() > 3 {
-        let b = lower.byte(3)
-        if !(b == 32 || b == 9) {
-            return false
-        }
-    }
+    let lower = ascii_lower(rdcx_without_trailing_comment(line))
+    if !rdcx_contains_word_at(lower, 0, "run") { return false }
     let patterns = ["npm ci", "npm install", "pnpm install", "yarn install", "bun install", "pip install", "bundle install", "go mod download"]
     for p in patterns {
-        if lower.contains(p) {
+        if rdcx_first_word_pos(lower, p).is_some() {
             return true
         }
     }
-    let pos = lower.find("npm") ?? lower.len()
-    if pos < lower.len() {
-        let after = rdcx_trim_start(lower[pos + 3..].clone())
-        if after.starts_with("ci") || after.starts_with("install") {
+    false
+}
+
+fn rdcx_without_trailing_comment(text: str) -> str {
+    let trimmed = text.trim().clone()
+    let newline = trimmed.rfind("\n") ?? trimmed.len()
+    let index = if newline < trimmed.len() { newline + 1 } else { 0u64 }
+    while index < trimmed.len() {
+        if index > 0 && trimmed.byte(index) == 35 && wa_is_space(trimmed.byte(index - 1)) {
+            return trimmed[..index].trim().clone()
+        }
+        index += 1
+    }
+    trimmed
+}
+
+fn rdcx_image_uses_cargo_history(text: str) -> bool {
+    for line in text.split("\n") {
+        if ascii_lower(rdcx_printable(line)).starts_with("copy . .") {
+            break
+        }
+    } else { return false }
+    let normalized = rdcx_printable(text)
+    for action in ["build", "test", "check", "run", "clippy", "rustc", "bench"] {
+        if rdcx_first_word_pos(normalized, "cargo $action").is_some() {
             return true
         }
     }
@@ -1787,13 +1705,7 @@ pub fn collect_dockerignore_diagnostics(context: RuleContext, workflows: Vec<Wor
                 if noisy_roots.contains(".git") && rdcx_file_exists(scan, target.dockerfile) {
                     match scan.cached_text(target.dockerfile) {
                         .Some(df) => {
-                            let lower = ascii_lower(df)
-                            let has_cargo = lower.contains("cargo build") || lower.contains("cargo test")
-                                || lower.contains("cargo check") || lower.contains("cargo run")
-                                || lower.contains("cargo clippy") || lower.contains("cargo rustc")
-                                || lower.contains("cargo bench")
-                            let has_copy_dot = lower.contains("copy . .")
-                            if has_cargo && has_copy_dot {
+                            if rdcx_image_uses_cargo_history(df) {
                                 let context_rel = if target.context.len() == 0 { "." } else { target.context }
                                 mut_git_required = cargo_build_script_reads_history_cached(scan, context_rel)
                             }
@@ -2082,8 +1994,8 @@ fn rdcx_copy_source_small_manifest(source: str) -> bool {
     let slash = lower.rfind("/") ?? lower.len()
     let base = if slash < lower.len() { lower[slash + 1..].clone() } else { lower.clone() }
     for name in ["go.mod", "go.sum", "package.json", "package-lock.json", "pnpm-lock.yaml",
-        "yarn.lock", "bun.lock", "uv.lock", "Cargo.toml", "Cargo.lock", "pom.xml", "Gemfile",
-        "Gemfile.lock"] {
+        "yarn.lock", "bun.lock", "uv.lock", "cargo.toml", "cargo.lock", "pom.xml", "gemfile",
+        "gemfile.lock"] {
         if base == name {
             return true
         }
@@ -2098,24 +2010,35 @@ fn rdcx_contains_word_at(text: str, pos: u64, word: str) -> bool {
     if text[pos..pos + word.len()] != word {
         return false
     }
-    let before_ok = pos == 0 || {
-        let b = text.byte(pos - 1)
-        !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
-    }
+    let before_ok = pos == 0 || !wa_is_word_byte(text.byte(pos - 1))
     let after = pos + word.len()
-    let after_ok = after >= text.len() || {
-        let b = text.byte(after)
-        !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+    before_ok && (after >= text.len() || !wa_is_word_byte(text.byte(after)))
+}
+
+fn rdcx_first_word_pos(text: str, word: str) -> Option<u64> {
+    let start: u64 = 0
+    while start < text.len() {
+        let offset = text[start..].find(word) ?? return .None
+        let pos = start + offset
+        if rdcx_contains_word_at(text, pos, word) {
+            return .Some(pos)
+        }
+        start = pos + word.len()
     }
-    before_ok && after_ok
+    .None
 }
 
 fn rdcx_copy_later_mutated(instr: RdrtInstr, destination: str) -> bool {
     if instr.keyword != "run" {
         return false
     }
+    let newline = instr.args.find("\n") ?? instr.args.len()
     let raw = instr.text.clone()
-    let lower_raw = ascii_lower(raw)
+    if newline < instr.args.len() {
+        raw.push(" ")
+        raw.push(instr.args[newline + 1..].clone().replace("\n", " "))
+    }
+    let lower_raw = ascii_lower(rdcx_without_trailing_comment(raw))
     let target_trim = destination.trim().clone()
     let mut_target = if target_trim.len() >= 2
         && ((target_trim.starts_with("'") && target_trim.ends_with("'"))
@@ -2133,26 +2056,13 @@ fn rdcx_copy_later_mutated(instr: RdrtInstr, destination: str) -> bool {
         mut_target = "/"
     }
     let lower_target = ascii_lower(mut_target)
-    let mut_verb_pos: i64 = -1
+    let verb_pos = lower_raw.len()
     for verb in ["chmod", "chown", "rm", "mv", "cp", "touch", "find", "sed"] {
-        let mut_pos: u64 = 0
-        while mut_pos < lower_raw.len() {
-            let rel = lower_raw[mut_pos..].find(verb) ?? lower_raw.len()
-            if rel >= lower_raw.len() {
-                break
-            }
-            let pos = mut_pos + rel
-            if rdcx_contains_word_at(lower_raw, pos, verb) {
-                mut_verb_pos = pos.to_i64()
-                break
-            }
-            mut_pos = pos + verb.len()
-        }
-        if mut_verb_pos >= 0 {
-            break
+        if rdcx_first_word_pos(lower_raw, verb) is .Some(pos) && pos < verb_pos {
+            verb_pos = pos
         }
     }
-    if mut_verb_pos < 0 {
+    if verb_pos == lower_raw.len() {
         return false
     }
     let mut_pos: u64 = 0
@@ -2171,7 +2081,7 @@ fn rdcx_copy_later_mutated(instr: RdrtInstr, destination: str) -> bool {
             let b = lower_raw.byte(after)
             b == 32 || b == 9 || b == 10 || b == 13 || b == 47
         }
-        if before_ok && after_ok && pos.to_i64() >= mut_verb_pos {
+        if before_ok && after_ok && pos >= verb_pos {
             return true
         }
         mut_pos = pos + lower_target.len()

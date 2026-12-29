@@ -23,58 +23,30 @@ pub fn missing_path_ignore_for_non_code_meta() -> RuleMeta {
     m
 }
 
-fn mpign_is_boundary(b: u8) -> bool {
-    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
-        || b == 47 || b == 95 || b == 46 || b == 45
-}
-
-fn mpign_starts_at(text: str, at: u64, needle: str) -> bool {
-    if at + needle.len() > text.len() {
-        return false
-    }
-    let k: u64 = 0
-    while k < needle.len() {
-        if text.byte(at + k) != needle.byte(k) {
-            return false
+/// Match a complete token separated by whitespace or `/_.-` in a workflow,
+/// job or step name.
+fn workflow_name_matches_token(text: str, tokens: Vec<str>) -> bool {
+    let lower = ascii_lower(text)
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < lower.len() {
+        let after_space = skip_ecmascript_whitespace(lower, i)
+        let b = lower.byte(i)
+        if after_space != i || b == 47 || b == 95 || b == 46 || b == 45 {
+            if start < i && tokens.contains(lower[start..i]) {
+                return true
+            }
+            i = if after_space != i { after_space } else { i + 1 }
+            start = i
+        } else {
+            i = utf8_char_end(lower, i)
         }
-        k += 1
     }
-    true
-}
-
-fn mpign_find_from(text: str, needle: str, from: u64) -> Option<u64> {
-    if needle.is_empty() || from >= text.len() {
-        return .None
-    }
-    let i = from
-    while i + needle.len() <= text.len() {
-        if mpign_starts_at(text, i, needle) {
-            return .Some(i)
-        }
-        i = utf8_char_end(text, i)
-    }
-    .None
+    start < lower.len() && tokens.contains(lower[start..])
 }
 
 fn mpign_has_documentation_purpose(text: str) -> bool {
-    if text.is_empty() {
-        return false
-    }
-    let lower = ascii_lower(text)
-    for token in "doc docs documentation".split(" ") {
-        let from: u64 = 0
-        while from < lower.len() {
-            let .Some(idx) = mpign_find_from(lower, token, from) else { break }
-            let before_ok = idx == 0 || mpign_is_boundary(lower.byte(idx - 1))
-            let after = idx + token.len()
-            let after_ok = after >= lower.len() || mpign_is_boundary(lower.byte(after))
-            if before_ok && after_ok {
-                return true
-            }
-            from = idx + 1
-        }
-    }
-    false
+    workflow_name_matches_token(text, ["doc", "docs", "documentation"])
 }
 
 pub fn check_missing_path_ignore_for_non_code(workflow: WorkflowDocument) -> Vec<Diagnostic> {

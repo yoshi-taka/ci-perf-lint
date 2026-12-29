@@ -676,6 +676,21 @@ test "sfc collect emits source-audit warnings for partial and malformed componen
     }
 }
 
+test "sfc collect aggregates partial notices and keeps facts from valid regions" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let files: Vec<(str, str)> = Vec.new()
+        files.push(("a.vue", "<template><p>{{ import('in-template') }}</p></template><script>const broken = ;</script>"))
+        files.push(("b.svelte", "<p>{import('other-template')}</p>"))
+        let (audit, scan) = sfc_test_collect(files)
+        assert audit.imports.len() == 2
+        assert audit.imports[0].source == "in-template"
+        assert audit.imports[1].source == "other-template"
+        assert scan.warnings.len() == 2
+        assert scan.warnings[0].message.starts_with("SFC audit partial in 2 component files: a.vue:")
+        assert scan.warnings[1].message == "Source audit incomplete: skipped 0 Vue/Svelte/Astro files and 1 JS/TS read/parse failures. First failure: a.vue."
+    }
+}
+
 test "sfc collect warns for byte budget and script region budget" {
     provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let huge = " ".repeat(4 * 1024 * 1024 + 1)

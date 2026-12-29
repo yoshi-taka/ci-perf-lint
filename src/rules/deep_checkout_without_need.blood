@@ -38,23 +38,35 @@ fn dcwn_job_uses_known_history_action(job: WorkflowJob) -> bool {
     false
 }
 
-fn dcwn_job_binds_diff_base_variable(_workflow: WorkflowDocument, job: WorkflowJob) -> bool {
-    let needles = "github.base_ref|github.event.pull_request.base.sha|github.event.merge_group.base_sha|GITHUB_BASE_REF|GUARD_DIFF_BASE|BASE_SHA|BASE_REF|MERGE_BASE|DIFF_BASE|BASE_BRANCH"
-        .split("|")
+fn dcwn_value_binds_diff_base(value: str) -> bool {
+    if value.contains("github.base_ref")
+        || value.contains("github.event.pull_request.base.sha")
+        || value.contains("github.event.merge_group.base_sha")
+    {
+        return true
+    }
+    let words = ["GITHUB_BASE_REF", "GUARD_DIFF_BASE", "BASE_SHA", "BASE_REF",
+        "MERGE_BASE", "DIFF_BASE", "BASE_BRANCH"]
+    let start: u64 = 0
+    for end in 0..value.len() {
+        if !wa_is_word_byte(value.byte(end)) {
+            if end > start && in_strs(words, value[start..end]) {
+                return true
+            }
+            start = end + 1
+        }
+    }
+    start < value.len() && in_strs(words, value[start..])
+}
+
+fn dcwn_job_binds_diff_base_variable(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
     for step in job.steps {
-        let env_value = step.field_value(_workflow, "env") ?? .Null
+        let env_value = step.field_value(workflow, "env") ?? .Null
         match env_value {
             .Map(pairs) => {
                 for pair in pairs {
-                    match pair.value {
-                        .Str(value) => {
-                            for needle in needles {
-                                if value.contains(needle) {
-                                    return true
-                                }
-                            }
-                        }
-                        _ => {}
+                    if pair.value is .Str(value) && dcwn_value_binds_diff_base(value) {
+                        return true
                     }
                 }
             }
@@ -201,6 +213,7 @@ fn dcwn_check_with_cargo_flags(
             let fetch_tags = step.with_cache.get("fetch-tags")
             let zero_depth = match fetch_depth {
                 .Some(.Int(0)) => true,
+                .Some(.Float(n)) => n == 0.0,
                 .Some(.Str(s)) => s == "0",
                 _ => false
             }

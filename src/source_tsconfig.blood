@@ -365,6 +365,11 @@ fn source_tsconfig_owns(config: SourceTsconfigConfig, filename: str) -> bool {
             .Some(files) => {
                 let mut_matched = false
                 for value in files.values {
+                    // `files` is an exact filename list. A trailing slash
+                    // belongs to the path in the TS port's POSIX join.
+                    if value.ends_with("/") {
+                        continue
+                    }
                     match source_config_path(files.directory, value) {
                         .Some(target) => {
                             if target == filename {

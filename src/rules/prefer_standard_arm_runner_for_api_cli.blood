@@ -23,40 +23,9 @@ fn next_word(s: str, prefix: str) -> Option<str> {
     .Some(rest[..end].clone())
 }
 
-fn next_words(s: str, prefix: str, count: u64) -> Option<str> {
-    if !starts_with_word(s, prefix) {
-        return .None
-    }
-    let rest = s[prefix.len()..].trim()
-    let out = ""
-    let taken: u64 = 0
-    for word in rest.split(" ") {
-        if taken >= count {
-            break
-        }
-        if !out.is_empty() {
-            out.push(" ")
-        }
-        out.push(word)
-        taken += 1
-    }
-    if taken == count { .Some(out) } else { .None }
-}
-
 fn matches_command_after(s: str, prefix: str, commands: Vec<str>) -> bool {
     let .Some(w) = next_word(s, prefix) else { return false }
     in_strs(commands, w)
-}
-
-fn matches_phrases_after(s: str, prefix: str, phrases: Vec<str>) -> bool {
-    for phrase in phrases {
-        if starts_with_word(s, phrase) {
-            // phrase already includes the prefix
-            let _ = prefix
-            return true
-        }
-    }
-    false
 }
 
 /// First matching API-bound CLI in a lowercased joined command.
@@ -64,20 +33,10 @@ fn api_tool_name(s: str) -> Option<str> {
     if matches_command_after(s, "terraform", ["init", "plan", "apply", "destroy"]) {
         return .Some("Terraform")
     }
-    let cdk_text = if starts_with_word(s, "npx") {
-        match next_word(s, "npx") {
-            .Some(w) => s[w.len()..].trim().clone(),
-            .None => s.clone()
-        }
-    } else {
-        s.clone()
-    }
-    if matches_command_after(cdk_text, "cdk", ["synth", "diff", "deploy", "destroy", "bootstrap"])
-        || matches_command_after(
-            cdk_text,
-            "aws-cdk",
-            ["synth", "diff", "deploy", "destroy", "bootstrap"],
-        )
+    let cdk_commands = "synth diff deploy destroy bootstrap".split(" ")
+    if matches_command_after(s, "cdk", cdk_commands)
+        || matches_command_after(s, "npx cdk", cdk_commands)
+        || matches_command_after(s, "aws-cdk", cdk_commands)
     {
         return .Some("AWS CDK")
     }
@@ -85,7 +44,7 @@ fn api_tool_name(s: str) -> Option<str> {
         return .Some("Pulumi")
     }
     if starts_with_word(s, "aws cloudformation") {
-        let .Some(w) = next_words(s, "aws cloudformation", 1) else { return .None }
+        let .Some(w) = next_word(s, "aws cloudformation") else { return .None }
         if in_strs(
             [
                 "deploy",
@@ -141,16 +100,19 @@ fn api_tool_name(s: str) -> Option<str> {
 }
 
 fn find_api_cli_tool(job: WorkflowJob) -> Option<str> {
-    let commands: Vec<str> = Vec.new()
+    let tools = Set.new()
     for step in job.steps {
         for words in shell_invocations(step.run ?? "", true) {
-            commands.push(words_join(words, " "))
+            if api_tool_name(ascii_lower(words_join(words, " "))) is .Some(name) {
+                let _ = tools.insert(name)
+            }
         }
     }
-    for command in commands {
-        let lower = ascii_lower(command)
-        if api_tool_name(lower) is .Some(name) {
-            return .Some(name)
+    for name in ["Terraform", "AWS CDK", "Pulumi", "CloudFormation", "AWS SAM",
+        "Serverless Framework", "SST", "Kubernetes", "Helm"]
+    {
+        if tools.contains(name) {
+            return .Some(name.clone())
         }
     }
     .None
@@ -163,16 +125,16 @@ fn has_architecture_sensitive_work(job: WorkflowJob) -> bool {
         }
         for words in shell_invocations(step.run ?? "", true) {
             let head = words_join(words.slice(0, min_u64(2, words.len())), " ")
-            let h = ascii_lower(head)
-            if is_architecture_sensitive(h) {
-                return true
-            }
-            if starts_with_word(h, "mvn")
-                || starts_with_word(h, "gradle")
-                || starts_with_word(h, "electron")
-                || starts_with_word(h, "tauri")
+            let lower = ascii_lower(head)
+            for command in ["docker build", "cargo build", "cargo test", "go build", "go test",
+                "mvn", "gradle", "electron", "tauri", "make", "cmake", "node-gyp", "playwright",
+                "cypress"]
             {
-                return true
+                if starts_with_at(lower, 0, command)
+                    && (lower.len() == command.len() || !wa_is_word_byte(lower.byte(command.len())))
+                {
+                    return true
+                }
             }
         }
     }

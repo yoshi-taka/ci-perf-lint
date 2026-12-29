@@ -80,3 +80,41 @@ test "compose file groups follow scoped cwd and fall back for unknown cd" {
     assert unknown_groups.len() == 1
     assert unknown_groups[0][0] == "compose.yml"
 }
+
+test "compose file groups use the first nonempty COMPOSE_FILE and the job directory" {
+    let workflow = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\ndefaults: { run: { working-directory: workflow-default } }\nenv: { COMPOSE_FILE: fallback.yml }\njobs:\n  test:\n    runs-on: ubuntu-latest\n    defaults: { run: { working-directory: job-default } }\n    env: { COMPOSE_FILE: \"base.yml:override.yml more.yml\\tlast.yml\" }\n    steps:\n      - run: docker compose up -d\n        env: { COMPOSE_FILE: '' }\n",
+    )?
+    let job = workflow.jobs[0]
+    let step = job.steps[0]
+    let invocation = parse_compose_invocations(step)[0]
+    assert dbio_compose_file_groups(workflow, job, step, invocation) == [[
+        "job-default/base.yml", "job-default/override.yml", "job-default/more.yml", "job-default/last.yml",
+    ]]
+}
+
+test "compose file groups ignore the workflow-level directory default for DB evidence" {
+    let workflow = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\ndefaults: { run: { working-directory: workflow-default } }\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker compose up -d\n",
+    )?
+    let job = workflow.jobs[0]
+    let step = job.steps[0]
+    let invocation = parse_compose_invocations(step)[0]
+    assert dbio_compose_file_groups(workflow, job, step, invocation)[0][0] == "compose.yml"
+}
+
+test "compose service parsing preserves profile names and splits tmpfs whitespace" {
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert(
+        "compose.yml",
+        "services:\n  db:\n    image: postgres:17\n    profiles: ['literal,name']\n    tmpfs: \"/tmp\\t/var/lib/postgresql/data\"\n",
+    )
+    let services = dbio_compose_read_services(scan, ["compose.yml"]) ?? Vec.new()
+    assert services.len() == 1
+    assert services[0].profiles == ["literal,name"]
+    assert services[0].tmpfs_paths == ["/tmp", "/var/lib/postgresql/data"]
+}

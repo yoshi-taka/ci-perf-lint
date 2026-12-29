@@ -21,7 +21,7 @@ fn output_name_byte(b: u8, first: bool) -> bool {
     if first {
         (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
     } else {
-        is_word_byte(b)
+        wa_is_word_byte(b) || b == 45
     }
 }
 
@@ -45,16 +45,10 @@ fn step_output_comparisons(text: str) -> Vec<StepOutputComparison> {
                         i += 1
                     }
                     let name_end = i
-                    let mut_i = name_end
-                    while mut_i < text.len() && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
-                        mut_i += 1
-                    }
+                    let mut_i = skip_ecmascript_whitespace(text, name_end)
                     let has_op = starts_at(text, mut_i, "==") || starts_at(text, mut_i, "!=")
                     if has_op {
-                        mut_i += 2
-                        while mut_i < text.len() && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
-                            mut_i += 1
-                        }
+                        mut_i = skip_ecmascript_whitespace(text, mut_i + 2)
                         let literal: Option<str> = if starts_with_at_ci(text, mut_i, "true")
                             && word_boundary_after(text, mut_i + 4)
                         {
@@ -91,7 +85,7 @@ fn step_output_comparisons(text: str) -> Vec<StepOutputComparison> {
 }
 
 fn word_boundary_after(text: str, i: u64) -> bool {
-    i >= text.len() || !is_word_byte(text.byte(i))
+    i >= text.len() || !wa_is_word_byte(text.byte(i))
 }
 
 pub fn check_step_output_compared_to_boolean(workflow: WorkflowDocument) -> Vec<Diagnostic> {

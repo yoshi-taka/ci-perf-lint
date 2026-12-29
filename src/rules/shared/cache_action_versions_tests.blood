@@ -20,6 +20,17 @@ test "cache action version comparison" {
     assert !cache_action_version_is_below(v3, "actions/setup-java", (4, 0, 0))
 }
 
+test "cache action version handles oversized decimal components" {
+    let w = cav_test_uses(
+        "      - uses: actions/setup-java@v18446744073709551621\n      - uses: actions/setup-java@v5.18446744073709551616\n      - uses: actions/setup-java@v6.0.18446744073709551616\n      - uses: actions/setup-java@v5.18446744073709551616x\n",
+    )?
+    let steps = w.jobs[0].steps
+    assert !cache_action_version_is_below(steps[0], "actions/setup-java", (6, 0, 0))
+    assert cache_action_version_is_below(steps[1], "actions/setup-java", (6, 0, 0))
+    assert !cache_action_version_is_below(steps[2], "actions/setup-java", (6, 0, 1))
+    assert !cache_action_version_is_below(steps[3], "actions/setup-java", (6, 0, 0))
+}
+
 fn cav_test_uses(source: str) -> WorkflowDocument fails { WorkflowParseError } {
     parse_workflow(
         "wf.yml",

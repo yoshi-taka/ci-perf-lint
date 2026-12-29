@@ -36,14 +36,7 @@ fn tw_parse_first_number_digits(text: str) -> Option<u64> {
 fn tw_parse_node_major(value: Option<YamlValue>) -> Option<u64> {
     match value {
         .Some(.Int(i)) => if i >= 0 { .Some(i.to_u64()) } else { .None },
-        .Some(.Float(f)) => {
-            if f < 0.0 {
-                .None
-            } else {
-                let text = "$f"
-                tw_parse_first_number_digits(text)
-            }
-        }
+        .Some(.Float(f)) => if f >= 0.0 { .Some(f.to_u64()) } else { .None },
         .Some(.Str(s)) => tw_parse_first_number_digits(s),
         _ => .None
     }
@@ -53,7 +46,10 @@ fn tw_format_node_version(value: Option<YamlValue>) -> str {
     match value {
         .Some(.Str(s)) => s.clone(),
         .Some(.Int(i)) => "$i",
-        .Some(.Float(f)) => "$f",
+        .Some(.Float(f)) => {
+            let whole = f.to_i64()
+            if f == whole.to_f64() { "$whole" } else { "$f" }
+        }
         _ => "20+"
     }
 }

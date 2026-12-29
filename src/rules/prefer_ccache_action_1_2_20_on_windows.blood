@@ -1,7 +1,6 @@
 namespace actions_performance_lint
 
-// Port of src/rules/prefer-ccache-action-1-2-20-on-windows.ts. The OS-guard
-// regex is approximated on lowercased text.
+// Port of src/rules/prefer-ccache-action-1-2-20-on-windows.ts.
 
 pub fn prefer_ccache_action_1_2_20_on_windows_meta() -> RuleMeta {
     RuleMeta.new(
@@ -43,7 +42,7 @@ fn matrix_field_ref(label: str) -> Option<str> {
         return .None
     }
     let body = t[3..t.len() - 2].trim()
-    if !body.starts_with("matrix.") {
+    if !starts_with_ci(body, "matrix.") {
         return .None
     }
     let field = body[7..].trim()
@@ -132,15 +131,20 @@ pub fn job_has_windows_runner(d: YamlDoc, job: WorkflowJob) -> bool {
 fn if_excludes_windows(if_text: str) -> bool {
     // /runner\.os\s*(?:!=\s*['"]Windows['"]|==\s*['"](?:Linux|macOS)['"])/i
     let t = ascii_lower(if_text)
-    if !t.contains("runner.os") {
-        return false
+    let parts = t.split("runner.os")
+    for i in 1..parts.len() {
+        let part = parts[i]
+        let expr = part.trim()
+        if !expr.starts_with("!=") && !expr.starts_with("==") { continue }
+        let rhs = expr[2..].trim()
+        if expr.starts_with("!=") {
+            if rhs.starts_with("'windows'") || rhs.starts_with("\"windows\"") { return true }
+        } else if rhs.starts_with("'linux'") || rhs.starts_with("\"linux\"")
+            || rhs.starts_with("'macos'") || rhs.starts_with("\"macos\"") {
+            return true
+        }
     }
-    t.contains("!= 'windows'")
-        || t.contains("!= \"windows\"")
-        || t.contains("== 'linux'")
-        || t.contains("== \"linux\"")
-        || t.contains("== 'macos'")
-        || t.contains("== \"macos\"")
+    false
 }
 
 fn ccache_sets_content_check(job: WorkflowJob) -> bool {

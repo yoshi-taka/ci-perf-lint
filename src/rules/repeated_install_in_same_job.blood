@@ -1,7 +1,6 @@
 namespace actions_performance_lint
 
-// Port of src/rules/repeated-install-in-same-job.ts. JSON.stringify keys are
-// approximated with newline-joined text.
+// Port of src/rules/repeated-install-in-same-job.ts.
 
 pub fn repeated_install_in_same_job_meta() -> RuleMeta {
     let m = RuleMeta.new(
@@ -20,9 +19,7 @@ fn ris_option_value(args: Vec<str>, names: Vec<str>) -> Option<str> {
         let arg = args[index]
         if in_strs(names, arg) {
             let next = index + 1
-            if next < args.len() {
-                return .Some(args[next].clone())
-            }
+            return if next < args.len() { .Some(args[next].clone()) } else { .None }
         }
         for name in names {
             if arg.starts_with("${name}=") {
@@ -37,7 +34,7 @@ fn ris_option_value(args: Vec<str>, names: Vec<str>) -> Option<str> {
 pub fn ris_scope_key(manager: str, words: Vec<str>) -> str {
     let end_index = words.len()
     let end = words.index_of("--") ?? words.len()
-    if end > 2 {
+    if end >= 2 {
         end_index = end
     }
     let args = if words.len() >= 2 && end_index >= 2 {
@@ -81,9 +78,17 @@ pub fn ris_scope_key(manager: str, words: Vec<str>) -> str {
     ""
 }
 
+fn command_arguments_key(args: Vec<str>) -> str {
+    let encoded = Vec.new()
+    for arg in args {
+        encoded.push(json_str(arg))
+    }
+    "[${wa_join(encoded, ",")}]"
+}
+
 pub fn ris_target_key(manager: str, scope: str, args: Vec<str>) -> str {
     if manager != "npm" || scope != "global" {
-        return wa_join(args, "\n")
+        return command_arguments_key(args)
     }
     let target = Vec.new()
     let index: u64 = 0
@@ -105,26 +110,41 @@ pub fn ris_target_key(manager: str, scope: str, args: Vec<str>) -> str {
         }
         index += 1
     }
-    wa_join(target, "\n")
+    command_arguments_key(target)
 }
 
 fn ris_env_value_text(value: YamlValue) -> str {
     match value {
-        .Str(s) => s.clone(),
-        .Int(n) => "$n",
-        .Float(f) => "$f",
+        .Null => "null",
+        .Str(s) => json_str(s),
+        .Int(n) => json_number_f64(n.to_f64()),
+        .Float(f) => json_number_f64(f),
         .Bool(b) => if b { "true" } else { "false" },
-        _ => ""
+        .Seq(values) => {
+            let items = Vec.new()
+            for v in values {
+                items.push(ris_env_value_text(v))
+            }
+            "[${wa_join(items, ",")}]"
+        }
+        .Map(pairs) => {
+            let fields = Vec.new()
+            for pair in pairs {
+                fields.push("${json_str(pair.key)}:${ris_env_value_text(pair.value)}")
+            }
+            let body = wa_join(fields, ",")
+            "{$body}"
+        }
     }
 }
 
-fn ris_env_key(env: Map<str, YamlValue>) -> str {
+fn command_environment_key(env: Map<str, YamlValue>) -> str {
     let entries: Vec<str> = Vec.new()
     env.for_each { key, value =>
-        entries.push("${key}=${ris_env_value_text(value)}")
+        entries.push("[${json_str(key)},${ris_env_value_text(value)}]")
     }
     entries.sort()
-    wa_join(entries, ",")
+    "[${wa_join(entries, ",")}]"
 }
 
 pub fn check_repeated_install_in_same_job(workflow: WorkflowDocument) -> Vec<Diagnostic> {
@@ -197,7 +217,7 @@ pub fn check_repeated_install_in_same_job(workflow: WorkflowDocument) -> Vec<Dia
                                 }
                                 m += 1
                             }
-                            env_key = ris_env_key(workflow_step_env(workflow, job, job.steps[si]))
+                            env_key = command_environment_key(workflow_step_env(workflow, job, job.steps[si]))
                         }
                         .None => {}
                     }

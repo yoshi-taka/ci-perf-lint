@@ -199,26 +199,24 @@ priv fn pws_handle_signal_file(
         }
     } else if file_name == "setup.cfg" {
         let line_no: u64 = 0
-        let mut_seen = false
         for raw in text.split("\n") {
             line_no += 1
-            if mut_seen {
-                break
-            }
-            let line = raw.replace("\r", "")
-            let trimmed = line.trim().clone()
+            let trimmed = raw.trim_start().clone()
             let lower = ascii_lower(trimmed)
             if !lower.starts_with("python_requires") {
                 continue
             }
-            let after_key = trimmed["python_requires".len()..].trim().clone()
+            let after_key = trimmed["python_requires".len()..].trim_start().clone()
             if !after_key.starts_with("=") {
                 continue
             }
-            let rest = after_key[1..].trim().clone()
+            let rest = after_key[1..]
             let hash = rest.find("#") ?? rest.len()
             let semi = rest.find(";") ?? rest.len()
             let cut = if hash < semi { hash } else { semi }
+            if cut == 0 {
+                continue
+            }
             let value = rest[..cut].trim().clone()
             if value.len() > 0 && pv_requires_below_311(value) {
                 out.push(PyVersionOccurrence {
@@ -226,8 +224,8 @@ priv fn pws_handle_signal_file(
                     path: relative_path.clone(),
                     line: line_no,
                 })
-                mut_seen = true
             }
+            break
         }
     } else if file_name == "tox.ini" {
         let matches: Vec<(str, u64)> = Vec.new()

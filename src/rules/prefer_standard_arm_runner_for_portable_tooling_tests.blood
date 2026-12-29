@@ -1,5 +1,16 @@
 namespace actions_performance_lint
 
+test "portable runner advice chooses the highest-priority tool within a step" {
+    let w = parse_workflow(
+        "wf.yml", "",
+        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cspell . && actionlint\n      - run: oxlint .\n",
+    )?
+    let findings = check_prefer_standard_arm_runner_for_portable_tooling(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("detected: actionlint")
+    assert findings[0].location.line == 6
+}
+
 test "portable tooling on standard x64 ubuntu is flagged" {
     let w = parse_workflow(
         "wf.yml",

@@ -30,6 +30,20 @@ test "unmodeled shell detection" {
     assert !workflow_has_unmodeled_shell(default_bash, default_bash.jobs[0], default_bash.jobs[0].steps[0])
 }
 
+test "null step and job shells fall back to workflow defaults" {
+    let w = wcx("on: push\ndefaults:\n  run:\n    shell: bash\njobs:\n  a:\n    runs-on: windows-latest\n    defaults:\n      run:\n        shell: null\n    steps:\n      - run: nvm install 22\n        shell: null\n      - run: nvm install 24\n        shell: pwsh\n")?
+    assert !workflow_has_unmodeled_shell(w, w.jobs[0], w.jobs[0].steps[0])
+    assert workflow_has_unmodeled_shell(w, w.jobs[0], w.jobs[0].steps[1])
+    assert check_prefer_mise_over_nvm_in_ci(w).len() == 1
+}
+
+test "step display uses UTF-16 preview width and skips empty names" {
+    let w = wcx("on: push\njobs:\n  a:\n    runs-on: windows-latest\n    steps:\n      - name: ''\n        run: echo 123456789012345678901234567890🧪 café\n      - run: echo 123456789012345678901234567890🧪 café\n")?
+    for step in w.jobs[0].steps {
+        assert step_display_name(step) == "`echo 123456789012345678901234567890🧪...`"
+    }
+}
+
 test "runs-on spec basics" {
     let w = wcx("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n  b:\n    runs-on: [self-hosted, arm64]\n  c:\n    runs-on: macos-14\n  d:\n    runs-on: blacksmith-4vcpu-ubuntu-2204\n")?
     let d = w.doc

@@ -42,3 +42,13 @@ test "repeated-install needs at least two installs" {
     let w = ris_wf("      - run: npm install\n")?
     assert check_repeated_install_in_same_job(w).len() == 0
 }
+
+test "repeated install preserves environment entries and empty arguments" {
+    let envs = ris_wf(
+        "      - run: npm ci\n        env:\n          NPM_CONFIG_CACHE: /tmp/cache,NPM_CONFIG_REGISTRY=https://example.com\n      - run: npm ci\n        env:\n          NPM_CONFIG_CACHE: /tmp/cache\n          NPM_CONFIG_REGISTRY: https://example.com\n",
+    )?
+    assert check_repeated_install_in_same_job(envs).len() == 0
+
+    let arguments = ris_wf("      - run: npm install ''\n      - run: npm install\n")?
+    assert check_repeated_install_in_same_job(arguments).len() == 0
+}

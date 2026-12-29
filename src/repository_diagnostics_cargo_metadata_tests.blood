@@ -1,0 +1,52 @@
+namespace actions_performance_lint
+
+test "cargo metadata: quoted and dotted workspace keys retain escaped member paths" {
+    for manifest in [
+        "[\"workspace\"]\n\"members\" = [\"\\u0061\", 'b']\n",
+        "workspace.members = [\"\\u0061\", 'b']\n",
+    ] {
+        let context = cs_test_ctx([
+            ("Cargo.toml", manifest.clone()),
+            ("a/Cargo.toml", "[package]\nname = 'a'\n"),
+            ("b/Cargo.toml", "[package]\nname = 'b'\n"),
+        ].to_vec())
+        let findings = collect_prefer_nextest_for_heavy_rust_tests_repository(context, Vec.new())
+        assert findings.len() == 1
+        assert findings[0].ai_handoff.contains("2 member(s)")
+    }
+}
+
+test "cargo metadata: workspace dependency subtables and inherited member dependencies resolve" {
+    let context = cs_test_ctx([
+        ("Cargo.toml", "[workspace]\nmembers = ['a']\n[workspace.dependencies.local]\npath = 'b'\n"),
+        ("a/Cargo.toml", "[package]\nname = 'a'\n[dependencies.local]\nworkspace = true\n"),
+        ("b/Cargo.toml", "[package]\nname = 'b'\n"),
+    ].to_vec())
+    let nextest = collect_prefer_nextest_for_heavy_rust_tests_repository(context, Vec.new())
+    assert nextest.len() == 1
+    assert nextest[0].ai_handoff.contains("2 member(s)")
+    let shear = collect_prefer_cargo_shear_in_ci_repository(context, Vec.new())
+    assert shear.len() == 1
+    assert shear[0].ai_handoff.contains("at Cargo.toml, a/Cargo.toml")
+}
+
+test "cargo metadata: dependency declarations survive multiline strings" {
+    for manifest in [
+        "[package]\nname = 'app'\ndescription = '''\n[package.metadata.cargo-machete]\nignored = []\n'''\n[dependencies.serde]\nversion = '1'\n",
+        "dependencies.serde = '1'\n[package]\nname = 'app'\n",
+        "[package]\nname = 'app'\n[target.'cfg(unix)'.build-dependencies.serde]\nversion = '1'\n",
+    ] {
+        let context = cs_test_ctx([("Cargo.toml", manifest.clone())].to_vec())
+        assert collect_prefer_cargo_shear_in_ci_repository(context, Vec.new()).len() == 1
+    }
+}
+
+test "cargo metadata: invalid duplicates abstain and inline audit metadata exempts" {
+    for manifest in [
+        "[package]\nname = 'app'\n[dependencies]\nserde = '1'\n\"serde\" = '2'\n",
+        "[package]\nname = 'app'\n[dependencies]\nserde = '1'\n[package.metadata]\n\"cargo-machete\" = { ignored = ['serde'] }\n",
+    ] {
+        let context = cs_test_ctx([("Cargo.toml", manifest.clone())].to_vec())
+        assert collect_prefer_cargo_shear_in_ci_repository(context, Vec.new()).len() == 0
+    }
+}

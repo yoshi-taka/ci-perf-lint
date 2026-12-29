@@ -38,12 +38,6 @@ fn rdp_find_word_ci(text: str, word: str) -> Option<u64> {
 }
 
 
-fn rdp_ruff_tool_files() -> Vec<str> {
-    "pyproject.toml setup.cfg tox.ini .flake8 requirements.txt requirements-dev.txt dev-requirements.txt .pre-commit-config.yaml .pre-commit-config.yml Pipfile Pipfile.lock poetry.lock uv.lock"
-        .split(" ")
-}
-
-
 fn rdp_ruff_repository_meta(rule_id: str) -> RuleMeta {
     if rule_id == "prefer-ruff-format-over-black" {
         RuleMeta.new(
@@ -134,6 +128,54 @@ fn pws_blank_isort_black_profile(text: str) -> str {
     out
 }
 
+fn pws_ruff_evidence_text(text: str, directory: str, format_mode: bool) -> str {
+    if directory != "." && format_mode {
+        pws_blank_isort_black_profile(text)
+    } else {
+        text.clone()
+    }
+}
+
+fn pws_ruff_checked_configs(scan: RepositoryScanContext, dir: str) -> Vec<str> {
+    let names: Vec<str> = Vec.new()
+    let signals = pws_collect_python_signals(scan, dir)
+    if signals.uses_ruff || !(signals.uses_black || signals.uses_isort) {
+        return names
+    }
+    for name in ["ruff.toml", ".ruff.toml"] {
+        if pws_exists(scan, rdp_join(dir, name)) {
+            names.push(name.clone())
+        }
+    }
+    if names.len() > 0 {
+        return names
+    }
+    for (active, format_mode, word) in [
+        (signals.uses_black, true, "black"),
+        (signals.uses_isort, false, "isort"),
+    ] {
+        if !active {
+            continue
+        }
+        for name in pws_ruff_tool_signal_file_names() {
+            let relative = rdp_join(dir, name)
+            if !pws_exists(scan, relative) {
+                continue
+            }
+            if !names.contains(name.clone()) {
+                names.push(name.clone())
+            }
+            if scan.cached_text(relative) is .Some(text) {
+                let evidence = pws_ruff_evidence_text(text, dir, format_mode)
+                if rdp_find_word_ci(evidence, word).is_some() {
+                    break
+                }
+            }
+        }
+    }
+    names
+}
+
 fn pws_collect_ruff_migration(context: RuleContext, format_mode: bool) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
@@ -181,7 +223,7 @@ fn pws_collect_ruff_migration(context: RuleContext, format_mode: bool) -> Vec<Di
         let found_line: u64 = 0
         let found_column: u64 = 0
         let mut_found = false
-        for name in rdp_ruff_tool_files() {
+        for name in pws_ruff_tool_signal_file_names() {
             if mut_found {
                 break
             }
@@ -193,13 +235,7 @@ fn pws_collect_ruff_migration(context: RuleContext, format_mode: bool) -> Vec<Di
                 continue
             }
             let .Some(text) = scan.cached_text(relative) else { continue }
-            let evidence = if dir == "." {
-                text.clone()
-            } else if format_mode {
-                pws_blank_isort_black_profile(text)
-            } else {
-                text.clone()
-            }
+            let evidence = pws_ruff_evidence_text(text, dir, format_mode)
             match rdp_find_word_ci(evidence, tool_word) {
                 .Some(idx) => {
                     let lc = line_column_for_index(evidence, idx)
@@ -296,29 +332,41 @@ pub fn collect_prefer_ruff_import_sorting_over_isort_repository(context: RuleCon
     pws_collect_ruff_migration(context, false)
 }
 
-fn pws_hatch_location(text: str) -> Option<(u64, u64)> {
-    let patterns = [
-        "[tool.hatch.env",
-        "[tool.hatch]",
-    ]
-    let lower = ascii_lower(text)
-    let p1 = lower.find("[tool.hatch.env") ?? lower.len()
-    if p1 < lower.len() {
-        return .Some(line_column_for_index(text, p1))
+fn pws_hatch_env_header(tail: str) -> bool {
+    let suffix = if tail.starts_with("s") { tail[1..] } else { tail }
+    if suffix.starts_with("]") {
+        return true
     }
-    let mut_offset: u64 = 0
-    for line in text.split("\n") {
-        let line_lower = ascii_lower(line)
-        if line_lower.starts_with("[env") && line_lower.contains("]") {
-            return .Some(line_column_for_index(text, mut_offset))
+    suffix.starts_with(".") && (suffix.find("]") ?? 0) > 1
+}
+
+fn pws_hatch_location(text: str) -> Option<(u64, u64)> {
+    let lower = ascii_lower(text)
+    let nested = "[tool.hatch.env"
+    let offset: u64 = 0
+    let local: Option<u64> = .None
+    for line in lower.split("\n") {
+        let start: u64 = 0
+        while start < line.len() {
+            let index = line[start..].find(nested) ?? { break }
+            let hit = start + index
+            start = hit + nested.len()
+            if pws_hatch_env_header(line[start..]) {
+                return .Some(line_column_for_index(text, offset + hit))
+            }
         }
-        mut_offset += line.len() + 1
+        if local.is_none() && line.starts_with("[env") && pws_hatch_env_header(line[4..]) {
+            local = .Some(offset)
+        }
+        offset += line.len() + 1
+    }
+    if local is .Some(index) {
+        return .Some(line_column_for_index(text, index))
     }
     let p3 = lower.find("[tool.hatch]") ?? lower.len()
     if p3 < lower.len() {
         return .Some(line_column_for_index(text, p3))
     }
-    let _ = patterns
     .None
 }
 

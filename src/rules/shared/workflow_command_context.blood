@@ -21,10 +21,8 @@ fn default_directory_for_node(d: YamlDoc, id: yaml.NodeId) -> Option<str> {
 
 fn shell_default_for_node(d: YamlDoc, id: yaml.NodeId) -> Option<YamlValue> {
     let run_section = defaults_run_node(d, id) ?? return .None
-    match d.get(run_section, "shell") {
-        .Some(shell_node) => .Some(d.value(shell_node)),
-        .None => .None
-    }
+    let shell_node = d.get(run_section, "shell") ?? return .None
+    .Some(d.value(shell_node))
 }
 
 pub fn workflow_working_directory(
@@ -103,10 +101,13 @@ pub fn workflow_has_unmodeled_shell(
         return false
     }
     let shell: Option<YamlValue> = match step.node_shell(workflow) {
-        .Some(v) => .Some(v),
-        .None => match shell_default_for_node(workflow.doc, job.node) {
-            .Some(v) => .Some(v),
-            .None => shell_default_for_node(workflow.doc, workflow.root)
+        .Some(.Str(s)) => .Some(.Str(s)),
+        .Some(.Bool(b)) => .Some(.Bool(b)),
+        .Some(.Int(n)) => .Some(.Int(n)),
+        .Some(.Float(n)) => .Some(.Float(n)),
+        _ => match shell_default_for_node(workflow.doc, job.node) {
+            .None | .Some(.Null) => shell_default_for_node(workflow.doc, workflow.root),
+            present => present
         }
     }
     match shell {

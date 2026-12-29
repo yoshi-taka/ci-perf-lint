@@ -120,10 +120,18 @@ fn analyze_portable_tooling_job(job: WorkflowJob) -> PortableToolingAnalysis {
         }
 
         if tool_name.is_none() {
+            let detected = Set.new()
             for words in commands {
                 let tool = if words.len() > 0 { words[0] } else { "" }
                 if portable_tool_name(tool) is .Some(name) {
-                    tool_name = .Some(name)
+                    let _ = detected.insert(name)
+                }
+            }
+            for name in ["Oxlint", "Oxfmt", "Ruff", "Biome", "actionlint", "ShellCheck", "yamllint",
+                "markdownlint", "cspell"]
+            {
+                if detected.contains(name) {
+                    tool_name = .Some(name.clone())
                     tool_step_index = .Some(step_index)
                     break
                 }

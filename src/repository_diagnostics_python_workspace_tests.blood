@@ -1,0 +1,107 @@
+namespace actions_performance_lint
+
+test "Python workspace keeps local aliases and only warns about live escaped configs it checks" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.with_prefix("apl-python-config-links")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = std.r#test.TempDir.path(temp)
+        let root = "$base/repo"
+        std.sys.Fs.make_dir_all("$root/modules/active")?
+        std.sys.Fs.make_dir_all("$root/modules/neutral")?
+        std.sys.Fs.make_dir_all("$root/shared")?
+        std.sys.write_text("$root/pyproject.toml", "[tool.uv.workspace]\nmembers = [\"modules/*\"]\n")?
+        std.sys.write_text("$root/shared/manifest.toml", "[project]\nname = \"active\"\n[tool.black]\nline-length = 90\n")?
+        std.sys.write_text("$root/modules/neutral/pyproject.toml", "[project]\nname = \"neutral\"\n")?
+        std.sys.write_text("$root/shared/nox.py", "import nox\n")?
+        std.sys.write_text("$base/outside.toml", "line-length = 99\n")?
+        std.sys.Fs.symlink("../../shared/manifest.toml", "$root/modules/active/pyproject.toml")?
+        std.sys.Fs.symlink("../../shared/nox.py", "$root/modules/active/noxfile.py")?
+        std.sys.Fs.symlink("../../../outside.toml", "$root/modules/active/ruff.toml")?
+        std.sys.Fs.symlink("../../../missing.toml", "$root/modules/active/.ruff.toml")?
+        std.sys.Fs.symlink("../../../outside.toml", "$root/modules/neutral/ruff.toml")?
+        std.sys.Fs.symlink("../../../outside.toml", "$root/modules/neutral/tox.toml")?
+
+        let scan = RepositoryScanContext.new(root)
+        let discovery = ws_discover_python_project_dirs(scan)
+        assert discovery.paths == [".", "modules/active", "modules/neutral"].to_vec()
+        assert discovery.warnings.len() == 0
+        scan.python_project_dirs = .Some(discovery.paths)
+        let prepared = ws_prepare_python_config_cache(move scan)
+        assert prepared.unowned_paths.contains("modules/active/pyproject.toml")
+        assert prepared.cached_text("modules/active/pyproject.toml").is_some()
+        assert prepared.cached_text("modules/active/noxfile.py").is_some()
+        assert prepared.cached_text("modules/active/ruff.toml").is_none()
+        assert prepared.cached_text("modules/neutral/tox.toml").is_none()
+        assert prepared.python_config_warnings.len() == 1
+        assert prepared.python_config_warnings[0].source == "modules/active/ruff.toml"
+    }
+}
+
+test "Python workspace skips broken manifest and refuses direct reads of escaped configs" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.with_prefix("apl-python-workspace-boundary")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = std.r#test.TempDir.path(temp)
+        let root = "$base/repo"
+        std.sys.Fs.make_dir_all("$root/modules/broken")?
+        std.sys.Fs.make_dir_all("$root/modules/escaped")?
+        std.sys.write_text("$root/pyproject.toml", "[tool.uv.workspace]\nmembers = [\"modules/*\"]\n")?
+        std.sys.write_text("$base/outside.toml", "[project]\nname = \"external\"\n")?
+        std.sys.Fs.symlink("../../../missing.toml", "$root/modules/broken/pyproject.toml")?
+        std.sys.Fs.symlink("../../../outside.toml", "$root/modules/escaped/pyproject.toml")?
+        std.sys.Fs.symlink("../outside.toml", "$root/mypy.ini")?
+        let scan = RepositoryScanContext.new(root)
+        let discovery = ws_discover_python_project_dirs(scan)
+        assert discovery.paths == ["."].to_vec()
+        assert discovery.warnings.len() == 1
+        assert discovery.warnings[0].source == "modules/escaped/pyproject.toml"
+        assert rsc_read_python_text(scan, "mypy.ini").is_none()
+
+        let linked_root = "$base/linked"
+        std.sys.Fs.make_dir_all(linked_root)?
+        std.sys.Fs.symlink("../outside.toml", "$linked_root/pyproject.toml")?
+        let linked_scan = RepositoryScanContext.new(linked_root)
+        let _ = linked_scan.known_paths.insert("pyproject.toml")
+        let prepared = ws_prepare_python_config_cache(move linked_scan)
+        assert prepared.unowned_paths.contains("pyproject.toml")
+        assert !prepared.cached_has("pyproject.toml")
+        assert rsc_read_python_text(prepared, "pyproject.toml").is_none()
+    }
+}
+
+test "Python workspace Hatch location matches complete environment headers" {
+    let text = "[tool.hatch.environments]\n[envstuff]\n[envs.valid]\n"
+    assert pws_hatch_location(text) == .Some((3u64, 1u64))
+}
+
+test "Python workspace uses the first setup.cfg python_requires declaration" {
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert("setup.cfg", "[options]\npython_requires = >=3.12\n[other]\npython_requires = ==3.8.8\n")
+    let _ = scan.text_cache.insert("subproject/setup.cfg", "[options]\n  PYTHON_REQUIRES = ==3.8.8  ; active pin\n[other]\npython_requires = >=3.12\n")
+    assert pws_collect_python_version_signals(scan, ".").len() == 0
+    let evidence = pws_collect_python_version_signals(scan, "subproject")
+    assert evidence.len() == 1
+    assert evidence[0].version_spec == "==3.8.8"
+    assert evidence[0].line == 2
+}
+
+test "Pyramid uses disk directory order and does not include linked children" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.with_prefix("apl-pyramid-order")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = std.r#test.TempDir.path(temp)
+        let app = "$root/service"
+        std.sys.Fs.make_dir_all("$app/tests")?
+        std.sys.Fs.make_dir_all("$app/migrations")?
+        std.sys.Fs.make_dir_all("$app/docs")?
+        std.sys.Fs.symlink("tests", "$app/scripts")?
+        let expected: Vec<str> = Vec.new()
+        for name in cli_directory_names(app) {
+            if name != "scripts" {
+                expected.push(name.clone())
+            }
+        }
+        let scan = RepositoryScanContext.new(root)
+        assert rds_pyramid_unwanted_dirs(scan, "service") == expected
+    }
+}

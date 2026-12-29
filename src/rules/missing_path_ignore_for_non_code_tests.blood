@@ -1,5 +1,13 @@
 namespace actions_performance_lint
 
+test "non-code ignore advice recognizes docs workflows with Unicode whitespace" {
+    let w = parse_workflow(
+        "wf.yml", "",
+        "name: Build\u{00a0}docs\non: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci\n      - run: npm test\n",
+    )?
+    assert check_missing_path_ignore_for_non_code(w).len() == 0
+}
+
 // Mirrors the missing-path-ignore-for-non-code cases in the TS suite.
 
 test "missing-path-ignore-for-non-code flags heavy push workflow without non-code ignores" {

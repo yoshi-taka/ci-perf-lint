@@ -67,6 +67,18 @@ test "restore-keys provide a fallback suggestion" {
     assert check_cache_key_per_run_value(blank_restore)[0].severity == .Warning
 }
 
+test "Unicode whitespace neither hides a dependency path nor supplies a restore key" {
+    let w = prc_wf(
+        "'\u{00a0}node_modules\u{00a0}'",
+        "npm-$${{ github.run_id }}",
+        "          restore-keys: '\u{00a0}'\n",
+    )?
+    let findings = check_cache_key_per_run_value(w)
+    assert findings.len() == 1
+    assert findings[0].severity == .Warning
+    assert findings[0].message.contains("the node_modules cache")
+}
+
 test "non-dependency paths and stable keys are not flagged" {
     assert check_cache_key_per_run_value(prc_wf("dist", "dist-$${{ github.sha }}", "")?).len() == 0
     assert check_cache_key_per_run_value(

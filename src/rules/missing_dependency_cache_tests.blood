@@ -55,3 +55,11 @@ test "missing dependency cache skips release-like workflows and jobs" {
     )?
     assert check_missing_dependency_cache(release).len() == 0
 }
+
+test "dependency cache advice recognizes deployment step names with Unicode whitespace" {
+    let w = parse_workflow(
+        "wf.yml", "",
+        "name: CI\non:\n  pull_request:\n  push:\n    branches: [main]\n    tags: [v*]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n      - run: npm ci\n      - name: Wrap\u{00a0}deploy\n        run: echo value\n",
+    )?
+    assert check_missing_dependency_cache(w).len() == 0
+}

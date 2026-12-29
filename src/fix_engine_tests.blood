@@ -1,0 +1,85 @@
+namespace actions_performance_lint
+
+test "fix engine previews and writes the same deduplicated byte-range edits" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-fix-engine")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let path = "ci.yml"
+        let full_path = "$root/$path"
+        let before = "# 🐔\r\none\r\ntwo\r\nthree\r\n"
+        std.sys.write_text(full_path, before)?
+        let linked_path = "$root/alias.yml"
+        std.sys.Fs.link_os(std.path.OsPath.from_str(full_path), std.path.OsPath.from_str(linked_path))?
+
+        let start = before.find("one") ?? 0
+        let middle = before.find("two") ?? 0
+        let replace = SuggestedEdit { path: path.clone(), start, end: start + 3, replacement: "first" }
+        let insert = SuggestedEdit { path: path.clone(), start: middle, end: middle, replacement: "extra\r\n" }
+        let overlap = SuggestedEdit { path: path.clone(), start: start + 1, end: start + 3, replacement: "skip" }
+        let finding = Diagnostic.new("test-rule", .Warning, path, SourceLocation.new(path, 2, 1), "test finding")
+        finding.edits = [replace.clone(), insert, replace, overlap]
+
+        let preview = apply_suggested_edits([finding.clone()].to_vec(), root, false)?
+        assert preview.applied == 2
+        assert preview.skipped == 1
+        assert preview.changed_files == [path]
+        assert preview.diff == "--- a/ci.yml\n+++ b/ci.yml\n@@ -1,5 +1,6 @@\n # 🐔\r\n-one\r\n+first\r\n+extra\r\n two\r\n three\r\n "
+        assert std.sys.Fs.read_text(full_path)? == before
+
+        let outcome = apply_suggested_edits([finding].to_vec(), root, true)?
+        assert outcome.diff == preview.diff
+        assert std.sys.Fs.read_text(full_path)? == "# 🐔\r\nfirst\r\nextra\r\ntwo\r\nthree\r\n"
+        assert std.sys.Fs.read_text(linked_path)? == "# 🐔\r\nfirst\r\nextra\r\ntwo\r\nthree\r\n"
+    }
+}
+
+test "BOM-prefixed workflows use decoded byte offsets for both preview and writes" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-fix-bom")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let path = "$root/ci.yml"
+        std.sys.write_text(path, "\u{feff}name: café\n")?
+        let text = read_workflow_text(path) ?? ""
+        assert text == "name: café\n"
+        let finding = Diagnostic.new("test-rule", .Warning, "ci.yml", SourceLocation.new("ci.yml", 1, 1), "test finding")
+        finding.edits = [SuggestedEdit { path: "ci.yml", start: 6, end: text.len() - 1, replacement: "ci" }]
+        let preview = apply_suggested_edits([finding.clone()].to_vec(), root, false)?
+        assert std.sys.Fs.read_text(path)? == "\u{feff}name: café\n"
+        let outcome = apply_suggested_edits([finding].to_vec(), root, true)?
+        assert preview.diff == outcome.diff
+        assert std.sys.Fs.read_text(path)? == "name: ci\n"
+    }
+}
+
+test "fix engine cannot replace a file denied by write permissions" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-fix-read-only")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let full_path = "$root/ci.yml"
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(full_path), .CreateNew, 0o444)?
+        let written = try std.sys.Fs.write_all(fd, "before\n")
+        std.sys.Fs.close(move fd)?
+        written?
+
+        // An elevated test runner may be able to open a read-only file for writing.
+        match try std.sys.Fs.open(full_path, .WriteOnly) {
+            .Ok(writable) => {
+                std.sys.Fs.close(move writable)?
+                return
+            }
+            .Err(e) => assert e.kind == .Denied
+        }
+
+        let finding = Diagnostic.new("test-rule", .Warning, "ci.yml", SourceLocation.new("ci.yml", 1, 1), "test finding")
+        finding.edits = [SuggestedEdit { path: "ci.yml", start: 0, end: 6, replacement: "after" }]
+        let result = try apply_suggested_edits([finding].to_vec(), root, true)
+        match result {
+            .Ok(_) => assert false
+            .Err(error) => assert error.message == "EACCES: permission denied, open '$full_path'"
+        }
+        assert std.sys.Fs.read_text(full_path)? == "before\n"
+    }
+}

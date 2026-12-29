@@ -158,6 +158,7 @@ test "MSW Node setupServer import evidence matches oxc" {
     let positives = [
         "import { setupServer } from \"msw/node\"; const server = setupServer();",
         "import { setupServer as createServer } from \"msw/node\"; createServer();",
+        "import { setupServer as createServer } from \"msw/node\" with { mode: \"node\" }; createServer();",
         "import * as msw from \"msw/node\"; msw.setupServer();"
     ]
     for source in positives {
@@ -171,6 +172,8 @@ test "MSW Node setupServer import evidence matches oxc" {
         "// import { setupServer } from \"msw/node\";",
         "const example = 'import { setupServer } from \"msw/node\";';",
         "import { somethingElse } from \"msw/node\";",
+        "import { \"setupServer\" as createServer } from \"msw/node\";",
+        "import { setupServer } from \"msw/node\" with { mode: 42 };",
         "const { setupServer } = require(\"msw/node\");",
         "import { setupServer } from \"msw/node\"; syntax error !",
         "export { setupServer } from \"msw/node\";",
@@ -219,6 +222,8 @@ test "Testcontainers Node fixed startup sleeps match TypeScript fixtures" {
     let start = spt_tc_start()
     let positive: Vec<(str, str, u64)> = Vec.new()
     positive.push(("basic.ts", spt_tc_source("${start}\nawait delay(5000);".clone(), imports), 5000))
+    positive.push(("exponent.ts", spt_tc_source("${start}\nawait delay(1.25e+3);".clone(), imports), 1250))
+    positive.push(("hex.ts", spt_tc_source("${start}\nawait delay(0x3e8);".clone(), imports), 1000))
     positive.push(("alias.ts", spt_tc_source(
         "await new Container(\"redis:7\").start(); await sleep(1);",
         imports.replace("GenericContainer", "GenericContainer as Container").replace("as delay", "as sleep"),
@@ -259,6 +264,7 @@ test "Testcontainers Node fixed startup sleeps match TypeScript fixtures" {
     negative.push(("zero.ts", spt_tc_source("${start} await delay(0);".clone(), imports)))
     negative.push(("negative.ts", spt_tc_source("${start} await delay(-1);".clone(), imports)))
     negative.push(("fraction.ts", spt_tc_source("${start} await delay(0.5);".clone(), imports)))
+    negative.push(("bigint.ts", spt_tc_source("${start} await delay(1000n);".clone(), imports)))
     negative.push(("unsafe.ts", spt_tc_source("${start} await delay(9007199254740992);".clone(), imports)))
     negative.push(("dynamic.ts", spt_tc_source("${start} await delay(timeout);".clone(), imports)))
     negative.push(("string-duration.ts", spt_tc_source("${start} await delay(\"5000\");".clone(), imports)))

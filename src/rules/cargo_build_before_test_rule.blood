@@ -1,8 +1,6 @@
 namespace actions_performance_lint
 
-// Port of src/rules/cargo-build-before-test.ts. JSON.stringify keys are
-// approximated with unit-separator joined text; the `if:` comparison uses the
-// scalar condition string.
+// Compare structured arguments and environment values without delimiter collisions.
 
 pub fn cargo_build_before_test_meta() -> RuleMeta {
     RuleMeta.new(
@@ -128,7 +126,7 @@ fn cbt_cargo_conditions(step: WorkflowStep, verb: str) -> Option<str> {
         i += 1
     }
     flags.sort()
-    .Some("$directory\n$profile\n${wa_join(flags, "\n")}")
+    .Some("[${json_str(directory)},${json_str(profile)},${command_arguments_key(flags)}]")
 }
 
 fn cbt_is_verbose_short(word: str) -> bool {
@@ -158,25 +156,6 @@ fn cbt_alias(key: str) -> str {
     key.clone()
 }
 
-fn cbt_env_value_text(value: YamlValue) -> str {
-    match value {
-        .Str(s) => s.clone(),
-        .Int(n) => "$n",
-        .Float(f) => "$f",
-        .Bool(b) => if b { "true" } else { "false" },
-        _ => ""
-    }
-}
-
-fn cbt_env_key(env: Map<str, YamlValue>) -> str {
-    let entries: Vec<str> = Vec.new()
-    env.for_each { key, value =>
-        entries.push("${key}=${cbt_env_value_text(value)}")
-    }
-    entries.sort()
-    wa_join(entries, ",")
-}
-
 fn cbt_same_execution_context(
     workflow: WorkflowDocument,
     job: WorkflowJob,
@@ -188,8 +167,8 @@ fn cbt_same_execution_context(
     if a_dir.contains("$${{") || b_dir.contains("$${{") {
         return false
     }
-    let a_env = cbt_env_key(workflow_step_env(workflow, job, a))
-    let b_env = cbt_env_key(workflow_step_env(workflow, job, b))
+    let a_env = command_environment_key(workflow_step_env(workflow, job, a))
+    let b_env = command_environment_key(workflow_step_env(workflow, job, b))
     tu_normalize(a_dir) == tu_normalize(b_dir) && a_env == b_env && a.if_cond == b.if_cond
 }
 

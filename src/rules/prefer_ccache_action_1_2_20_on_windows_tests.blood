@@ -1,5 +1,11 @@
 namespace actions_performance_lint
 
+test "ccache guards compare the runner OS itself regardless of spacing" {
+    assert if_excludes_windows("runner.os!='Windows'")
+    assert if_excludes_windows("matrix.foobar && runner.OS  ==   'macOS'")
+    assert !if_excludes_windows("runner.os == 'Windows' && matrix.flavor == 'Linux'")
+}
+
 test "old ccache-action on windows is flagged" {
     let w = parse_workflow(
         "wf.yml",

@@ -1,0 +1,386 @@
+namespace actions_performance_lint
+
+// Bounded Cargo TOML subset. Keep quoted tokens intact so dots, brackets, and
+// hashes in strings are never mistaken for TOML punctuation.
+
+struct CsTomlToken {
+    text: str
+    quoted: bool
+    value: Option<str>
+}
+
+fn cs_toml_word(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        || b == 95 || b == 45
+}
+
+fn cs_toml_string(text: str, start: u64) -> Option<(CsTomlToken, u64)> {
+    let quote = text.byte(start)
+    let triple = start + 2 < text.len()
+        && text.byte(start + 1) == quote && text.byte(start + 2) == quote
+    let width: u64 = if triple { 3 } else { 1 }
+    let i = start + width
+    while i < text.len() {
+        let b = text.byte(i)
+        if quote == 34 && b == 92 {
+            i += 2
+            continue
+        }
+        if !triple && (b == 10 || b == 13) {
+            return .None
+        }
+        if b == quote && (!triple || (i + 2 < text.len()
+            && text.byte(i + 1) == quote && text.byte(i + 2) == quote))
+        {
+            let end = i + width
+            let raw = text[start..end].clone()
+            let value: Option<str> = if triple {
+                .None
+            } else if quote == 39 {
+                .Some(text[start + 1..i].clone())
+            } else {
+                let parsed = std.json.Value.parse(raw) ?? .Null
+                source_config_is_str(parsed)
+            }
+            return .Some((CsTomlToken { text: raw, quoted: true, value }, end))
+        }
+        i += 1
+    }
+    .None
+}
+
+fn cs_toml_tokens(text: str) -> Option<Vec<CsTomlToken>> {
+    let tokens: Vec<CsTomlToken> = Vec.new()
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 35 {
+            while i < text.len() && text.byte(i) != 10 { i += 1 }
+            continue
+        }
+        if b == 32 || b == 9 || b == 13 || b == 11 || b == 12 {
+            i += 1
+            continue
+        }
+        if b == 34 || b == 39 {
+            let (token, end) = cs_toml_string(text, i)?
+            tokens.push(token)
+            i = end
+        } else {
+            let start = i
+            if cs_toml_word(b) {
+                while i < text.len() && cs_toml_word(text.byte(i)) { i += 1 }
+            } else {
+                i += utf8_width(b)
+            }
+            tokens.push(CsTomlToken {
+                text: text[start..i].clone(), quoted: false, value: .None,
+            })
+        }
+        if tokens.len() > 50000 {
+            return .None
+        }
+    }
+    .Some(tokens)
+}
+
+fn cs_toml_key(tokens: Vec<CsTomlToken>) -> Option<Vec<str>> {
+    if tokens.len() == 0 || tokens.len() % 2 == 0 {
+        return .None
+    }
+    let names: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < tokens.len() {
+        let token = tokens[i]
+        if i % 2 == 1 {
+            if token.text != "." { return .None }
+        } else {
+            let name = if token.quoted {
+                token.value.clone() ?? return .None
+            } else {
+                if !cs_toml_word(token.text.byte(0)) { return .None }
+                token.text.clone()
+            }
+            if name.contains("\0") { return .None }
+            names.push(name)
+        }
+        i += 1
+    }
+    .Some(names)
+}
+
+fn cs_toml_token_at(tokens: Vec<CsTomlToken>, index: u64) -> str {
+    if index < tokens.len() { tokens[index].text.clone() } else { "" }
+}
+
+fn cs_toml_key_at(names: Vec<str>, index: u64) -> str {
+    if index < names.len() { names[index].clone() } else { "" }
+}
+
+fn cs_toml_scalar(tokens: Vec<CsTomlToken>) -> Option<str> {
+    if tokens.len() == 1 { tokens[0].value.clone() } else { .None }
+}
+
+fn cs_toml_without_linebreaks(tokens: Vec<CsTomlToken>) -> Vec<CsTomlToken> {
+    let result: Vec<CsTomlToken> = Vec.new()
+    for token in tokens {
+        if token.text != "\n" {
+            result.push(token.clone())
+        }
+    }
+    result
+}
+
+fn cs_toml_string_array(input: Vec<CsTomlToken>) -> Option<Vec<str>> {
+    let tokens = cs_toml_without_linebreaks(input)
+    if tokens.len() < 2 || tokens[0].text != "[" || tokens[tokens.len() - 1].text != "]" {
+        return .None
+    }
+    let values: Vec<str> = Vec.new()
+    let i: u64 = 1
+    while i < tokens.len() - 1 {
+        let value = tokens[i].value.clone()?
+        if i + 1 < tokens.len() - 1 && tokens[i + 1].text != "," {
+            return .None
+        }
+        values.push(value)
+        if values.len() > 512 { return .None }
+        i += 2
+    }
+    .Some(values)
+}
+
+fn cs_toml_inline_fields(value: Vec<CsTomlToken>) -> Option<Map<str, Vec<CsTomlToken>>> {
+    if value.len() < 2 || value[0].text != "{" || value[value.len() - 1].text != "}" {
+        return .None
+    }
+    let fields: Map<str, Vec<CsTomlToken>> = Map.new()
+    let start: u64 = 1
+    let depth: i64 = 0
+    let i: u64 = 1
+    while i < value.len() {
+        let token = value[i].text
+        let last = i == value.len() - 1
+        if token == "[" || token == "{" {
+            depth += 1
+        } else if (token == "]" || token == "}") && !last {
+            depth -= 1
+        }
+        if last || (token == "," && depth == 0) {
+            let field = cs_toml_without_linebreaks(value.slice(start, i))
+            if field.len() > 0 {
+                let equals: u64 = 0
+                while equals < field.len() && field[equals].text != "=" { equals += 1 }
+                if equals == field.len() { return .None }
+                let key = cs_toml_key(field.slice(0, equals))?
+                if key.len() != 1 || fields.contains(key[0].clone()) { return .None }
+                let _ = fields.insert(key[0].clone(), field.slice(equals + 1, field.len()))
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    .Some(fields)
+}
+
+fn cs_toml_audit_name(name: str) -> bool {
+    name == "cargo-shear" || name == "shear" || name == "cargo-machete" || name == "machete"
+}
+
+fn cs_toml_dep_table(name: str) -> bool {
+    name == "dependencies" || name == "dev-dependencies" || name == "build-dependencies"
+}
+
+fn cs_toml_apply_value(
+    mut result: CsMeta,
+    mut workspace_deps: Map<str, Option<str>>,
+    full: Vec<str>,
+    value: Vec<CsTomlToken>,
+) -> Option<bool> {
+    let root = full[0].clone()
+    let key = cs_toml_key_at(full, 1)
+    let subkey = cs_toml_key_at(full, 2)
+    if root == "package" || root == "workspace" {
+        if full.len() == 1 { return .None }
+        if key == "metadata" {
+            if full.len() == 2 { return .None }
+            if cs_toml_audit_name(subkey) {
+                if full.len() == 3 && cs_toml_token_at(value, 0) != "{" { return .None }
+                if root == "package" {
+                    result.package_audit_config = true
+                } else {
+                    result.workspace_audit_config = true
+                }
+            }
+        }
+        if root == "workspace" && (key == "members" || key == "exclude") {
+            if full.len() != 2 { return .None }
+            let items = cs_toml_string_array(value)?
+            result.has_workspace = true
+            if key == "members" {
+                result.members = items
+            } else {
+                result.exclude = items
+            }
+            return .Some(true)
+        }
+        if root == "package" && key == "workspace" {
+            if full.len() != 2 { return .None }
+            result.package_workspace = .Some(cs_toml_scalar(value)?)
+            return .Some(true)
+        }
+    }
+    let workspace = root == "workspace" && key == "dependencies"
+    let alias_index: u64 = if workspace {
+        2
+    } else if cs_toml_dep_table(root) {
+        1
+    } else if root == "target" && cs_toml_dep_table(subkey) {
+        3
+    } else {
+        return .Some(true)
+    }
+    let alias = cs_toml_key_at(full, alias_index)
+    if alias == "" { return .None }
+    result.has_dependencies = true
+    if workspace && !workspace_deps.contains(alias.clone()) {
+        let _ = workspace_deps.insert(alias.clone(), .None)
+    }
+    let field = cs_toml_key_at(full, alias_index + 1)
+    if (field == "path" || field == "workspace") && full.len() != alias_index + 2 {
+        return .None
+    }
+    let path_value: Option<Vec<CsTomlToken>> = .None
+    let inherited: Option<Vec<CsTomlToken>> = .None
+    if field == "" {
+        if cs_toml_token_at(value, 0) == "{" {
+            let fields = cs_toml_inline_fields(value)?
+            path_value = fields.get_cloned("path")
+            inherited = fields.get_cloned("workspace")
+        } else if cs_toml_scalar(value).is_none() {
+            return .None
+        }
+    } else if field == "path" {
+        path_value = .Some(value.clone())
+    } else if field == "workspace" {
+        inherited = .Some(value.clone())
+    }
+    match path_value {
+        .Some(tokens) => {
+            let path = cs_toml_scalar(tokens)?
+            if workspace {
+                let _ = workspace_deps.insert(alias.clone(), .Some(path))
+            } else {
+                result.dependency_paths.push(path)
+            }
+        }
+        .None => {}
+    }
+    match inherited {
+        .Some(tokens) => {
+            if tokens.len() != 1 || tokens[0].text != "true" { return .None }
+            result.inherited_dependencies.push(alias)
+        }
+        .None => {}
+    }
+    .Some(true)
+}
+
+fn cs_meta_parse(text: str) -> Option<CsMeta> {
+    if text.len() > 262144 { return .None }
+    let input = cs_toml_tokens(text)?
+    let result = CsMeta {
+        has_package: false, has_workspace: false, members: Vec.new(), exclude: Vec.new(),
+        package_workspace: .None, dependency_paths: Vec.new(), inherited_dependencies: Vec.new(),
+        workspace_dependencies: Vec.new(), has_dependencies: false, package_audit_config: false,
+        workspace_audit_config: false,
+    }
+    let workspace_deps: Map<str, Option<str>> = Map.new()
+    let tables: Set<str> = Set.new()
+    let seen: Set<str> = Set.new()
+    let table: Vec<str> = Vec.new()
+    let array_table = false
+    let i: u64 = 0
+    while i < input.len() {
+        if input[i].text == "\n" {
+            i += 1
+            continue
+        }
+        if input[i].text == "[" {
+            array_table = cs_toml_token_at(input, i + 1) == "["
+            i += if array_table { 2 } else { 1 }
+            let start = i
+            while i < input.len() && input[i].text != "]" && input[i].text != "\n" {
+                i += 1
+            }
+            table = cs_toml_key(input.slice(start, i))?
+            if cs_toml_token_at(input, i) != "]" { return .None }
+            i += 1
+            if array_table {
+                if cs_toml_token_at(input, i) != "]" { return .None }
+                i += 1
+            } else {
+                let key = cs_join(table, "\0")
+                if tables.contains(key.clone()) { return .None }
+                let _ = tables.insert(key)
+            }
+            if i < input.len() && input[i].text != "\n" { return .None }
+            let root = table[0].clone()
+            let key = cs_toml_key_at(table, 1)
+            if root == "workspace" {
+                if array_table || key == "members" || key == "exclude" { return .None }
+                result.has_workspace = true
+            }
+            if root == "package" {
+                if key == "workspace" { return .None }
+                if table.len() == 1 {
+                    if array_table { return .None }
+                    result.has_package = true
+                }
+            }
+            if (root == "package" || root == "workspace") && key == "metadata"
+                && cs_toml_audit_name(cs_toml_key_at(table, 2))
+            {
+                if array_table { return .None }
+                if root == "package" {
+                    result.package_audit_config = true
+                } else {
+                    result.workspace_audit_config = true
+                }
+            }
+            continue
+        }
+
+        let start = i
+        while i < input.len() && input[i].text != "=" && input[i].text != "\n" { i += 1 }
+        let names = cs_toml_key(input.slice(start, i))?
+        if cs_toml_token_at(input, i) != "=" { return .None }
+        i += 1
+        let value_start = i
+        let nesting: Vec<str> = Vec.new()
+        while i < input.len() {
+            let token = input[i].text
+            if token == "\n" && nesting.len() == 0 { break }
+            if token == "[" || token == "{" {
+                nesting.push(token.clone())
+            } else if token == "]" || token == "}" {
+                let expected = if token == "]" { "[" } else { "{" }
+                if (nesting.pop() ?? "") != expected { return .None }
+            }
+            i += 1
+        }
+        if nesting.len() > 0 { return .None }
+        if array_table { continue }
+        let full = table.clone()
+        for name in names { full.push(name.clone()) }
+        let id = cs_join(full, "\0")
+        if seen.contains(id.clone()) { return .None }
+        let _ = seen.insert(id)
+        let _ = cs_toml_apply_value(mut result, mut workspace_deps, full, input.slice(value_start, i))?
+    }
+    for alias in workspace_deps.keys() {
+        let path = workspace_deps.get_cloned(alias.clone()) ?? .None
+        result.workspace_dependencies.push((alias.clone(), path))
+    }
+    if result.has_package || result.has_workspace { .Some(result) } else { .None }
+}

@@ -341,6 +341,41 @@ fn rd_parallel_in_properties(scan: RepositoryScanContext, root: str) -> str {
     }
 }
 
+fn rd_other_ci_commands(scan: RepositoryScanContext) -> Vec<CxStep> {
+    let entries: Vec<CxStep> = Vec.new()
+    for doc in scan.gitlab_docs { entries.append_move(cx_gitlab_steps(doc)) }
+    for doc in scan.buildkite_docs { entries.append_move(cx_buildkite_steps(doc)) }
+    for doc in scan.circleci_docs { entries.append_move(cx_circleci_steps(doc)) }
+    entries
+}
+
+fn rd_has_gradle_orb(scan: RepositoryScanContext) -> bool {
+    for doc in scan.circleci_docs {
+        if !cx_circleci_gradle_orb_invocations(doc).is_empty() { return true }
+    }
+    false
+}
+
+fn rd_gradle_parallel_roots(
+    scan: RepositoryScanContext,
+    commands: Vec<GradleCommand>,
+    mut untuned: Vec<str>,
+    mut visible: bool,
+) {
+    for command in commands {
+        if !command.lifecycle { continue }
+        let root = find_gradle_build_root(scan, command.directory) ?? continue
+        visible = true
+        if command.parallel_configured || command.user_home_unknown { continue }
+        if command.user_home is .Some(home) {
+            if rd_parallel_in_properties(scan, home) != "absent" { continue }
+        }
+        if !untuned.contains(root.clone()) && rd_parallel_in_properties(scan, root) == "absent" {
+            untuned.push(root)
+        }
+    }
+}
+
 pub fn collect_gradle_parallel_not_enabled(
     context: RuleContext,
     workflows: Vec<WorkflowDocument>,
@@ -350,43 +385,28 @@ pub fn collect_gradle_parallel_not_enabled(
     }
     let .Some(scan) = context.scan_context else { return Vec.new() }
     let untuned: Vec<str> = Vec.new()
-    let visible: Vec<str> = Vec.new()
+    let visible = false
     for workflow in workflows {
         for job in workflow.jobs {
             for step in job.steps {
                 let env = workflow_step_env(workflow, job, step)
                 let cwd = workflow_working_directory(workflow, job, step)
-                for command in collect_gradle_commands(step.run ?? "", env, .Some(cwd)) {
-                    if !command.lifecycle {
-                        continue
-                    }
-                    let root = match find_gradle_build_root(scan, command.directory) {
-                        .Some(r) => r,
-                        .None => continue
-                    }
-                    if !visible.contains(root.clone()) {
-                        visible.push(root.clone())
-                    }
-                    if command.parallel_configured {
-                        continue
-                    }
-                    // user_home set: if gradle.properties there is not absent, skip.
-                    let home_prop = match command.user_home.clone() {
-                        .Some(home) => rd_parallel_in_properties(scan, home),
-                        .None => "absent"
-                    };
-                    if home_prop != "absent" {
-                        continue
-                    }
-                    if rd_parallel_in_properties(scan, root) == "absent"
-                        && !untuned.contains(root.clone())
-                    {
-                        untuned.push(root)
-                    }
-                }
+                let commands = collect_gradle_commands(step.run ?? "", env, .Some(cwd))
+                rd_gradle_parallel_roots(scan, commands, mut untuned, mut visible)
             }
         }
     }
+    for entry in rd_other_ci_commands(scan) {
+        let commands = collect_gradle_commands(entry.text, Map.new(), entry.working_directory)
+        rd_gradle_parallel_roots(scan, commands, mut untuned, mut visible)
+    }
+    let inferred = !visible && rd_has_gradle_orb(scan)
+    if inferred {
+        if find_gradle_build_root(scan, .Some(".")) is .Some(root) {
+            if rd_parallel_in_properties(scan, root) == "absent" { untuned.push(root.clone()) }
+        }
+    }
+    untuned.sort()
     let findings = Vec.new()
     let meta = rd_gradle_parallel_not_enabled_meta()
     for root in untuned.clone() {
@@ -407,6 +427,13 @@ pub fn collect_gradle_parallel_not_enabled(
             .None,
             .None,
         )
+        if inferred {
+            diagnostic.confidence = .Medium
+            diagnostic.message = "Gradle parallel build is not enabled for a likely multi-project build inferred from CircleCI Gradle orb usage."
+            diagnostic.why.push(" The CircleCI Gradle orb may already pass `--parallel` or configure a Gradle user home; verify the orb implementation before changing repository settings.")
+            diagnostic.suggestion = "Check the orb source or documentation first. If it does not enable parallel execution, add org.gradle.parallel=true to gradle.properties and verify parallel safety before enabling."
+            diagnostic.ai_handoff = "Review the CircleCI Gradle orb configuration and $location_path. The orb may already pass `--parallel` or configure a Gradle user home; verify that before adding org.gradle.parallel=true. If it does not, add the property and test shared mutable state across modules."
+        }
         findings.push(diagnostic)
     }
     findings
@@ -446,51 +473,45 @@ pub fn collect_gradle_build_cache_not_configured_with_cache(
         return Vec.new()
     }
     let .Some(scan) = context.scan_context else { return Vec.new() }
-    // If any workflow command visibly invokes Gradle, the workflow rule handles it.
+    // Visible commands and orb invocations are handled by the workflow rule.
+    if rd_has_gradle_orb(scan) { return Vec.new() }
+    let texts: Vec<str> = Vec.new()
     for workflow in workflows {
         for job in workflow.jobs {
             for step in job.steps {
-                let env = workflow_step_env(workflow, job, step)
+                let text = step.run ?? continue
                 let cwd = workflow_working_directory(workflow, job, step)
-                if collect_gradle_commands(step.run ?? "", env, .Some(cwd)).len() > 0 {
+                if !collect_gradle_commands(text, Map.new(), .Some(cwd)).is_empty() {
                     return Vec.new()
                 }
+                texts.push(text.clone())
             }
         }
     }
+    for entry in rd_other_ci_commands(scan) {
+        if !collect_gradle_commands(entry.text, Map.new(), entry.working_directory).is_empty() {
+            return Vec.new()
+        }
+        texts.push(entry.text.clone())
+    }
     let roots: Vec<str> = Vec.new()
-    for workflow in workflows {
-        for job in workflow.jobs {
-            for step in job.steps {
-                for words in shell_commands(step.run ?? "") {
-                    let .Some(candidate) = rd_script_candidate(words) else { continue }
-                    if candidate.contains("$") || candidate.starts_with("/") {
-                        continue
-                    }
-                    if !scan.cached_has(candidate) {
-                        continue
-                    }
-                    let script = scan.lazy_text_read_cached_view(mut cache, candidate) ?? ""
-                    if script.len() == 0 {
-                        continue
-                    }
-                    let commands = collect_gradle_commands(script, Map.new(), .Some("."))
-                    if commands.len() == 0 && ascii_lower(script).contains("gradlew") {
-                        if !roots.contains(".") {
-                            roots.push(".")
-                        }
-                    }
-                    for command in commands {
-                        match find_gradle_build_root(scan, command.directory) {
-                            .Some(r) => {
-                                if !roots.contains(r.clone()) {
-                                    roots.push(r)
-                                }
-                            }
-                            .None => {}
-                        }
-                    }
+    for text in texts {
+        for words in shell_commands(text) {
+            let candidate = rd_script_candidate(words) ?? continue
+            if candidate.contains("$") || candidate.starts_with("/") { continue }
+            let path = mbc_posix_normalize(candidate)
+            if path == ".." || path.starts_with("../") || !scan.cached_has(path) { continue }
+            let script = scan.lazy_text_read_cached_view(mut cache, path) ?? continue
+            let commands = collect_gradle_commands(script, Map.new(), .Some("."))
+            if commands.is_empty() {
+                let lower = ascii_lower(script)
+                if (wa_has_word(lower, "gradle") || wa_has_word(lower, "gradlew")) && !roots.contains(".") {
+                    roots.push(".")
                 }
+            }
+            for command in commands {
+                let root = find_gradle_build_root(scan, command.directory) ?? continue
+                if !roots.contains(root.clone()) { roots.push(root) }
             }
         }
     }
@@ -5619,7 +5640,7 @@ fn rd_cdk_scripts(pkg: YamlValue) -> Vec<(str, str)> {
 fn rd_cdk_dev_script_name(name: str) -> bool {
     let lower = ascii_lower(name).replace(":", "_").replace("-", "_")
     for token in lower.split("_") {
-        let t = token.trim().clone()
+        let t = token
         if t == "dev" || t == "development" || t == "sandbox" || t == "preview" {
             return true
         }
@@ -5689,7 +5710,7 @@ pub fn collect_prefer_cdk_express_mode_in_development(context: RuleContext) -> V
     let ai = if needs_upgrade {
         "Review package.json development script(s) $script_list. Their CDK deploy, destroy, or bootstrap command(s) target a development context but omit --express. First bump the aws-cdk CLI to 2.1138.0 or later (currently $version_label), then add --express. Do not apply express mode to production or release scripts.".clone()
     } else {
-        "Review package.json development script(s) $script_list. Their CDK deploy, destroy, or bootstrap command(s) target a development context but omit --express. Add --express. Do not apply express mode to production or release scripts.".clone()
+        "Review package.json development script(s) $script_list. Their CDK deploy, destroy, or bootstrap command(s) target a development context but omit --express. add --express. Do not apply express mode to production or release scripts.".clone()
     }
     let meta = RuleMeta.new(
         "prefer-cdk-express-mode-in-development",
@@ -9311,6 +9332,117 @@ fn rd_gradle_scripts_for_rules(scan: RepositoryScanContext, kinds: Vec<str>) -> 
     out
 }
 
+fn rd_gradle_formatter_skip_space(text: str, start: u64) -> u64 {
+    let pos = start
+    while pos < text.len() && rd_gradle_is_space_byte(text.byte(pos)) {
+        pos += 1
+    }
+    pos
+}
+
+fn rd_gradle_formatter_quote_end(text: str, start: u64) -> Option<u64> {
+    let quote = text.byte(start)
+    let pos = start + 1
+    while pos < text.len() {
+        let byte = text.byte(pos)
+        if byte == quote {
+            return .Some(pos + 1)
+        }
+        pos += if byte == 92 { 2 } else { 1 }
+    }
+    .None
+}
+
+fn rd_gradle_formatter_target_end(text: str, start: u64, word_end: u64) -> Option<u64> {
+    if word_end > start + 7 && starts_with_at(text, start, "compile") {
+        let initial = text.byte(start + 7)
+        if initial >= 65 && initial <= 90 {
+            return .Some(word_end)
+        }
+    }
+    if word_end != start + 5 || !starts_with_at(text, start, "tasks.named") {
+        return .None
+    }
+    let open = rd_gradle_formatter_skip_space(text, start + "tasks.named".len())
+    if !starts_with_at(text, open, "(") { return .None }
+    let name_start = rd_gradle_formatter_skip_space(text, open + 1)
+    if !starts_with_at(text, name_start, "'") && !starts_with_at(text, name_start, "\"") {
+        return .None
+    }
+    let name_end = rd_gradle_formatter_quote_end(text, name_start)?
+    let name = text[name_start + 1..name_end - 1]
+    if !name.contains("compile") && !name.contains("Compile") { return .None }
+    let close = rd_gradle_formatter_skip_space(text, name_end)
+    if starts_with_at(text, close, ")") { .Some(close + 1) } else { .None }
+}
+
+fn rd_gradle_formatter_depends_on_apply(text: str, start: u64) -> bool {
+    if !starts_with_at(text, start, "dependsOn") { return false }
+    let argument = rd_gradle_formatter_skip_space(text, start + "dependsOn".len())
+    let literal = if starts_with_at(text, argument, "(") {
+        rd_gradle_formatter_skip_space(text, argument + 1)
+    } else {
+        argument
+    }
+    starts_with_at(text, literal, "'spotlessApply'")
+        || starts_with_at(text, literal, "\"spotlessApply\"")
+}
+
+fn rd_gradle_formatter_block_applies(text: str, open: u64) -> bool {
+    let pos = open + 1
+    let depth: u64 = 1
+    let previous: u8 = 123
+    // As in the TypeScript collector, look for nearby configuration. Stop at
+    // the closing brace so a later task's dependency cannot match this task.
+    while pos < text.len() && pos - open <= 400 {
+        let byte = text.byte(pos)
+        if byte == 39 || byte == 34 {
+            pos = rd_gradle_formatter_quote_end(text, pos) ?? return false
+        } else {
+            if byte == 123 {
+                depth += 1
+            } else if byte == 125 {
+                depth -= 1
+                if depth == 0 { return false }
+            } else if depth == 1 && previous != 46 && !rd_gradle_is_word_byte(text.byte(pos - 1))
+                && rd_gradle_formatter_depends_on_apply(text, pos)
+            {
+                return true
+            }
+            pos += 1
+        }
+        if !rd_gradle_is_space_byte(byte) { previous = byte }
+    }
+    false
+}
+
+fn rd_gradle_formatter_hook_offsets(text: str) -> Vec<u64> {
+    let offsets: Vec<u64> = Vec.new()
+    let pos: u64 = 0
+    while pos < text.len() {
+        let byte = text.byte(pos)
+        if byte == 39 || byte == 34 {
+            pos = rd_gradle_formatter_quote_end(text, pos) ?? break
+            continue
+        }
+        if !rd_gradle_is_word_byte(byte) {
+            pos += 1
+            continue
+        }
+        let start = pos
+        while pos < text.len() && rd_gradle_is_word_byte(text.byte(pos)) { pos += 1 }
+        let target_end = rd_gradle_formatter_target_end(text, start, pos) ?? continue
+        let operator = rd_gradle_formatter_skip_space(text, target_end)
+        let applies = if starts_with_at(text, operator, ".") {
+            rd_gradle_formatter_depends_on_apply(text, rd_gradle_formatter_skip_space(text, operator + 1))
+        } else {
+            starts_with_at(text, operator, "{") && rd_gradle_formatter_block_applies(text, operator)
+        }
+        if applies { offsets.push(start) }
+    }
+    offsets
+}
+
 pub fn collect_gradle_formatter_apply_in_compile(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
@@ -9320,40 +9452,26 @@ pub fn collect_gradle_formatter_apply_in_compile(context: RuleContext) -> Vec<Di
         .High,
         "docs/rules/gradle-formatter-apply-in-compile.md",
     )
-    let mut_kinds: Vec<str> = Vec.new()
-    mut_kinds.push("build")
-    for script in rd_gradle_scripts_for_rules(scan, mut_kinds) {
+    for script in rd_gradle_scripts_for_rules(scan, ["build"].to_vec()) {
         let text = scan.cached_text(script) ?? continue
         let stripped = rd_strip_gradle_comments(text)
-        let pos: u64 = 0
-        while pos < stripped.len() {
-            let rel = stripped[pos..].find("spotlessApply") ?? stripped.len()
-            if rel >= stripped.len() {
-                break
-            }
-            let idx = pos + rel
-            let low = if idx > 260 { idx - 260 } else { 0 }
-            let before = ascii_lower(stripped[low..idx].clone())
-            if before.contains("compile") && before.contains("dependson") {
-                let (line, _) = line_column_for_index(stripped, idx)
-                let diagnostic = rd_build_diagnostic(
-                    context,
-                    meta,
-                    script,
-                    "Gradle compile task depends on spotlessApply in $script.".clone(),
-                    "Running a formatter while compiling mutates source files as part of the build. That can invalidate build-cache entries, make parallel compile tasks race on writes, and leave the CI workspace different from the checked-in revision.",
-                    "Use `spotlessCheck` in CI and run `spotlessApply` locally or in a dedicated formatting job. If the hook is intentional, document why the build must rewrite sources.",
-                    "Compare compile time, build-cache hits, and source-tree diffs before and after removing spotlessApply from the compile task.",
-                    "Review $script. Remove spotlessApply from the compile task dependency and use spotlessCheck in CI, or move formatting to a separate job. Verify that compilation no longer rewrites tracked files.".clone(),
-                    58,
-                    .None,
-                    .None,
-                )
-                diagnostic.location.line = line
-                findings.push(diagnostic)
-                break
-            }
-            pos = idx + "spotlessApply".len()
+        for offset in rd_gradle_formatter_hook_offsets(stripped) {
+            let (line, _) = line_column_for_index(stripped, offset)
+            let diagnostic = rd_build_diagnostic(
+                context,
+                meta,
+                script,
+                "Gradle compile task depends on spotlessApply in $script.".clone(),
+                "Running a formatter while compiling mutates source files as part of the build. That can invalidate build-cache entries, make parallel compile tasks race on writes, and leave the CI workspace different from the checked-in revision.",
+                "Use `spotlessCheck` in CI and run `spotlessApply` locally or in a dedicated formatting job. If the hook is intentional, document why the build must rewrite sources.",
+                "Compare compile time, build-cache hits, and source-tree diffs before and after removing spotlessApply from the compile task.",
+                "Review $script. Remove spotlessApply from the compile task dependency and use spotlessCheck in CI, or move formatting to a separate job. Verify that compilation no longer rewrites tracked files.".clone(),
+                58,
+                .None,
+                .None,
+            )
+            diagnostic.location.line = line
+            findings.push(diagnostic)
         }
     }
     findings
@@ -9963,10 +10081,11 @@ pub fn collect_docker_cache_copy_path_mismatch(context: RuleContext) -> Vec<Diag
             let base = if slash < source.len() { source[slash + 1..].clone() } else { source.clone() }
             let alt_base = rd_docker_alt_gradle_name(base)
             if alt_base.len() == 0 { continue }
-            if scan.cached_has(source) { continue }
+            if scan.cached_has(mbc_posix_join(target.context, source)) { continue }
             let dir = if slash < source.len() { source[..slash].clone() } else { "." }
-            let alt_path = if dir == "." { alt_base.clone() } else { "${dir}/${alt_base}" }
-            if !scan.cached_has(alt_path) { continue }
+            let alt_path = mbc_posix_join(dir, alt_base)
+            if !scan.cached_has(mbc_posix_join(target.context, alt_path)) { continue }
+            let dockerfile = scan.resolve(path)
             let diagnostic = rd_build_diagnostic(
                 context,
                 meta,
@@ -9975,7 +10094,7 @@ pub fn collect_docker_cache_copy_path_mismatch(context: RuleContext) -> Vec<Diag
                 "The Dockerfile COPY instruction references a build configuration file that does not exist at the expected path. If this file is used to prime a dependency or build cache layer, the cache layer may not work as intended because the wrong filename will be copied.",
                 "Update the COPY path to match the actual file: $alt_path.".clone(),
                 "Verify the Docker build cache layer is being reused by rebuilding after a clean cache and checking buildkit cache hits.",
-                "Review the COPY instruction at ${path}:${ins.start_line}. The file $source does not exist in the repository; found $alt_path instead. Update the COPY path to match the actual filename, or adjust the repository layout if the file is expected to be generated earlier in the build.".clone(),
+                "Review the COPY instruction at ${dockerfile}:${ins.start_line}. The file $source does not exist in the repository; found $alt_path instead. Update the COPY path to match the actual filename, or adjust the repository layout if the file is expected to be generated earlier in the build.".clone(),
                 65,
                 .None,
                 rd_conf_override(target.confidence, target.confidence_explicit),
@@ -10239,102 +10358,70 @@ pub fn collect_repository_diagnostics(
         }
         .None => {}
     }
-    let has_js_ecosystem = rd_gate_results_true(
-        rd_compute_gate_results(context, workflows),
-        "hasJavaScriptHeavyWorkflow",
-    )
+    let gates = rd_compute_gate_results(context, workflows)
+    let has_js_ecosystem = rd_gate_results_true(gates, "hasJavaScriptHeavyWorkflow")
+    let audit_warnings: Vec<AnalysisWarning> = Vec.new()
     let has_sparse = rd_workflows_have_sparse_checkout(workflows)
-    let has_docker_ecosystem = {
-        let found = for wf in workflows {
-            let facts = get_workflow_facts_gha_pub(wf)
-            if facts.tool_presence.get("hasDockerBuild") ?? false {
-                break true
-            }
-        } else { false }
-        if !found {
-            match context.scan_context {
-                .Some(scan) => {
-                    match scan.docker_build_targets.clone() {
-                        .Some(targets) => {
-                            if targets.len() > 0 {
-                                found = true
-                            }
-                        }
-                        .None => {}
-                    }
-                    if !found {
-                        for doc in scan.circleci_docs.clone() {
-                            if circleci_has_docker_build_evidence(doc)
-                                || circleci_has_opaque_orb_signal(doc)
-                            {
-                                found = true
-                                break
-                            }
-                        }
-                    }
-                }
-                .None => {}
-            }
-        }
-        found
-    }
-    let has_terraform_ecosystem = {
-        let found = for wf in workflows {
-            let facts = get_workflow_facts_gha_pub(wf)
-            if facts.tool_presence.get("hasTerraform") ?? false {
-                break true
-            }
-        } else { false }
-        found
-    }
+    let has_docker_ecosystem = rd_gate_results_true(gates, "hasDockerHeavyWorkflow")
+    let has_terraform_ecosystem = rd_gate_results_true(gates, "hasTerraformHeavyWorkflow")
+    let has_jvm = rd_gate_results_true(gates, "hasJvm")
+    let has_scripts = rd_gate_results_true(gates, "hasJavaScriptPackageScripts")
+    let has_frameworks = rd_gate_results_true(gates, "hasJavaScriptFrameworks")
+    let has_build_config = rd_gate_results_true(gates, "hasJavaScriptBuildConfig")
     findings.append_move(collect_github_consider_faster_ci_provider(workflows))
-    findings.append_move(collect_gradle_parallel_not_enabled(context, workflows))
-    findings.append_move(collect_maven_parallel_not_enabled(context, workflows))
+    if rd_gate_results_true(gates, "hasGradle") {
+        findings.append_move(collect_gradle_parallel_not_enabled(context, workflows))
+        findings.append_move(collect_gradle_build_cache_not_configured_with_cache(context, workflows, mut cache))
+        findings.append_move(collect_gradle_formatter_apply_in_compile(context))
+        findings.append_move(collect_gradle_repositories_without_content_filter(context))
+    }
+    if has_jvm { findings.append_move(collect_maven_parallel_not_enabled(context, workflows)) }
     if has_terraform_ecosystem {
         findings.append_move(collect_terraform_lockfile_missing(context, workflows))
         findings.append_move(collect_terraform_parallelism_unconfigured(context, workflows))
     }
-    findings.append_move(collect_ts_loader_fork_ts_checker(context))
-    findings.append_move(collect_async_test_uses_sync_testclient_with_cache(context, mut cache))
-    findings.append_move(collect_recommend_swc_over_babel(context))
-    findings.append_move(collect_gradle_build_cache_not_configured_with_cache(context, workflows, mut cache))
-    findings.append_move(collect_detected_large_files(context, has_sparse))
-    findings.append_move(collect_gradle_formatter_apply_in_compile(context))
-    findings.append_move(collect_gradle_repositories_without_content_filter(context))
+    if has_build_config {
+        findings.append_move(collect_ts_loader_fork_ts_checker(context))
+        findings.append_move(collect_recommend_swc_over_babel(context))
+    }
+    if rd_gate_results_true(gates, "hasLargeFiles") {
+        findings.append_move(collect_detected_large_files(context, has_sparse))
+    }
     if has_js_ecosystem {
         findings.append_move(collect_prefer_typescript_7_native_compiler_with_workflows(context, workflows))
     }
     match context.scan_context {
         .Some(scan_value) => {
             let scan = scan_value.clone()
-            if rd_source_context_present(scan) {
+            if has_js_ecosystem && rd_source_context_present(scan) {
                 let audit = collect_source_audit_with_cache(mut scan, mut cache)
-                if has_js_ecosystem {
-                    findings.append_move(collect_detected_large_barrel_file_with_audit(context, scan, mut cache, audit))
-                }
+                findings.append_move(collect_detected_large_barrel_file_with_audit(context, scan, mut cache, audit))
                 findings.append_move(collect_prefer_explicit_import_extensions_with_audit(context, scan, audit))
                 findings.append_move(collect_direct_import_repository_diagnostics_with_audit(context, scan, audit))
                 findings.append_move(collect_extra_direct_import_repository_diagnostics_with_audit(context, scan, audit))
                 findings.append_move(collect_large_jest_snapshot_with_audit(context, mut scan, mut cache, audit))
             }
-            for w in scan.warnings.clone() {
-                context.analysis_warnings.push(w.clone())
+            for w in scan.warnings {
+                if w.source == "source-audit" { audit_warnings.push(w.clone()) }
             }
         }
         .None => {}
     }
-    findings.append_move(collect_outdated_husky_version(context))
-    findings.append_move(collect_redundant_bootstrap_in_husky_hook(context))
+    if rd_gate_results_true(gates, "hasHusky") {
+        findings.append_move(collect_outdated_husky_version(context))
+        findings.append_move(collect_redundant_bootstrap_in_husky_hook(context))
+    }
     if has_js_ecosystem {
         findings.append_move(collect_prefer_azurite_3_36(context))
         findings.append_move(collect_prefer_nock_memory_fixes(context))
         findings.append_move(collect_prefer_msw_2_memory_fixes_with_cache(context, mut cache))
     }
-    findings.append_move(collect_recommend_webpack_4_latest_patch(context))
-    findings.append_move(collect_recommend_webpack_5_latest_patch(context))
-    findings.append_move(collect_prefer_turborepo_over_npm_workspaces(context))
-    findings.append_move(collect_prefer_tsrs_over_tsgolint(context))
-    findings.append_move(collect_prefer_eslint_concurrency_repository(context))
+    if has_build_config {
+        findings.append_move(collect_recommend_webpack_4_latest_patch(context))
+        findings.append_move(collect_recommend_webpack_5_latest_patch(context))
+        findings.append_move(collect_prefer_turborepo_over_npm_workspaces(context))
+        findings.append_move(collect_recommend_rspack_over_webpack_repository(context))
+    }
     if has_terraform_ecosystem {
         findings.append_move(collect_terraform_github_app_auth_with_cache(context, mut cache))
         findings.append_move(collect_terraform_github_parallel_requests_with_cache(context, mut cache))
@@ -10363,21 +10450,25 @@ pub fn collect_repository_diagnostics(
         findings.append_move(collect_dockerfile_consecutive_run_instructions(context))
         findings.append_move(collect_dockerfile_run_cd_instead_of_workdir(context))
     }
-    findings.append_move(collect_prefer_eslint_plugin_import_x(context))
-    findings.append_move(collect_prefer_jest_30_for_jest_29(context))
-    findings.append_move(collect_testcontainers_node_fixed_sleep_after_start_with_cache(context, mut cache))
-    findings.append_move(collect_testcontainers_fixed_sleep_with_cache(context, mut cache))
-    findings.append_move(collect_consider_testcontainers_shared_lifecycle_with_cache(context, mut cache))
-    findings.append_move(collect_prefer_cdk_express_mode_in_development(context))
-    findings.append_move(collect_prefer_aws_cdk_cli_2_1125_for_hotswap(context))
-    findings.append_move(collect_prefer_cdk_method_direct_in_development(context))
-    findings.append_move(collect_prefer_prisma_4_minor_performance_milestone(context))
-    findings.append_move(collect_prefer_prisma_5_minor_performance_milestone(context))
-    findings.append_move(collect_prefer_prisma_6_minor_performance_milestone(context))
-    findings.append_move(collect_prefer_prisma_7_minor_performance_milestone(context))
+    if has_jvm {
+        findings.append_move(collect_testcontainers_fixed_sleep_with_cache(context, mut cache))
+        findings.append_move(collect_consider_testcontainers_shared_lifecycle_with_cache(context, mut cache))
+    }
+    if has_scripts {
+        findings.append_move(collect_prefer_cdk_express_mode_in_development(context))
+        findings.append_move(collect_prefer_aws_cdk_cli_2_1125_for_hotswap(context))
+        findings.append_move(collect_prefer_cdk_method_direct_in_development(context))
+    }
+    if has_js_ecosystem {
+        findings.append_move(collect_testcontainers_node_fixed_sleep_after_start_with_cache(context, mut cache))
+        findings.append_move(collect_prefer_prisma_4_minor_performance_milestone(context))
+        findings.append_move(collect_prefer_prisma_5_minor_performance_milestone(context))
+        findings.append_move(collect_prefer_prisma_6_minor_performance_milestone(context))
+        findings.append_move(collect_prefer_prisma_7_minor_performance_milestone(context))
+    }
     findings.append_move(collect_hatch_without_uv_installer_repository(context))
     findings.append_move(collect_pdm_without_use_uv_repository(context))
-    let has_python_ecosystem = rd_repository_has_python_ecosystem(context, workflows)
+    let has_python_ecosystem = rd_gate_results_true(gates, "hasPythonHeavyWorkflow")
     if has_python_ecosystem {
             findings.append_move(collect_avoid_mypy_production_bundle(context))
             findings.append_move(collect_prefer_pydantic_v2(context))
@@ -10421,23 +10512,19 @@ pub fn collect_repository_diagnostics(
         context,
         workflows,
     ))
-    let pytest_gate = {
-        match context.scan_context {
-            .Some(scan) => rdt_pytest_gate(scan, workflows),
-            .None => false
-        }
-    }
-    if pytest_gate {
+    if rd_gate_results_true(gates, "hasPytest") {
+        findings.append_move(collect_async_test_uses_sync_testclient_with_cache(context, mut cache))
         findings.append_move(collect_pytest_diagnostics_repository(context, workflows))
         findings.append_move(collect_pytest_xdist_installed_but_not_used_repository(
             context,
             workflows,
         ))
     }
-    let has_js_linting_ecosystem = context.eslint.uses_eslint || context.eslint.uses_oxlint
-        || context.eslint.has_config || context.eslint.plugin_names.len() > 0
-        || context.husky.uses_husky || context.husky.uses_lint_staged
-    if has_js_linting_ecosystem && !(has_js_ecosystem || context.package_scripts.len() > 0) {
+    if rd_gate_results_true(gates, "hasJavaScriptLinting") {
+        findings.append_move(collect_prefer_eslint_plugin_import_x(context))
+        findings.append_move(collect_prefer_tsrs_over_tsgolint(context))
+        findings.append_move(collect_prefer_eslint_concurrency_repository(context))
+        findings.append_move(collect_prefer_oxlint_type_check_over_tsc_repository(context))
         findings.append_move(collect_prefer_oxlint_over_eslint_repository(context))
         findings.append_move(collect_consider_oxlint_warning_rules_off_in_ci_repository(
             context,
@@ -10448,21 +10535,11 @@ pub fn collect_repository_diagnostics(
             workflows,
         ))
     }
-    if has_js_ecosystem || context.package_scripts.len() > 0 {
+    if has_js_ecosystem {
         findings.append_move(collect_avoid_eslint_plugin_prettier_repository(context))
         findings.append_move(collect_avoid_prettier_eslint_repository(context))
         findings.append_move(collect_prefer_bun_fmt_over_prettier_repository(context))
-        findings.append_move(collect_prefer_oxlint_over_eslint_repository(context))
         findings.append_move(collect_prefer_oxfmt_over_prettier_repository(context))
-        findings.append_move(collect_consider_oxlint_warning_rules_off_in_ci_repository(
-            context,
-            workflows,
-        ))
-        findings.append_move(collect_consider_eslint_warning_rules_off_in_ci_repository(
-            context,
-            workflows,
-        ))
-        findings.append_move(collect_recommend_rspack_over_webpack_repository(context))
         findings.append_move(collect_tailwind_content_config_repository(context))
         findings.append_move(collect_setup_node_cache_dependency_path_unset_repository(
             context,
@@ -10470,22 +10547,20 @@ pub fn collect_repository_diagnostics(
         ))
     }
     findings.append_move(collect_python_version_3_11_repository(context))
-    findings.append_move(collect_prefer_nextjs_12_minor_performance_milestone_repository(context))
-    findings.append_move(collect_prefer_nextjs_13_minor_performance_milestone_repository(context))
-    findings.append_move(collect_prefer_nextjs_14_minor_performance_milestone_repository(context))
-    findings.append_move(collect_prefer_storybook_6_minor_performance_milestone_repository(context))
-    findings.append_move(collect_prefer_storybook_7_minor_performance_milestone_repository(context))
-    let has_tailwind_evidence = {
-        match context.scan_context {
-            .Some(scan) => rjt_tailwind_signal_evidence(scan),
-            .None => false
-        }
-    }
-    if has_tailwind_evidence {
+    if has_frameworks {
+        findings.append_move(collect_prefer_jest_30_for_jest_29(context))
+        findings.append_move(collect_prefer_nextjs_12_minor_performance_milestone_repository(context))
+        findings.append_move(collect_prefer_nextjs_13_minor_performance_milestone_repository(context))
+        findings.append_move(collect_prefer_nextjs_14_minor_performance_milestone_repository(context))
+        findings.append_move(collect_prefer_storybook_6_minor_performance_milestone_repository(context))
+        findings.append_move(collect_prefer_storybook_7_minor_performance_milestone_repository(context))
         findings.append_move(collect_prefer_tailwind_v4_upgrade_tool_repository(context))
     }
-    findings.append_move(collect_cdk_duplicate_asset_hash_repository(context))
-    let has_javascript_tooling = rd_has_javascript_tooling(context, workflows)
+    if rd_gate_results_true(gates, "hasCdkManifest") {
+        findings.append_move(collect_cdk_duplicate_asset_hash_repository(context))
+        findings.append_move(collect_cdk_asset_waste_files_repository(context))
+    }
+    let has_javascript_tooling = rd_gate_results_true(gates, "hasJavaScriptTooling")
     if has_javascript_tooling {
         findings.append_move(collect_bundler_external_subpath_leak_repository_with_cache(context, mut cache))
         findings.append_move(collect_cdk_bucket_deployment_memory_repository_with_cache(context, mut cache))
@@ -10508,37 +10583,32 @@ pub fn collect_repository_diagnostics(
         findings.append_move(collect_prefer_vitest_performance_milestone(context))
         findings.append_move(collect_recommend_modern_test_runner(context, workflows))
     }
-    if has_javascript_tooling || context.husky.hook_file_count > 0 || context.husky.uses_husky || context.husky.uses_lint_staged {
+    if has_javascript_tooling || rd_gate_results_true(gates, "hasHusky") {
         findings.append_move(collect_prefer_lefthook_for_complex_git_hooks_repository(context))
     }
-    findings.append_move(collect_prefer_oxlint_type_check_over_tsc_repository(context))
-    findings.append_move(collect_renovate_repository_diagnostics(context))
-    if rd_elixir_diagnostics_gate(context, workflows) {
+    if rd_gate_results_true(gates, "hasRenovateConfig") {
+        findings.append_move(collect_renovate_repository_diagnostics(context))
+    }
+    if rd_gate_results_true(gates, "hasElixirHeavyWorkflow") {
         findings.append_move(collect_elixir_otp_version_performance_repository(context))
         findings.append_move(collect_prefer_elixir_parallel_deps_compile_repository(context))
     }
-    findings.append_move(collect_prefer_nextest_for_heavy_rust_tests_repository(
-        context,
-        workflows,
-    ))
-    findings.append_move(collect_prefer_cargo_shear_in_ci_repository(
-        context,
-        workflows,
-    ))
+    if rd_gate_results_true(gates, "hasRust") {
+        findings.append_move(collect_prefer_nextest_for_heavy_rust_tests_repository(context, workflows))
+        findings.append_move(collect_prefer_cargo_shear_in_ci_repository(context, workflows))
+    }
     findings.append_move(collect_prefer_inner_loop_checks_repository(
         context,
         workflows,
     ))
-    if rd_datadog_diagnostics_gate(context, workflows) {
+    if rd_gate_results_true(gates, "hasDatadogHeavyWorkflow") {
         findings.append_move(collect_outdated_datadog_lambda_extension_repository_with_cache(context, mut cache))
     }
-    findings.append_move(collect_cdk_asset_waste_files_repository(context))
-    findings.append_move(collect_jvm_production_image_uses_jdk_runtime_repository(context))
-    findings.append_move(collect_jvm_cds_opportunity_repository(
-        context,
-        workflows,
-    ))
+    if has_jvm {
+        findings.append_move(collect_jvm_cds_opportunity_repository(context, workflows))
+    }
     if has_docker_ecosystem {
+        findings.append_move(collect_jvm_production_image_uses_jdk_runtime_repository(context))
         findings.append_move(collect_dockerfile_runtime_inherits_build_environment_repository(context))
         findings.append_move(collect_dockerfile_runtime_copies_builder_rootfs_repository_with_cache(
             context,
@@ -10556,12 +10626,14 @@ pub fn collect_repository_diagnostics(
             workflows,
         ))
     }
-    findings.append_move(collect_playwright_route_disables_http_cache_repository_with_cache(context, mut cache))
-    findings.append_move(collect_package_json_node_run_repository(
-        context,
-        workflows,
-    ))
-    findings.append_move(collect_deploy_config_repository_diagnostics(context))
-    rd_emit_collector_warnings(mut context, findings, workflows)
+    if rd_gate_results_true(gates, "hasPlaywright") {
+        findings.append_move(collect_playwright_route_disables_http_cache_repository_with_cache(context, mut cache))
+    }
+    if has_scripts {
+        findings.append_move(collect_package_json_node_run_repository(context, workflows))
+        findings.append_move(collect_deploy_config_repository_diagnostics(context))
+    }
+    rd_emit_collector_warnings_with_gates(mut context, findings, gates)
+    context.analysis_warnings.append_move(audit_warnings)
     findings
 }

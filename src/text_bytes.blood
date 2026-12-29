@@ -100,8 +100,15 @@ pub fn ascii_lower_byte(b: u8) -> u8 {
     if b >= 65 && b <= 90 { b + 32 } else { b }
 }
 
-// English localeCompare ordering for printable ASCII filenames. Non-ASCII
-// bytes retain UTF-8 order; case breaks ties only after the entire path.
+// Match the legacy UTF-8 reader at both ends of a suggested edit. Byte ranges
+// must refer to the same decoded text in the YAML document and the writer.
+fn read_workflow_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    if text.starts_with("\u{feff}") { return .Some(text[3..].clone()) }
+    .Some(text)
+}
+
+// English localeCompare ordering for printable ASCII filenames.
 fn file_name_weight(b: u8) -> u8 {
     if (b >= 48 && b <= 57) || (b >= 97 && b <= 122) || b >= 128 { return b }
     let punctuation = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$$"
@@ -111,7 +118,45 @@ fn file_name_weight(b: u8) -> u8 {
     b
 }
 
+fn file_name_base(name: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < name.len() {
+        let c = char_at(name, i)
+        i += c.len()
+        // Latin-1 letters and decomposed accents (including macOS filenames).
+        if c >= "\u{300}" && c <= "\u{36f}" { continue }
+        if "ÀÁÂÃÄÅàáâãäå".contains(c) { out.push("a") }
+        else if "Çç".contains(c) { out.push("c") }
+        else if "ÈÉÊËèéêë".contains(c) { out.push("e") }
+        else if "ÌÍÎÏìíîï".contains(c) { out.push("i") }
+        else if "Ññ".contains(c) { out.push("n") }
+        else if "ÒÓÔÕÖØòóôõöø".contains(c) { out.push("o") }
+        else if "ÙÚÛÜùúûü".contains(c) { out.push("u") }
+        else if "Ýýÿ".contains(c) { out.push("y") }
+        else if "Ææ".contains(c) { out.push("ae") }
+        else if c == "ß" { out.push("ss") }
+        else { out.push(c) }
+    }
+    ascii_lower(out)
+}
+
+fn file_name_non_ascii(name: str) -> bool {
+    for i in 0..name.len() {
+        if name.byte(i) >= 128 { return true }
+    }
+    false
+}
+
 pub fn compare_file_names(a: str, b: str) -> Ordering {
+    if file_name_non_ascii(a) || file_name_non_ascii(b) {
+        let primary = file_name_compare_bytes(file_name_base(a), file_name_base(b))
+        if primary != .Equal { return primary }
+    }
+    file_name_compare_bytes(a, b)
+}
+
+fn file_name_compare_bytes(a: str, b: str) -> Ordering {
     let tie: Ordering = .Equal
     let i: u64 = 0
     while i < a.len() && i < b.len() {

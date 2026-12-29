@@ -87,3 +87,17 @@ test "missing-fail-fast-cancellation terminates on word substrings" {
     assert findings.len() == 1
     assert findings[0].rule_id == "missing-fail-fast-cancellation"
 }
+
+test "fail-fast recognizes a strict lint gate between mixed separators" {
+    let gate = "  check-pr_lint-js:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run lint\n"
+    let test_lane = "  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 40\n    steps:\n      - run: npm test\n"
+    let build_lane = test_lane.replace("  test:", "  build:")
+    let w = mff_wf(mff_default_on(), "$gate$test_lane$build_lane")?
+    assert check_missing_fail_fast_cancellation(w).len() == 1
+}
+
+test "fail-fast recognizes cancellation scripts with a longer hyphenated name" {
+    let stop = "  stop:\n    needs: lint\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./scripts/cancel-running-workflow.sh\n"
+    let w = mff_wf(mff_default_on(), "${mff_gate()}$stop${mff_heavy_lane("test")}${mff_heavy_lane("build")}")?
+    assert check_missing_fail_fast_cancellation(w).len() == 0
+}

@@ -96,10 +96,10 @@ pub fn relative_workflow_path(full_path: str, repo_root: str) -> str {
     full_path.clone()
 }
 
-/// Scalar text of a node, or `.None` for non-scalars.
+/// String-valued scalar of a node.
 pub fn wf_scalar_string(d: YamlDoc, id: Option<yaml.NodeId>) -> Option<str> {
     match id {
-        .Some(nid) => d.scalar_text(nid),
+        .Some(nid) => d.scalar_string(nid),
         .None => .None
     }
 }
@@ -152,7 +152,7 @@ fn parse_steps(d: YamlDoc, node: Option<yaml.NodeId>) -> Vec<WorkflowStep> {
                 let run_node = d.get(item, "run")
                 let if_node = d.get(item, "if")
                 let timeout_node = d.get(item, "timeout-minutes")
-                let with_node = d.get(item, "with")
+                let with_node = wf_map_node(d, d.get(item, "with"))
                 let working_directory_node = d.get(item, "working-directory")
                 steps.push(WorkflowStep {
                     node: item,
@@ -189,7 +189,7 @@ pub fn parse_composite_action_steps(root_doc: YamlDoc, root: yaml.NodeId) -> Vec
     let .Some(runs) = wf_map_node(root_doc, root_doc.get(root, "runs")) else { return Vec.new() }
     match root_doc.get(runs, "using") {
         .Some(using) => {
-            if root_doc.scalar_text(using) != .Some("composite") {
+            if root_doc.scalar_string(using) != .Some("composite") {
                 return Vec.new()
             }
         }
@@ -255,6 +255,7 @@ pub fn workflow_yaml_error_detail(source: str, err: yaml.Error) -> str {
     mut_excerpt.push(caret)
     let base_msg = match err.kind {
         .DuplicateKey => "Map keys must be unique"
+        .MultipleDocuments => "Source contains multiple documents; please use YAML.parseAllDocuments()"
         _ => err.msg.clone()
     }
     "${base_msg} at line ${err.line}, column ${err.col}:\n\n${mut_excerpt}\n"
@@ -265,7 +266,9 @@ pub fn parse_workflow(
     repo_root: str,
     source: str,
 ) -> WorkflowDocument fails { WorkflowParseError } {
-    if source.len() > max_workflow_source_bytes() {
+    if source.len() > max_workflow_source_bytes()
+        && yd_utf16_units(source, 0u64, source.len()) > max_workflow_source_bytes()
+    {
         fail WorkflowParseError.new("Workflow source too large: $full_path")
     }
     let relative_path = relative_workflow_path(full_path, repo_root)
@@ -281,13 +284,13 @@ pub fn parse_workflow(
         fail WorkflowParseError.new("Expected workflow mapping in $full_path")
     }
 
-    let jobs_node = doc.get(root, "jobs")
+    let jobs_node = wf_map_node(doc, doc.get(root, "jobs"))
     let name_node = doc.get(root, "name")
     let on_node = doc.get(root, "on")
     let concurrency_node = doc.get(root, "concurrency")
     let jobs = Vec.new()
 
-    if wf_map_node(doc, jobs_node) is .Some(jobs_map) {
+    if jobs_node is .Some(jobs_map) {
         let i = 0
         while i < doc.len(jobs_map) {
             if jobs.len() >= max_workflow_jobs() {
@@ -296,7 +299,11 @@ pub fn parse_workflow(
             if doc.pair_key(jobs_map, i) is .Some(key) {
                 if doc.pair_value(jobs_map, i) is .Some(value) {
                     if doc.kind(value) == .Map {
-                        let .Some(job_id) = doc.scalar_text(key) else {
+                        let .Some(job_id) = doc.scalar_string(key) else {
+                            i += 1
+                            continue
+                        }
+                        if job_id.is_empty() {
                             i += 1
                             continue
                         }

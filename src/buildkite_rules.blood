@@ -35,10 +35,10 @@ fn br_step_text(step: BuildkiteStep) -> str {
 }
 
 fn br_step_label(step: BuildkiteStep, fallback: str) -> str {
-    if step.label.len() > 0 {
+    if step.has_label {
         return step.label.clone()
     }
-    if step.key.len() > 0 {
+    if step.has_key {
         return step.key.clone()
     }
     fallback.clone()

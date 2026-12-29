@@ -16,9 +16,10 @@ fn mff_normalize(text: str) -> str {
     let in_space = false
     let i: u64 = 0
     while i < text.len() {
-        let b = text.byte(i)
-        if b == 32 || b == 9 || b == 10 || b == 13 {
+        let after_space = skip_ecmascript_whitespace(text, i)
+        if after_space != i {
             in_space = true
+            i = after_space
         } else {
             if in_space && !out.is_empty() {
                 out.push(" ")
@@ -27,9 +28,7 @@ fn mff_normalize(text: str) -> str {
             let end = utf8_char_end(text, i)
             out.push(text[i..end].clone())
             i = end
-            continue
         }
-        i += 1
     }
     ascii_lower(out)
 }
@@ -44,13 +43,8 @@ fn mff_has_any_word(text: str, words: Vec<str>) -> bool {
 }
 
 fn mff_strict_gate_pattern(job_id: str) -> bool {
-    let lowered = ascii_lower(job_id)
+    let lowered = ascii_lower(job_id).replace("_", "-")
     for token in lowered.split("-") {
-        if token == "lint" || token == "fmt" || token == "format" || token == "style" {
-            return true
-        }
-    }
-    for token in lowered.split("_") {
         if token == "lint" || token == "fmt" || token == "format" || token == "style" {
             return true
         }
@@ -58,28 +52,20 @@ fn mff_strict_gate_pattern(job_id: str) -> bool {
     false
 }
 
-/// `\bfailure\s*\(\s*\)` on normalized text.
+/// An exact status call such as `\bfailure\s*\(\s*\)`.
 fn mff_has_call(text: str, name: str) -> bool {
-    let normalized = mff_normalize(text)
     let from: u64 = 0
-    while from < normalized.len() {
-        let rel = normalized[from..].find(name) ?? normalized.len()
-        if rel >= normalized.len() {
+    while from < text.len() {
+        let rel = text[from..].find(name) ?? text.len()
+        if rel >= text.len() {
             return false
         }
         let idx = from + rel
-        let before_ok = idx == 0 || !wa_is_word_byte(normalized.byte(idx - 1))
-        if before_ok {
-            let k = idx + name.len()
-            while k < normalized.len() && normalized.byte(k) == 32 {
-                k += 1
-            }
-            if k < normalized.len() && normalized.byte(k) == 40 {
-                k += 1
-                while k < normalized.len() && normalized.byte(k) == 32 {
-                    k += 1
-                }
-                if k < normalized.len() && normalized.byte(k) == 41 {
+        if idx == 0 || !wa_is_word_byte(text.byte(idx - 1)) {
+            let open = skip_ecmascript_whitespace(text, idx + name.len())
+            if open < text.len() && text.byte(open) == 40 {
+                let close = skip_ecmascript_whitespace(text, open + 1)
+                if close < text.len() && text.byte(close) == 41 {
                     return true
                 }
             }
@@ -89,8 +75,7 @@ fn mff_has_call(text: str, name: str) -> bool {
     false
 }
 
-fn mff_has_cancel_word(text: str) -> bool {
-    let normalized = mff_normalize(text)
+fn mff_has_cancel_word(normalized: str) -> bool {
     let from: u64 = 0
     while from < normalized.len() {
         let rel = normalized[from..].find("cancel") ?? normalized.len()
@@ -99,19 +84,9 @@ fn mff_has_cancel_word(text: str) -> bool {
         }
         let idx = from + rel
         let before_ok = idx == 0 || !(normalized.byte(idx - 1) >= 97 && normalized.byte(idx - 1) <= 122)
-        if before_ok {
-            let end = idx + 6
-            if end >= normalized.len() {
-                return true
-            }
-            if starts_with_at(normalized, end, "-run") {
-                let after = end + 4
-                if after >= normalized.len() || !wa_is_word_byte(normalized.byte(after)) {
-                    return true
-                }
-            } else if !wa_is_word_byte(normalized.byte(end)) {
-                return true
-            }
+        let end = idx + 6
+        if before_ok && (end >= normalized.len() || !wa_is_word_byte(normalized.byte(end))) {
+            return true
         }
         from = idx + 1
     }

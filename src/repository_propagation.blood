@@ -598,6 +598,27 @@ fn prop_compare_clusters(a: PropagationCluster, b: PropagationCluster) -> Orderi
     .Equal
 }
 
+// Array.sort in TS compares UTF-16 code units. UTF-8 byte order agrees except
+// that an astral character's lead surrogate sorts before U+E000..U+FFFF.
+fn prop_compare_member_paths(a: str, b: str) -> Ordering {
+    let i: u64 = 0
+    while i < a.len() && i < b.len() {
+        let left = a.byte(i)
+        let right = b.byte(i)
+        if left != right {
+            if left >= 240 && right >= 238 && right <= 239 {
+                return .Less
+            }
+            if right >= 240 && left >= 238 && left <= 239 {
+                return .Greater
+            }
+            return if left < right { .Less } else { .Greater }
+        }
+        i += 1
+    }
+    if a.len() < b.len() { .Less } else if a.len() > b.len() { .Greater } else { .Equal }
+}
+
 pub fn build_propagation_clusters(
     findings: Vec<Diagnostic>,
     workflows: Vec<WorkflowDocument>,
@@ -643,7 +664,7 @@ pub fn build_propagation_clusters(
                 member_paths.push(f.workflow.clone())
             }
         }
-        member_paths.sort()
+        member_paths.sort_by { a, b => prop_compare_member_paths(a, b) }
 
         let edges: Vec<SimilarityEdge> = Vec.new()
         let i: u64 = 0u64

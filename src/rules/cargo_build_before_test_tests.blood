@@ -20,6 +20,13 @@ test "cargo-build-before-test flags identical build then test" {
     assert findings[0].score == 62
 }
 
+test "cargo build preserves types and separators in environment values" {
+    let types = cbt_wf("      - run: cargo build\n        env: {A: true}\n      - run: cargo test\n        env: {A: 'true'}\n")?
+    assert check_cargo_build_before_test(types).is_empty()
+    let separators = cbt_wf("      - run: cargo build\n        env: {A: '1,B=2'}\n      - run: cargo test\n        env: {A: '1', B: '2'}\n")?
+    assert check_cargo_build_before_test(separators).is_empty()
+}
+
 test "cargo-build-before-test compares profiles" {
     let same = cbt_wf("      - run: cargo build --release\n      - run: cargo test --release\n")?
     assert check_cargo_build_before_test(same).len() == 1

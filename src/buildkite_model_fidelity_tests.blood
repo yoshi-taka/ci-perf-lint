@@ -1,5 +1,22 @@
 namespace actions_performance_lint
 
+test "Buildkite command arrays and labels retain TypeScript selection rules" {
+    let source = "steps:\n  - label: 123\n    name: ignored\n    id: nested\n    command: [[npm ci]]\n  - label: ''\n    key: blank\n    command: echo ready\n    commands:\n      - docker build --no-cache .\n  - key: fallback\n    command: []\n    commands:\n      - docker build --no-cache .\n"
+    let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
+    assert doc.steps.len() == 3
+    assert doc.steps[0].commands.len() == 0
+    assert br_step_label(doc.steps[0].clone(), "unnamed") == "nested"
+    let docs = Vec.new()
+    docs.push(doc)
+    let findings = collect_docker_build_cache_disabled_in_ci_buildkite(docs)
+    assert findings.len() == 2
+    assert findings[0].message.contains("Job \"\"")
+    assert findings[0].location.line == 10
+    assert findings[0].location.column == 9
+    assert findings[1].location.line == 14
+    assert findings[1].location.column == 9
+}
+
 test "Buildkite plugin weights drive missing timeout and missing if_changed" {
     provide { std.sys.SystemFs } {
         let source = "steps:\n  - label: ':go: vet'\n    command: go vet ./...\n    plugins:\n      - docker-compose#v5.12.1:\n          run: app\n  - label: ':build: summary'\n    plugins:\n      - test-summary#v1.0.0:\n          message: ok\n"

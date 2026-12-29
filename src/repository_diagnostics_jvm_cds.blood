@@ -117,9 +117,9 @@ fn jcd_jvm_commands(text: str) -> Vec<JcdCommand> {
             let name = option.name.clone()
             let lower_name = ascii_lower(name)
             if lower_name.starts_with("-xshare:")
-                || lower_name == "-xx:sharedarchivefile"
-                || lower_name == "-xx:archiveclassesatexit"
-                || lower_name == "-xx:dumploadedclasslist"
+                || lower_name.starts_with("-xx:sharedarchivefile")
+                || lower_name.starts_with("-xx:archiveclassesatexit")
+                || lower_name.starts_with("-xx:dumploadedclasslist")
                 || (name == "-D" && {
                     let v = option.value ?? ""
                     v.starts_with("argLine=") || v.starts_with("jvmArgs=")
@@ -140,8 +140,8 @@ fn jcd_jvm_commands(text: str) -> Vec<JcdCommand> {
                     properties_parts.push(v.clone())
                 }
             }
-            if lower_name == "-jar" || lower_name == "-cp" || lower_name == "-classpath"
-                || lower_name == "--class-path"
+            if name == "-jar" || name == "-cp" || name == "-classpath"
+                || name == "--class-path"
             {
                 mut_java_launch = true
             }
@@ -185,52 +185,89 @@ fn jcd_workflow_is_release_name(name: str) -> bool {
     false
 }
 
+fn jcd_word_tail(text: str, word: str) -> Option<str> {
+    let start: u64 = 0
+    while start < text.len() {
+        let relative = text[start..].find(word) ?? return .None
+        let at = start + relative
+        let end = at + word.len()
+        if (at == 0 || !jcd_word_char(text.byte(at - 1)))
+            && (end == text.len() || !jcd_word_char(text.byte(end)))
+        {
+            return .Some(text[end..].clone())
+        }
+        start = end
+    }
+    .None
+}
+
 fn jcd_is_jvm_test(combined: str) -> bool {
-    let has_mvn = jcd_contains_word_ci(combined, "mvn")
-    if has_mvn && (jcd_contains_word_ci(combined, "test")
-        || jcd_contains_word_ci(combined, "verify")
-        || jcd_contains_word_ci(combined, "surefire")
-        || jcd_contains_word_ci(combined, "failsafe")
-        || jcd_contains_word_ci(combined, "integration-test"))
-    {
-        return true
-    }
-    if (jcd_contains_word_ci(combined, "gradle")
-        || jcd_contains_word_ci(combined, "gradlew"))
-        && jcd_contains_word_ci(combined, "test")
-    {
-        return true
-    }
-    // final pattern \b(?:mvn|gradlew?)\s+test\b
-    if jcd_contains_word_ci(combined, "gradle")
-        && jcd_contains_word_ci(combined, "test")
-    {
-        return true
+    for line in combined.split("\n") {
+        let maven_tail = jcd_word_tail(line, "mvn") ?? ""
+        if maven_tail != "" {
+            for goal in ["test", "verify", "surefire", "failsafe", "integration-test"] {
+                if jcd_contains_word_ci(maven_tail, goal) {
+                    return true
+                }
+            }
+        }
+        for tool in ["gradle", "gradlew"] {
+            let tail = jcd_word_tail(line, tool) ?? ""
+            if jcd_contains_word_ci(tail, "test") {
+                return true
+            }
+        }
     }
     false
 }
 
-fn jcd_substring_before(lower: str, first: str, second: str) -> bool {
-    let a = lower.find(first) ?? lower.len()
-    if a >= lower.len() {
-        return false
-    }
-    let b = lower[a + first.len()..].find(second) ?? lower.len()
-    b < lower.len() - (a + first.len())
-}
-
 fn jcd_has_native_image(run: str, raw: str) -> bool {
-    let lower = run.clone()
-    if lower.contains("native-image") || lower.contains("--native-image") {
+    if jcd_contains_word_ci(run, "native-image") {
         return true
     }
-    if jcd_substring_before(lower, "graalvm", "native")
-        || jcd_substring_before(lower, "quarkus", "native")
-    {
-        return true
+    for line in run.split("\n") {
+        for tool in ["graalvm", "quarkus"] {
+            // The prefix must start at a word boundary, but may continue
+            // into a plugin or goal name before the native suffix.
+            let search: u64 = 0
+            while search < line.len() {
+                let relative = line[search..].find(tool) ?? break
+                let at = search + relative
+                search = at + tool.len()
+                if (at == 0 || !jcd_word_char(line.byte(at - 1)))
+                    && jcd_ends_native_word(line, search)
+                {
+                    return true
+                }
+            }
+        }
     }
     for words in tool_invocations(raw) {
-        if words.len() > 0 && jcd_basename(words[0].clone()) == "native-image" {
+        if words.len() > 0 && words[0] == "native-image" {
+            return true
+        }
+    }
+    false
+}
+
+fn jcd_ends_native_word(text: str, start: u64) -> bool {
+    let i = start
+    while i < text.len() {
+        let offset = text[i..].find("native") ?? return false
+        i += offset + "native".len()
+        if i == text.len() || !jcd_word_char(text.byte(i)) { return true }
+    }
+    false
+}
+
+fn jcd_disables_fork_reuse(text: str) -> bool {
+    let start: u64 = 0
+    let prefix = "reuseforks"
+    while start < text.len() {
+        let relative = text[start..].find(prefix) ?? return false
+        start += relative + prefix.len()
+        let suffix = text[start..].trim_start()
+        if suffix.starts_with("=") && suffix[1..].trim_start().starts_with("false") {
             return true
         }
     }
@@ -444,8 +481,8 @@ pub fn collect_jvm_cds_opportunity_repository(
                     if jcd_is_jvm_test(combined) {
                         mut_jvm_test_steps += 1
                     }
-                    if ascii_lower(run).contains("spring-boot")
-                        || step_name.contains("spring-boot")
+                    if jcd_contains_word_ci(run, "spring-boot")
+                        || jcd_contains_word_ci(step_name, "spring-boot")
                     {
                         mut_has_spring_boot = true
                     }
@@ -455,9 +492,7 @@ pub fn collect_jvm_cds_opportunity_repository(
                         mut_total_boosters += 3
                         booster_labels.push("surefire-fork-count")
                     }
-                    if lower_combined.contains("reuseforks")
-                        && lower_combined.contains("false")
-                    {
+                    if jcd_disables_fork_reuse(lower_combined) {
                         mut_total_boosters += 3
                         booster_labels.push("surefire-reuse-forks")
                     }
@@ -468,7 +503,7 @@ pub fn collect_jvm_cds_opportunity_repository(
                     if jcd_contains_word_ci(lower_combined, "integration")
                         || jcd_contains_word_ci(lower_combined, "e2e")
                         || jcd_contains_word_ci(lower_combined, "smoke")
-                        || lower_combined.contains("end-to-end")
+                        || jcd_contains_word_ci(lower_combined, "end-to-end")
                     {
                         mut_total_boosters += 2
                         booster_labels.push("integration-tests")

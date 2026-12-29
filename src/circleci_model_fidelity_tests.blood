@@ -1,5 +1,49 @@
 namespace actions_performance_lint
 
+test "CircleCI grouped matches prune dead commands and report the wrapper location" {
+    let source = "version: 2.1\njobs:\n  test:\n    docker: [{image: cimg/node:22.1}]\n    steps:\n      - when:\n          condition: {matches: {pattern: '^(?:foo|bar)$', value: foo}}\n          steps: [{run: npm ci}]\n      - unless:\n          condition: {matches: {pattern: '^(foo|bar)$', value: foo}}\n          steps: [{run: docker build --no-cache .}]\nworkflows: {ci: {jobs: [test]}}\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    let docs = Vec.new()
+    docs.push(doc)
+    let findings = collect_missing_dependency_cache_circleci(docs)
+    assert findings.len() == 1
+    assert findings[0].location.line == 7
+    assert findings[0].location.column == 11
+    assert collect_docker_build_cache_disabled_in_ci_circleci(docs).len() == 0
+}
+
+test "CircleCI parallelism accepts decimal prefixes from YAML strings and numbers" {
+    let source = "version: 2.1\njobs:\n  one: {parallelism: '3workers', steps: [{run: pytest}]}\n  two: {parallelism: '  3  ', steps: [{run: pytest}]}\n  three: {parallelism: 2.5, steps: [{run: pytest}]}\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    assert doc.jobs[0].parallelism == 3
+    assert doc.jobs[1].parallelism == 3
+    assert doc.jobs[2].parallelism == 2
+}
+
+test "CircleCI distinguishes empty and nonstring step names" {
+    let source = "version: 2.1\njobs:\n  test:\n    steps:\n      - run: {command: docker build ., name: ''}\n      - run: {command: docker build ., name: 42}\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    let docs = Vec.new()
+    docs.push(doc)
+    let findings = collect_prefer_buildx_build_over_docker_build_circleci(docs)
+    assert findings.len() == 2
+    assert findings[0].message.contains("Step \"\"")
+    assert findings[1].message.contains("Step \"(unnamed)\"")
+}
+
+test "CircleCI local command findings use invocation coordinates" {
+    let source = "version: 2.1\ncommands:\n  image: {steps: [{run: docker build --no-cache .}]}\njobs:\n  build:\n    steps:\n      - image\n      - image: {}\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    let docs = Vec.new()
+    docs.push(doc)
+    let findings = collect_docker_build_cache_disabled_in_ci_circleci(docs)
+    assert findings.len() == 2
+    assert findings[0].location.line == 1
+    assert findings[0].location.column == 1
+    assert findings[1].location.line == 8
+    assert findings[1].location.column == 16
+}
+
 test "CircleCI job groups expand aliases parameters and duplicate findings" {
     let source = "version: 2.1\njobs:\n  checks:\n    parameters:\n      version:\n        type: string\n    docker:\n      - image: cimg/openjdk:21.0\n    steps:\n      - checkout\n      - run: ./gradlew test\njob-groups:\n  checks-group:\n    jobs:\n      - checks:\n          name: a\n          version: \"21\"\n      - checks:\n          name: b\n          version: \"21\"\nworkflows:\n  ci:\n    jobs:\n      - checks-group:\n"
     let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?

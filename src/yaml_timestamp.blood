@@ -1,0 +1,103 @@
+namespace actions_performance_lint
+
+fn yd_timestamp_digits(text: str, mut pos: u64, max_digits: u64) -> Option<i64> {
+    let start = pos
+    let value: i64 = 0
+    while pos < text.len() && pos - start < max_digits {
+        let b = text.byte(pos)
+        if b < 48u8 || b > 57u8 { break }
+        value = value * 10i64 + (b - 48u8).to_i64()
+        pos += 1u64
+    }
+    if pos == start { .None } else { .Some(value) }
+}
+
+fn yd_timestamp_take(text: str, mut pos: u64, marker: u8) -> bool {
+    if pos >= text.len() || text.byte(pos) != marker { return false }
+    pos += 1u64
+    true
+}
+
+fn yd_timestamp_spaces(text: str, mut pos: u64) {
+    while pos < text.len() && (text.byte(pos) == 32u8 || text.byte(pos) == 9u8) {
+        pos += 1u64
+    }
+}
+
+fn yd_timestamp_pad(value: i64, width: u64) -> str {
+    let text = "$value"
+    if text.len() >= width { return text }
+    "${"0".repeat(width - text.len())}$text"
+}
+
+/// Resolve a YAML 1.1 or explicitly tagged timestamp to the ISO string
+/// produced by Date.toJSON(). YAML accepts unpadded components and offsets.
+fn yd_timestamp_iso(text: str) -> Option<str> {
+    let pos: u64 = 0
+    let year = yd_timestamp_digits(text, mut pos, 4u64) ?? { return .None }
+    if pos != 4u64 || !yd_timestamp_take(text, mut pos, 45u8) { return .None }
+    let month = yd_timestamp_digits(text, mut pos, 2u64) ?? { return .None }
+    if !yd_timestamp_take(text, mut pos, 45u8) { return .None }
+    let day = yd_timestamp_digits(text, mut pos, 2u64) ?? { return .None }
+    let seconds: i64 = 0
+    let millis: i64 = 0
+    if pos < text.len() {
+        let start = pos
+        if !yd_timestamp_take(text, mut pos, 84u8) && !yd_timestamp_take(text, mut pos, 116u8) {
+            yd_timestamp_spaces(text, mut pos)
+        }
+        if pos == start { return .None }
+        let hour = yd_timestamp_digits(text, mut pos, 2u64) ?? { return .None }
+        if !yd_timestamp_take(text, mut pos, 58u8) { return .None }
+        let minute = yd_timestamp_digits(text, mut pos, 2u64) ?? { return .None }
+        if !yd_timestamp_take(text, mut pos, 58u8) { return .None }
+        let second = yd_timestamp_digits(text, mut pos, 2u64) ?? { return .None }
+        seconds = hour * 3600i64 + minute * 60i64 + second
+        if yd_timestamp_take(text, mut pos, 46u8) {
+            let start_fraction = pos
+            let first_digits = yd_timestamp_digits(text, mut pos, 3u64) ?? { return .None }
+            millis = first_digits
+            let digits = pos - start_fraction
+            if digits < 3u64 { millis *= if digits == 1u64 { 100i64 } else { 10i64 } }
+            while pos < text.len() && text.byte(pos) >= 48u8 && text.byte(pos) <= 57u8 {
+                pos += 1u64
+            }
+        }
+        if pos < text.len() {
+            yd_timestamp_spaces(text, mut pos)
+            if !yd_timestamp_take(text, mut pos, 90u8) {
+                let negative = yd_timestamp_take(text, mut pos, 45u8)
+                if !negative && !yd_timestamp_take(text, mut pos, 43u8) { return .None }
+                let zone_hours = yd_timestamp_digits(text, mut pos, 2u64) ?? { return .None }
+                if zone_hours > 29i64 { return .None }
+                let zone_minutes: i64 = 0
+                if yd_timestamp_take(text, mut pos, 58u8) {
+                    let start_minutes = pos
+                    zone_minutes = yd_timestamp_digits(text, mut pos, 2u64) ?? { return .None }
+                    if pos - start_minutes != 2u64 { return .None }
+                }
+                let offset = zone_hours * 3600i64 + zone_minutes * 60i64
+                seconds += if negative { offset } else { -offset }
+            }
+        }
+    }
+    if pos != text.len() { return .None }
+
+    // Date.UTC rolls over out-of-month days and handles years 00–99 as 1900–1999.
+    let adjusted_year = if year < 100i64 { year + 1900i64 } else { year }
+    let month_index = month + 11i64
+    let month_start = std.time.date(
+        (adjusted_year + month_index / 12i64 - 1i64).to_i32(),
+        std.time.Month((month_index % 12i64 + 1i64).to_u8()),
+        std.time.Day(1u8),
+    ) ?? { return .None }
+    let day_seconds = ((seconds % 86400i64) + 86400i64) % 86400i64
+    let date = std.time.add_days(month_start, day - 1i64 + (seconds - day_seconds) / 86400i64)
+    let date_text = std.time.format_date(date)
+    let iso_date = if date_text.len() > 10u64 { "+0$date_text" } else { date_text.clone() }
+    let h = yd_timestamp_pad(day_seconds / 3600i64, 2u64)
+    let m = yd_timestamp_pad(day_seconds / 60i64 % 60i64, 2u64)
+    let s = yd_timestamp_pad(day_seconds % 60i64, 2u64)
+    let ms = yd_timestamp_pad(millis, 3u64)
+    .Some("${iso_date}T$h:$m:$s.${ms}Z")
+}

@@ -38,6 +38,28 @@ test "gradle parallel repository diagnostic flags multi-module build" {
     }
 }
 
+test "Gradle parallel checks use expanded CircleCI commands before orb inference" {
+    for run in ["build", "build -Pfoo=1", "build --parallel", "build --gradle-user-home /tmp/gradle", "orb"] {
+        let ctx = RuleContext.new()
+        ctx.frameworks.uses_gradle = true
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.known_paths.insert("settings.gradle")
+        let _ = scan.text_cache.insert("settings.gradle", "include(\"lib\")\n")
+        let invoke = if run == "orb" { "gradle/test" } else { "local" }
+        let doc = parse_circleci("/repo/.circleci/config.yml", "/repo",
+            "version: 2.1\norbs:\n  gradle: circleci/gradle@3\ncommands:\n  local:\n    steps:\n      - run: ./gradlew $run\njobs:\n  test:\n    steps:\n      - $invoke\n      - gradle/test\nworkflows:\n  ci:\n    jobs: [test]\n")?
+        scan.circleci_docs.push(doc)
+        ctx.scan_context = .Some(scan)
+        let findings = collect_gradle_parallel_not_enabled(ctx, Vec.new())
+        if run == "build" || run == "build -Pfoo=1" || run == "orb" {
+            assert findings.len() == 1
+            assert findings[0].message.contains("inferred") == (run == "orb")
+        } else {
+            assert findings.is_empty()
+        }
+    }
+}
+
 test "gradle parallel repository diagnostic respects property and parallel flag" {
     provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let configured = rd_test_ctx([
@@ -2585,6 +2607,20 @@ test "Docker cache copy path mismatch diagnostic" {
     assert f[0].location.line == 2
     assert f[0].message.contains("copies build.gradle")
     assert f[0].message.contains("Found build.gradle.kts instead")
+
+    let nested = RepositoryScanContext.new("/repo")
+    let _ = nested.known_paths.insert("build.gradle")
+    let _ = nested.known_paths.insert("app/build.gradle.kts")
+    let _ = nested.text_cache.insert("app/Dockerfile", "FROM gradle:8\nCOPY ./build.gradle /app/\n")
+    let targets = rd_metadata_targets(scan)
+    targets[0].context = "app"
+    targets[0].dockerfile = "app/Dockerfile"
+    nested.docker_build_targets = .Some(targets)
+    ctx.scan_context = .Some(nested)
+    let scoped = collect_docker_cache_copy_path_mismatch(ctx)
+    assert scoped.len() == 1
+    assert scoped[0].location.path == "app/Dockerfile"
+    assert scoped[0].ai_handoff.contains("/repo/app/Dockerfile:2")
 
     let present = RepositoryScanContext.new(".")
     let _ = present.known_paths.insert("Dockerfile")

@@ -54,6 +54,27 @@ test "repository-propagation: banded feature hash matches JS charCodeAt semantic
     assert prop_hash_to_bit("runner:😀-x86") == 106
 }
 
+test "repository-propagation: UTF-16 member order drives similarity edges and shared representatives" {
+    provide { std.sys.SystemFs } {
+        let astral_path = ".github/workflows/🐔.yml"
+        let bmp_path = ".github/workflows/.yml"
+        let astral = prop_test_parse(prop_test_workflow_node(), astral_path)?
+        let bmp = prop_test_parse(prop_test_workflow_node(), bmp_path)?
+        let findings = [
+            prop_test_diag("some-rule", bmp_path, 50),
+            prop_test_diag("some-rule", astral_path, 50),
+        ].to_vec()
+        let clusters = build_propagation_clusters(findings, [bmp, astral].to_vec(), "/repo")
+        let cluster = clusters[0]
+        assert cluster.member_workflows == [astral_path.clone(), bmp_path.clone()]
+        assert cluster.source_workflow == astral_path
+        assert cluster.similarity_edges[0].source == astral_path
+        assert cluster.similarity_edges[0].target == bmp_path
+        let shared = aggregate_shared_diagnostics(findings, clusters)
+        assert shared.shared[0].representative_workflow == astral_path
+    }
+}
+
 test "repository-propagation: clusters findings by ruleId across workflows" {
     provide { std.sys.SystemFs } {
         let wf1 = prop_test_parse(prop_test_workflow_node(), "node.yml")?

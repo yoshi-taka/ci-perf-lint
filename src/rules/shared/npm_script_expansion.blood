@@ -1,7 +1,6 @@
 namespace actions_performance_lint
 
-// Port of src/rules/shared/npm-script-expansion.ts. package.json loading is
-// not ported yet, so the script map is taken directly from a parsed value.
+// Expand scripts from the caller's parsed package.json.
 
 pub struct ScriptInvocation {
     pub manager: str

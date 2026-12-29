@@ -186,67 +186,150 @@ fn rdrt_strip_cr(line: str) -> str {
     }
 }
 
+fn rdrt_builder_word(text: str, escape: u8) -> Option<(str, u64)> {
+    let value = ""
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let byte = text.byte(i)
+        if quote == 0 && rdrt_is_ws(byte) { break }
+        if byte == escape {
+            i += 1
+            if i == text.len() { return .None }
+            push_char_at(mut value, text, i)
+            i += utf8_width_at(text, i)
+        } else if byte == quote {
+            quote = 0
+            i += 1
+        } else if quote == 0 && (byte == 34 || byte == 39) {
+            quote = byte
+            i += 1
+        } else {
+            push_char_at(mut value, text, i)
+            i += utf8_width_at(text, i)
+        }
+    }
+    if quote != 0 { return .None }
+    .Some((value, i))
+}
+
 fn rdrt_parse_instructions(text: str) -> Vec<RdrtInstr> {
     let out: Vec<RdrtInstr> = Vec.new()
     let lines = rdrt_split_lines(text)
+    let escape: u8 = 92
+    let leading_directives = true
+    let seen_directives: Set<str> = Set.new()
     let i: u64 = 0
     while i < lines.len() {
         let line_no = i + 1
-        let combined = rdrt_strip_cr(lines[i].clone()).trim().clone()
+        let line = rdrt_strip_cr(lines[i])
         i += 1
-        if combined.len() == 0 || combined.starts_with("#") {
-            continue
+        if line_no == 1 && line.starts_with("\u{feff}") {
+            line = line[3..].clone()
         }
-        // Join backslash-continued lines, skipping blank and comment lines.
-        loop {
-            if !combined.ends_with("\\") {
-                break
-            }
-            combined = combined[..combined.len() - 1].trim().clone()
-            let found = false
-            while i < lines.len() {
-                let next = rdrt_strip_cr(lines[i].clone()).trim().clone()
-                i += 1
-                if next.len() == 0 || next.starts_with("#") {
+        let trimmed = line.trim().clone()
+        if leading_directives {
+            if trimmed.starts_with("#") {
+                let directive = trimmed[1..].clone()
+                let equals = directive.find("=") ?? directive.len()
+                let name = ascii_lower(directive[..equals].trim().clone())
+                if equals < directive.len() && in_strs(["syntax", "escape", "check"], name) {
+                    if seen_directives.contains(name.clone()) { return Vec.new() }
+                    let _ = seen_directives.insert(name.clone())
+                    if name == "escape" {
+                        let value = directive[equals + 1..].trim()
+                        if value != "\\" && value != "`" { return Vec.new() }
+                        escape = value.byte(0)
+                    }
                     continue
                 }
-                if combined.len() > 0 {
-                    combined.push(" ")
+            }
+            leading_directives = false
+        }
+        if trimmed.is_empty() || trimmed.starts_with("#") {
+            continue
+        }
+        let combined = ""
+        let incomplete = false
+        loop {
+            let end = line.trim_end().len()
+            let start = end
+            while start > 0 && line.byte(start - 1) == escape {
+                start -= 1
+            }
+            if (end - start) % 2 == 0 {
+                combined.push(line)
+                break
+            }
+            // Remove only the continuation escape. A newline can split a token,
+            // and horizontal whitespace on either side remains significant.
+            combined.push(line[..end - 1])
+            let found = false
+            while i < lines.len() {
+                line = rdrt_strip_cr(lines[i])
+                i += 1
+                let next = line.trim()
+                if next.is_empty() || next.starts_with("#") {
+                    continue
                 }
-                combined.push(next)
                 found = true
                 break
             }
             if !found {
+                incomplete = true
                 break
             }
         }
-        let space = combined.find(" ") ?? combined.find("\t") ?? combined.len()
-        let keyword = ascii_lower(combined[..space].trim().clone())
-        let raw = if space < combined.len() { combined[space..].trim().clone() } else { "" }
-        let text_value = if raw.len() > 0 { "${keyword} ${raw}".clone() } else { keyword.clone() }
+        let content = combined.trim().clone()
+        let space: u64 = 0
+        while space < content.len() && !rdrt_is_ws(content.byte(space)) {
+            space += 1
+        }
+        let keyword = ascii_lower(content[..space].clone())
+        let raw = content[space..].trim().clone()
+        let text_value = if raw.is_empty() { keyword.clone() } else { "${keyword} ${raw}".clone() }
         let flags: Vec<(str, str)> = Vec.new()
         let mut_rest = raw.clone()
-        if keyword == "from" || keyword == "run" || keyword == "cmd" || keyword == "entrypoint"
-            || keyword == "copy" || keyword == "add" || keyword == "shell" || keyword == "volume"
-            || keyword == "healthcheck"
-        {
+        let opaque = incomplete
+        if !incomplete && in_strs(["from", "run", "cmd", "entrypoint", "copy", "add", "shell", "volume", "healthcheck"], keyword) {
             while mut_rest.starts_with("--") {
-                let sp = mut_rest.find(" ") ?? mut_rest.find("\t") ?? mut_rest.len()
-                let flag_token = mut_rest[..sp].clone()
+                let .Some((flag_token, end)) = rdrt_builder_word(mut_rest, escape) else {
+                    opaque = true
+                    break
+                }
+                mut_rest = mut_rest[end..].trim().clone()
                 if flag_token == "--" {
-                    mut_rest = if sp < mut_rest.len() { mut_rest[sp..].trim().clone() } else { "" }
                     break
                 }
                 let eq = flag_token.find("=") ?? flag_token.len()
                 let name = flag_token[2..eq].clone()
+                let name_pos: u64 = 0
+                while name_pos < name.len()
+                    && (wa_is_word_byte(name.byte(name_pos)) || name.byte(name_pos) == 45)
+                {
+                    name_pos += 1
+                }
+                if name_pos == 0 || name_pos != name.len() {
+                    opaque = true
+                    break
+                }
                 let value = if eq < flag_token.len() { flag_token[eq + 1..].clone() } else { "" }
                 flags.push((ascii_lower(name), value))
-                mut_rest = if sp < mut_rest.len() { mut_rest[sp..].trim().clone() } else { "" }
             }
         }
+        if incomplete {
+            out.push(RdrtInstr {
+                keyword: keyword.clone(),
+                args: "",
+                text: keyword.clone(),
+                start_line: line_no,
+                flags: Vec.new(),
+                json_strings: Vec.new(),
+            })
+            break
+        }
         let json_strings: Vec<str> = Vec.new()
-        if mut_rest.starts_with("[") {
+        if !opaque && mut_rest.starts_with("[") {
             match rdrt_parse_json_string_array(mut_rest) {
                 .Some(values) => {
                     for v in values {
@@ -260,17 +343,20 @@ fn rdrt_parse_instructions(text: str) -> Vec<RdrtInstr> {
         let header_for_heredoc = if keyword == "run" || keyword == "copy" || keyword == "add"
             || keyword == "onbuild"
         {
-            if keyword == "onbuild" {
-                mut_rest.clone()
-            } else {
+            if opaque {
                 raw.clone()
+            } else {
+                mut_rest.clone()
             }
         } else {
             ""
         }
+        let unclosed_heredoc = false
         if header_for_heredoc.contains("<<") && !header_for_heredoc.starts_with("[") {
             match rdrt_heredoc_markers(header_for_heredoc) {
-                .None => {}
+                .None => {
+                    unclosed_heredoc = true
+                }
                 .Some(markers) => {
                     let body: Vec<str> = Vec.new()
                     for marker in markers {
@@ -294,6 +380,7 @@ fn rdrt_parse_instructions(text: str) -> Vec<RdrtInstr> {
                             }
                         }
                         if !closed {
+                            unclosed_heredoc = true
                             break
                         }
                     }
@@ -311,14 +398,16 @@ fn rdrt_parse_instructions(text: str) -> Vec<RdrtInstr> {
                 }
             }
         }
+        opaque = opaque || unclosed_heredoc
         out.push(RdrtInstr {
             keyword: keyword.clone(),
-            args: mut_rest.clone(),
-            text: text_value,
+            args: if opaque { "" } else { mut_rest.clone() },
+            text: if opaque { keyword.clone() } else { text_value },
             start_line: line_no,
-            flags,
-            json_strings: json_strings.clone(),
+            flags: if opaque { Vec.new() } else { flags },
+            json_strings: if opaque { Vec.new() } else { json_strings.clone() },
         })
+        if unclosed_heredoc { break }
     }
     out
 }

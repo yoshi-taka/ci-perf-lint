@@ -46,6 +46,7 @@ pub struct SourceFileAudit {
     pub wildcard_exports: Vec<SourceWildcardExport>
     pub snapshots: Vec<SourceSnapshot>
     pub failed: bool
+    pub valid: bool
     pub notes: Vec<str>
 }
 
@@ -634,8 +635,9 @@ pub fn collect_source_audit_with_cache(
     }
     let source_files: Set<str> = Set.new()
     let failed: u64 = 0
-    let unsupported: u64 = 0
     let first_failure = ""
+    let partial_components: u64 = 0
+    let first_component_note = ""
     let disk_idx: u64 = 0
     for path in files.clone() {
         let audit_opt: Option<SourceFileAudit> = .None
@@ -674,30 +676,24 @@ pub fn collect_source_audit_with_cache(
             continue
         }
         if audit.notes.len() > 0 {
-            let msg = "SFC audit partial in $path: "
-            let ni: u64 = 0
-            while ni < audit.notes.len() {
-                if ni > 0 {
-                    msg.push("; ")
+            partial_components += 1
+            if partial_components == 1 {
+                first_component_note = "$path: ${audit.notes[0]}"
+                for i in 1..audit.notes.len() {
+                    first_component_note.push("; ")
+                    first_component_note.push(audit.notes[i].clone())
                 }
-                msg.push(audit.notes[ni].clone())
-                ni += 1
             }
-            msg.push(". Only supported script/template regions and static references were audited.")
-            scan.warnings.push(AnalysisWarning.new(
-                .ScanWarning,
-                "source-audit",
-                msg,
-            ))
         }
         if audit.failed {
             failed += 1
             if first_failure.is_empty() {
                 first_failure = path.clone()
             }
-            continue
         }
-        let _ = source_files.insert(path.clone())
+        if audit.valid {
+            let _ = source_files.insert(path.clone())
+        }
         for imp in audit.imports {
             imports.push(imp.clone())
         }
@@ -708,12 +704,11 @@ pub fn collect_source_audit_with_cache(
             snapshots.push(snap.clone())
         }
     }
-    if failed > 0 || unsupported > 0 {
-        let suffix = if first_failure.len() > 0 { " First failure: $first_failure." } else { "" }
+    if partial_components > 0 {
         scan.warnings.push(AnalysisWarning.new(
             .ScanWarning,
             "source-audit",
-            "Source audit incomplete: skipped $unsupported Vue/Svelte/Astro files and $failed JS/TS read/parse failures.$suffix".clone(),
+            "SFC audit partial in $partial_components component files: $first_component_note. Only supported script/template regions and static references were audited.",
         ))
     }
     let barrels: Vec<SourceBarrel> = Vec.new()
@@ -739,6 +734,13 @@ pub fn collect_source_audit_with_cache(
             mut resolver,
             mut scan,
         )
+    }
+    if failed > 0 {
+        scan.warnings.push(AnalysisWarning.new(
+            .ScanWarning,
+            "source-audit",
+            "Source audit incomplete: skipped 0 Vue/Svelte/Astro files and $failed JS/TS read/parse failures. First failure: $first_failure.",
+        ))
     }
     SourceAuditResult { imports, wildcard_exports: wildcards, barrels, snapshots }
 }

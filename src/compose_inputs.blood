@@ -1,26 +1,98 @@
 namespace actions_performance_lint
 
-// Compose accepts arbitrary filenames through -f and COMPOSE_FILE.
+fn docker_repository_relative(path: str, root: str) -> Option<str> {
+    let relative = if path.starts_with("/") {
+        if path == root { return .Some(".") }
+        let prefix = if root == "/" { "/" } else { "${root}/" }
+        if !path.starts_with(prefix) { return .None }
+        path[prefix.len()..].clone()
+    } else {
+        path.clone()
+    }
+    if relative == ".." || relative.starts_with("../") { return .None }
+    .Some(relative)
+}
+
+// The inventory intentionally prunes some directories and only eagerly loads
+// known configuration filenames. An explicit CI input can be outside that set.
+fn preload_docker_input(mut scan: RepositoryScanContext, root: str, path: str) -> bool needs { std.sys.Fs } {
+    let relative = docker_repository_relative(path, root) ?? return false
+    if scan.cached_has_text(path) { return true }
+    let disk = rsc_canonical_join(root, relative)
+    let resolved = std.sys.Fs.resolve(disk) ?? return false
+    if !cgh_within(root, resolved) { return false }
+    let stat = std.sys.Fs.stat(resolved) ?? return false
+    if stat.kind == .Dir {
+        let _ = scan.known_dirs.insert(path.clone())
+        return true
+    }
+    if stat.kind != .File { return false }
+    let _ = scan.known_paths.insert(path.clone())
+    let text = rsc_probe_read_text(resolved) ?? return true
+    let _ = scan.text_cache.insert(path.clone(), text)
+    true
+}
+
+// Build targets and the DB rule intentionally use different Compose evidence:
+// builds use the first -f (or first existing default); DB startup can merge files.
 fn preload_compose_inputs(mut scan: RepositoryScanContext, workflows: Vec<WorkflowDocument>) needs { std.sys.Fs } {
+    let root: Option<str> = .None
     for workflow in workflows {
         for job in workflow.jobs {
             for step in job.steps {
-                if !(step.run ?? "").contains("compose") { continue }
+                let run = step.run ?? ""
+                if !run.contains("compose") { continue }
+                if root.is_none() {
+                    root = .Some(std.sys.Fs.resolve(scan.repo_root) ?? return)
+                }
+                let .Some(canonical_root) = root else { return }
                 for invocation in parse_compose_invocations(step) {
                     for group in dbio_compose_file_groups(workflow, job, step, invocation) {
                         for path in group {
-                            if !scan.known_paths.contains(path.clone()) || scan.text_cache.contains(path.clone()) {
-                                continue
-                            }
-                            let root = std.sys.Fs.resolve(scan.repo_root) ?? continue
-                            let resolved = std.sys.Fs.resolve(scan.resolve(path)) ?? continue
-                            if !resolved.starts_with("$root/") { continue }
-                            let text = rsc_probe_read_text(resolved) ?? continue
-                            let _ = scan.text_cache.insert(path.clone(), text)
+                            let _ = preload_docker_input(mut scan, canonical_root, path)
+                        }
+                    }
+                }
+                let directory = rdcx_normalize(workflow_working_directory(workflow, job, step))
+                for words in shell_invocations(run, true) {
+                    let .Some(build) = rdcx_parse_compose_build(words) else { continue }
+                    for path in rdcx_compose_build_paths(directory, build.0) {
+                        if preload_docker_input(mut scan, canonical_root, path) {
+                            break
                         }
                     }
                 }
             }
         }
+    }
+}
+
+fn preload_docker_target_inputs(
+    mut scan: RepositoryScanContext,
+    mut targets: Vec<DcxTarget>,
+    canonical_root: str,
+) needs { std.sys.Fs } {
+    if canonical_root.is_empty() { return }
+    let paths_changed = false
+    let index: u64 = 0
+    while index < targets.len() {
+        let target = targets[index].clone()
+        let context = docker_repository_relative(target.context, canonical_root) ?? target.context
+        let dockerfile = docker_repository_relative(target.dockerfile, canonical_root) ?? target.dockerfile
+        if context != target.context || dockerfile != target.dockerfile {
+            target.context = context.clone()
+            target.dockerfile = dockerfile.clone()
+            targets[index] = target.clone()
+            paths_changed = true
+        }
+        let _ = preload_docker_input(mut scan, canonical_root, target.dockerfile)
+        let specific = rdcx_dockerignore_candidate(target.dockerfile)
+        if !preload_docker_input(mut scan, canonical_root, specific) {
+            let _ = preload_docker_input(mut scan, canonical_root, rdcx_context_dockerignore(target.context))
+        }
+        index += 1
+    }
+    if paths_changed {
+        targets = rdcx_dedupe_targets(targets)
     }
 }

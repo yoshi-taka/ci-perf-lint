@@ -9,6 +9,7 @@ pub struct GradleCommand {
     pub tasks: Vec<str>
     pub parallel_configured: bool
     pub user_home: Option<str>
+    pub user_home_unknown: bool
 }
 
 fn gc_value_options() -> Vec<str> {
@@ -26,6 +27,7 @@ fn gc_info_options() -> Vec<str> {
 }
 
 fn gc_relative_directory(base: Option<str>, value: str) -> Option<str> {
+    if value.starts_with("/") { return .None }
     let base_owned = base.clone()
     let .Some(b) = base_owned else { return .None }
     let dir = mbc_resolve_directory(.Some(b.clone()), value) ?? return .None
@@ -207,7 +209,7 @@ pub fn collect_gradle_commands(
                 gc_relative_directory(.Some("."), d)
             }
         }
-        .None => .None
+        .None => .Some(".")
     }
     let env: Map<str, YamlValue> = Map.new()
     environment.for_each { key, value =>
@@ -367,6 +369,8 @@ pub fn collect_gradle_commands(
                 if prop.starts_with("gradle.user.home=") {
                     mut_user_home = .Some(gc_relative_directory(directory, prop[17..].clone()))
                 }
+            } else if mut_global_options && word.starts_with("-P") && word.len() > 2 {
+                // Inline project property; it does not change the selected tasks.
             } else if mut_global_options && word.starts_with("-p") && word.len() > 2 {
                 mut_project_directory = gc_relative_directory(directory, word[2..].clone())
             } else if mut_global_options && word.starts_with("-g") && word.len() > 2 {
@@ -390,19 +394,15 @@ pub fn collect_gradle_commands(
             }
             mut_index += 1
         }
-        let final_user_home: Option<str> = match mut_cli_user_home.clone() {
-            .Some(v) => v.clone(),
-            .None => match mut_user_home.clone() {
-                .Some(v) => v.clone(),
-                .None => .None
-            }
-        }
+        let selected_home = if mut_cli_user_home.is_some() { mut_cli_user_home } else { mut_user_home }
+        let final_user_home: Option<str> = selected_home ?? .None
         out.push(GradleCommand {
             directory: mut_project_directory.clone(),
             lifecycle: mut_lifecycle && !mut_inactive && !mut_opaque,
             tasks: tasks.clone(),
             parallel_configured: mut_parallel,
             user_home: final_user_home.clone(),
+            user_home_unknown: selected_home.is_some() && final_user_home.is_none(),
         })
     }
     out

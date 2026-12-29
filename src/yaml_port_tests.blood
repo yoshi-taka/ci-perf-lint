@@ -272,6 +272,37 @@ test "yaml port: syntax error messages and positions match CI parser contract" {
     }
 }
 
+test "yaml port: incomplete flow collection warnings identify the missing delimiter" {
+    let sequence = "Flow sequence in block collection must be sufficiently indented and end with a ]"
+    let mapping = "Flow map in block collection must be sufficiently indented and end with a }"
+    let no_break = yp_err("jobs: [", false) ?? { assert false; return }
+    assert workflow_yaml_error_detail("jobs: [", no_break) == "${sequence} at line 1, column 8:\n\njobs: [\n       ^\n"
+    let with_break = yp_err("jobs: [\n", false) ?? { assert false; return }
+    assert workflow_yaml_error_detail("jobs: [\n", with_break) == "${sequence} at line 2, column 1:\n\njobs: [\n\n^\n"
+    let seq_dedent = "on: [push\njobs: {}\n"
+    let seq_err = yp_err(seq_dedent, false) ?? { assert false; return }
+    assert workflow_yaml_error_detail(seq_dedent, seq_err) == "${sequence} at line 2, column 1:\n\non: [push\njobs: {}\n^\n"
+    let map_dedent = "jobs: {\n  test: okay\non: push\n"
+    let map_err = yp_err(map_dedent, false) ?? { assert false; return }
+    assert workflow_yaml_error_detail(map_dedent, map_err) == "${mapping} at line 3, column 1:\n\n  test: okay\non: push\n^\n"
+    let indented = yp_err("jobs:\n  tests: [push\n  next: {}\n", false) ?? { assert false; return }
+    assert indented.msg == sequence && indented.line == 3u64 && indented.col == 1u64
+    let nested_map = yp_err("jobs: [{test\n", false) ?? { assert false; return }
+    assert nested_map.msg == mapping && nested_map.line == 2u64 && nested_map.col == 1u64
+    let wrong_bracket = yp_err("jobs: {test]\n", false) ?? { assert false; return }
+    assert wrong_bracket.msg == mapping && wrong_bracket.line == 1u64 && wrong_bracket.col == 12u64
+    let root = yp_err("[\n", false) ?? { assert false; return }
+    assert root.msg == "Flow sequence must end with a ]" && root.line == 1u64 && root.col == 2u64
+    assert yp_err("on: [\n  push,\n  pull_request\n]\njobs: {}\n", false) is .None
+}
+
+test "yaml port: multiple documents report the second document marker" {
+    let source = "on: push\njobs: {}\n---\nsecond: one\n"
+    let err = yp_err(source, false) ?? { assert false; return }
+    assert err.kind == .MultipleDocuments
+    assert workflow_yaml_error_detail(source, err) == "Source contains multiple documents; please use YAML.parseAllDocuments() at line 3, column 1:\n\njobs: {}\n---\n^\n"
+}
+
 test "yaml port: utf16 columns after astral characters and CRLF" {
     let src = "jobs:\n  b: {runs-on: ubuntu-latest, steps: [{name: \"🌟\", run: npm install}]}\n"
     let w = parse_workflow(".github/workflows/ci.yml", "", src)?
@@ -308,4 +339,103 @@ test "yaml port: alias expansion and nesting limits stay bounded" {
         .Some(e) => assert e.msg.contains("nesting limit")
         .None => assert false
     }
+}
+
+test "yaml port: workflow jobs and fields require YAML strings" {
+    let w = parse_workflow(
+        "/repo/.github/workflows/ci.yml", "/repo",
+        "%YAML 1.1\n---\non: push\nname: true\njobs:\n  True: {runs-on: ubuntu-latest}\n  03: {runs-on: ubuntu-latest}\n  '': {runs-on: ubuntu-latest}\n  2026-12-29: {runs-on: ubuntu-latest}\n  !!timestamp '2026-12-28T10:15:00+02:00': {runs-on: ubuntu-latest}\n  '2026-12-27': {if: false, steps: [{run: 123, with: [bad]}, {run: echo ok}]}\n",
+    )?
+    assert w.on_node is .None
+    assert w.name is .None
+    assert w.jobs.len() == 1u64
+    let job = w.jobs[0]
+    assert job.id == "2026-12-27"
+    assert !job.has_if
+    assert job.steps[0].run is .None
+    assert job.steps[0].with_node is .None
+    assert job.steps[1].run == .Some("echo ok")
+}
+
+test "yaml port: aliases replacing job keys keep the overriding job" {
+    let w = parse_workflow(
+        "/repo/.github/workflows/ci.yml", "/repo",
+        "key: &key build\non: push\njobs:\n  build: {runs-on: ubuntu-latest, steps: [{run: npm install}]}\n  other: {runs-on: ubuntu-latest}\n  ? *key\n  : {runs-on: ubuntu-latest, steps: [{run: echo okay}]}\n",
+    )?
+    assert w.jobs.len() == 2u64
+    assert w.jobs[0].id == "build"
+    assert w.jobs[0].steps[0].run == .Some("echo okay")
+    assert w.jobs[1].id == "other"
+}
+
+test "yaml port: deep merges retain inherited values and source locations" {
+    let source = "base0: &base0 {command: npm install}\n"
+    let i = 1u64
+    while i <= 71u64 {
+        source.push("base${i}: &base${i} {<<: *base${i - 1u64}}\n")
+        i += 1u64
+    }
+    source.push("steps:\n  - <<: *base71\n")
+    let pipeline = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
+    assert pipeline.steps.len() == 1u64
+    assert pipeline.steps[0].command == "npm install"
+
+    let doc = YamlDoc.parse_ci(source, true)?
+    let root = doc.root() ?? { assert false; return }
+    let last = doc.get(root, "base71") ?? { assert false; return }
+    let command = doc.get(last, "command") ?? { assert false; return }
+    let loc = doc.location("pipeline.yml", command)
+    assert loc.line == 1u64 && loc.column == 25u64
+}
+
+test "yaml port: raw values convert collection keys and timestamp keys independently" {
+    let d = YamlDoc.parse_ci(
+        "%YAML 1.1\n---\n? [lint, node]\n: first\n? {os: linux}\n: second\n!!timestamp 2026-12-29: third\n'2026-12-29': literal\n0x10: old\n'16': new\nstamp: 2026-12-28 10:15:00.12 +02:00\nname: café_kit\n",
+        false,
+    )?
+    let root = d.root() ?? { assert false; return }
+    assert d.get(root, "[\"lint\",\"node\"]") is .None
+    let raw = d.value(root)
+    assert raw.get("[\"lint\",\"node\"]") is .Some(.Str("first"))
+    assert raw.get("{\"os\":\"linux\"}") is .Some(.Str("second"))
+    assert raw.get("2026-12-29T00:00:00.000Z") is .Some(.Str("third"))
+    assert raw.get("2026-12-29") is .Some(.Str("literal"))
+    assert raw.get("16") is .Some(.Str("new"))
+    assert raw.get("0x10") is .None
+    assert raw.get("stamp") is .Some(.Str("2026-12-28T08:15:00.120Z"))
+    assert raw.get("name") is .Some(.Str("café_kit"))
+}
+
+test "yaml port: attached documents keep their schema and resolved maps" {
+    let primary = YamlDoc.parse_ci("ci: okay\n", false)?
+    let extra = YamlDoc.parse_ci(
+        "%YAML 1.1\n---\nbase: &base {thing: yes}\nmerged: {<<: *base}\n",
+        true,
+    )?
+    let extra_root = extra.root() ?? { assert false; return }
+    let (doc, slot) = primary.attach_extra(extra, "extra.yml")
+    let root = yd_pack_id(slot, extra_root)
+    let merged = doc.get(root, "merged") ?? { assert false; return }
+    let thing = doc.get(merged, "thing") ?? { assert false; return }
+    assert doc.scalar_value(thing) is .Bool(true)
+    let loc = doc.location("ci.yml", thing)
+    assert loc.path == "extra.yml" && loc.line == 3u64
+}
+
+test "yaml port: plain nesting does not consume the reference budget" {
+    let source = "extra: ${"[".repeat(129u64)}true${"]".repeat(129u64)}\njobs: {build: {runs-on: ubuntu-latest}}\n"
+    let w = parse_workflow("/repo/.github/workflows/ci.yml", "/repo", source)?
+    assert w.jobs.len() == 1u64
+
+    let deep_ref = "a: &a ok\nextra: ${"{k: ".repeat(130u64)}*a${"}".repeat(130u64)}\n"
+    let err = yp_err(deep_ref, false) ?? { assert false; return }
+    assert err.kind == .BadReference
+    assert err.msg == "YAML alias/merge nesting limit exceeded"
+}
+
+test "yaml port: workflow size limit counts UTF-16 units" {
+    let comment = "á".repeat(2_500_001u64)
+    let source = "# $comment\njobs: {build: {runs-on: ubuntu-latest}}\n"
+    let w = parse_workflow("/repo/.github/workflows/ci.yml", "/repo", source)?
+    assert w.jobs.len() == 1u64
 }

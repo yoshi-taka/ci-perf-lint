@@ -28,6 +28,13 @@ test "gitlab code quality entries" {
     assert render_gitlab_code_quality(Vec.new()) == "[]"
 }
 
+test "gitlab code quality matches JSON.stringify control character escapes" {
+    let path = ".github/workflows/a\x08b\x0cc.yml"
+    let finding = Diagnostic.new("missing-concurrency", .Warning, path, SourceLocation.new(path, 1, 1), "missing concurrency")
+    let text = render_gitlab_code_quality([finding])
+    assert text.contains("\"path\": \".github/workflows/a\\bb\\fc.yml\"")
+}
+
 test "fingerprint matches v1.7 TS NUL-joined sha256" {
     let f = Diagnostic.new(
         "missing-concurrency",

@@ -46,13 +46,7 @@ fn cx_buildkite_steps(doc: BuildkitePipeline) -> Vec<CxStep> {
         } else if step.command.len() > 0 {
             commands.push(step.command.clone())
         }
-        let label = if step.label.len() > 0 {
-            step.label.clone()
-        } else if step.key.len() > 0 {
-            step.key.clone()
-        } else {
-            "(unnamed)"
-        }
+        let label = br_step_label(step, "(unnamed)")
         let line = if step.command_line > 0 { step.command_line } else { step.line }
         let column = if step.command_column > 0 { step.command_column } else { step.column }
         let command_index: u64 = 0
@@ -90,7 +84,7 @@ fn cx_circleci_steps(doc: CircleCiDocument) -> Vec<CxStep> {
             if step.command.len() == 0 {
                 continue
             }
-            let step_name = if step.name.len() > 0 { step.name.clone() } else { "(unnamed)" }
+            let step_name = if step.has_name { step.name.clone() } else { "(unnamed)" }
             let line = if step.command_line > 0 { step.command_line } else { step.line }
             let column = if step.command_column > 0 { step.command_column } else { step.column }
             let working_directory: Option<str> = if step.working_directory.len() > 0 {

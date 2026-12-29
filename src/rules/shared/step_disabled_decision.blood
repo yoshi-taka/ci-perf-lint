@@ -2,33 +2,14 @@ namespace actions_performance_lint
 
 // Port of src/rules/shared/step-disabled-decision.ts.
 // The TS regex is `\b(?:steps\.[A-Za-z_][\w-]*|needs\.[A-Za-z_][\w-]*)\.outputs\.cache-hit\s*==\s*false\b`
-// (case-insensitive), hand-parsed: find `.outputs.cache-hit`, a `== false`
-// tail, and a `steps.`/`needs.` reference with an identifier before it.
+// (case-insensitive).
 
 fn is_word_byte(b: u8) -> bool {
-    (b >= 48 && b <= 57)
-        || (b >= 65 && b <= 90)
-        || (b >= 97 && b <= 122)
-        || b == 95
-        || b == 45
+    tt_is_word_byte(b) || b == 45
 }
 
-fn is_ident_byte(b: u8) -> bool {
-    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
-}
-
-/// Start index of the last non-space char at or before `end`, exclusive end.
-fn trim_end_index(text: str, end: u64) -> u64 {
-    let e = end
-    while e > 0 {
-        let b = text.byte(e - 1)
-        if b == 32 || b == 9 || b == 10 || b == 13 {
-            e -= 1
-        } else {
-            return e
-        }
-    }
-    e
+fn is_ident_start_byte(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
 }
 
 /// Case-insensitive index of `needle` in `text`, searching from `from`.
@@ -53,31 +34,16 @@ fn cache_hit_comparison_at(condition: str, match_at: u64) -> bool {
     if !starts_with_at_ci(condition, match_at, prefix) {
         return false
     }
-    let i = match_at + prefix.len()
-    let before_eq = i
-    while i < condition.len() && (condition.byte(i) == 32 || condition.byte(i) == 9) {
-        i += 1
-    }
+    let i = skip_ecmascript_whitespace(condition, match_at + prefix.len())
     if !starts_with_at_ci(condition, i, "==") {
         return false
     }
-    i += 2
-    while i < condition.len() && (condition.byte(i) == 32 || condition.byte(i) == 9) {
-        i += 1
-    }
+    i = skip_ecmascript_whitespace(condition, i + 2)
     if !starts_with_at_ci(condition, i, "false") {
         return false
     }
     let after = i + 5
-    if after < condition.len() {
-        let b = condition.byte(after)
-        if is_word_byte(b) {
-            return false
-        }
-    }
-    // `before_eq` unused; kept for clarity of the matched span.
-    let _ = before_eq
-    true
+    after == condition.len() || !tt_is_word_byte(condition.byte(after))
 }
 
 /// Start of the `steps.`/`needs.` reference ending at the `.outputs` dot.
@@ -89,29 +55,28 @@ fn cache_hit_ref_start(condition: str, at: u64) -> Option<u64> {
     if ident_start == at {
         return .None
     }
-    if !is_ident_byte(condition.byte(ident_start)) {
+    if ident_start < 6 || !is_ident_start_byte(condition.byte(ident_start)) {
         return .None
     }
-    let prefix6 = if ident_start >= 6 { condition[ident_start - 6..ident_start] } else { "" }
-    if prefix6 == "steps." || prefix6 == "needs." {
-        .Some(ident_start - 6)
-    } else {
-        .None
+    let start = ident_start - 6
+    if start > 0 && tt_is_word_byte(condition.byte(start - 1)) {
+        return .None
     }
+    if starts_with_at_ci(condition, start, "steps.") || starts_with_at_ci(condition, start, "needs.") {
+        return .Some(start)
+    }
+    .None
 }
 
-fn has_outputs_cache_hit_false(condition: str) -> bool {
+fn first_false_cache_hit_comparison(condition: str) -> Option<u64> {
     let from: u64 = 0
-    let found = false
-    while !found {
-        let .Some(at) = find_ci(condition, ".outputs.cache-hit", from) else { return false }
-        if cache_hit_comparison_at(condition, at) && cache_hit_ref_start(condition, at) is .Some(_) {
-            found = true
-        } else {
-            from = at + 1
+    while find_ci(condition, ".outputs.cache-hit", from) is .Some(at) {
+        if cache_hit_comparison_at(condition, at) && cache_hit_ref_start(condition, at) is .Some(start) {
+            return .Some(start)
         }
+        from = at + 1
     }
-    true
+    .None
 }
 
 fn normalize_condition(text: str) -> str {
@@ -137,14 +102,9 @@ pub fn step_condition_is_statically_disabled(scalar_if_false: bool, condition: O
     if normalized == "false" {
         return true
     }
-    if !has_outputs_cache_hit_false(normalized) || normalized.contains("||") {
+    if normalized.contains("||") {
         return false
     }
-    match find_ci(normalized, ".outputs.cache-hit", 0) {
-        .Some(at) => match cache_hit_ref_start(normalized, at) {
-            .Some(ref_start) => !normalized[..ref_start].trim_end().ends_with("!"),
-            .None => false
-        },
-        .None => false
-    }
+    let .Some(start) = first_false_cache_hit_comparison(normalized) else { return false }
+    !normalized[..start].trim_end().ends_with("!")
 }

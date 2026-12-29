@@ -1,7 +1,6 @@
 namespace actions_performance_lint
 
-// Port of missing-dependency-cache (GitHub Actions path; other CI document
-// models are not ported yet).
+// GitHub Actions path. Other providers use cross_ci_rules.blood.
 
 pub fn missing_dependency_cache_meta() -> RuleMeta {
     let m = RuleMeta.new(
@@ -124,30 +123,11 @@ fn mdc_compute_manual_coverage(
     covered
 }
 
-fn mdc_release_name_char(b: u8) -> bool {
-    b == 32 || b == 9 || b == 10 || b == 13 || b == 95 || b == 46 || b == 47 || b == 45
-}
-
 fn mdc_release_name_matches(text: str) -> bool {
-    let lower = ascii_lower(text)
-    let words = "release|rollback|promote|nightly|tag|publish|version|deploy".split("|")
-    for word in words {
-        let from: u64 = 0
-        while from < lower.len() {
-            let idx = find_ci(lower, word, from) ?? lower.len()
-            if idx >= lower.len() {
-                break
-            }
-            let before_ok = idx == 0 || mdc_release_name_char(lower.byte(idx - 1))
-            let end = idx + word.len()
-            let after_ok = end >= lower.len() || mdc_release_name_char(lower.byte(end))
-            if before_ok && after_ok {
-                return true
-            }
-            from = idx + 1
-        }
-    }
-    false
+    workflow_name_matches_token(
+        text,
+        ["release", "rollback", "promote", "nightly", "tag", "publish", "version", "deploy"],
+    )
 }
 
 fn mdc_step_pushes_or_publishes(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
@@ -239,10 +219,8 @@ fn mdc_job_is_release_like(workflow: WorkflowDocument, job: WorkflowJob) -> bool
                 if command == "push" {
                     return true
                 }
-                for arg in inv {
-                    if arg == "--push" {
-                        return true
-                    }
+                if inv.len() > 2 && inv.slice(2, inv.len()).contains("--push") {
+                    return true
                 }
             }
         }

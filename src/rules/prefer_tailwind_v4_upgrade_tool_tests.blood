@@ -142,12 +142,12 @@ test "tailwind v4 upgrade tool anchors on the first Node 20+ setup step" {
     let w = parse_workflow(
         "ci.yml",
         "",
-        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 18\n      - uses: actions/setup-node@v6\n        with:\n          node-version: 22\n      - run: npm run test\n",
+        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 19.9\n      - uses: actions/setup-node@v6\n        with:\n          node-version: 22.0\n      - run: npm run test\n",
     )?
     let findings = check_prefer_tailwind_v4_upgrade_tool(
         w,
         tw_test_ctx(.Some("^3.4.17"), .Some(3), false, false, false),
     )
     assert findings.len() == 1
-    assert findings[0].message.contains("Node 22")
+    assert findings[0].message.contains("Node 22 while")
 }

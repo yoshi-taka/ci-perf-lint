@@ -13,8 +13,12 @@ fn set_char_end(text: str, i: u64) -> u64 {
     if i + width <= text.len() { i + width } else { text.len() }
 }
 
-fn is_ws_or_delim(b: u8) -> bool {
-    b == 32 || b == 9 || b == 10 || b == 13 || b == 59 || b == 124 || b == 38 || b == 40 || b == 41
+fn shell_comment_start(text: str, index: u64) -> bool {
+    if index == 0 || ecmascript_whitespace_before(text, index) {
+        return true
+    }
+    let b = text.byte(index - 1)
+    b == 59 || b == 124 || b == 38 || b == 40 || b == 41
 }
 
 pub fn shell_execution_texts(text: str, depth: u64) -> Vec<str> {
@@ -42,7 +46,7 @@ fn compute_shell_execution_texts(text: str, depth: u64) -> Vec<str> {
             }
             continue
         }
-        if c == 35 && quote == 0 && (i == 0 || is_ws_or_delim(text.byte(i - 1))) {
+        if c == 35 && quote == 0 && shell_comment_start(text, i) {
             let j = i
             while j < text.len() && text.byte(j) != 10 {
                 j += 1

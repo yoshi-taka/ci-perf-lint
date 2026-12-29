@@ -214,6 +214,29 @@ test "source resolution tsconfig exact wildcard paths fallback and baseUrl stay 
     }
 }
 
+test "source resolution tsconfig uses last duplicate key without adding wildcard ties" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("tsconfig.json", "{\"compilerOptions\":{\"paths\":{\"exact\":false,\"exact\":[\"src/a.ts\"],\"@/*\":[\"wrong/*\"],\"@/*\":[\"src/*\"]}}}")
+        fx.add("src/a.ts", "")
+        let resolver = fx.ts_new()
+        assert resolver.resolve(mut fx.scan, "app.ts", "exact") == .Some("file:src/a.ts")
+        assert resolver.resolve(mut fx.scan, "app.ts", "@/a") == .Some("file:src/a.ts")
+        assert fx.scan.warnings.len() == 0
+    }
+}
+
+test "source resolution tsconfig files does not treat a trailing slash as an exact filename" {
+    provide { std.sys.SystemFs } {
+        let fx = sr_fixture()
+        fx.add("tsconfig.json", "{\"files\":[\"src/a.ts/\",\"src/b.ts\"],\"compilerOptions\":{\"paths\":{\"exact\":[\"src/target.ts\"]}}}")
+        fx.add("src/target.ts", "")
+        let resolver = fx.ts_new()
+        assert resolver.resolve(mut fx.scan, "src/a.ts", "exact").is_none()
+        assert resolver.resolve(mut fx.scan, "src/b.ts", "exact") == .Some("file:src/target.ts")
+    }
+}
+
 test "source resolution local tsconfig inheritance keeps origins and nearest overrides" {
     provide { std.sys.SystemFs } {
         let fx = sr_fixture()
@@ -364,10 +387,14 @@ fn sr_repeat(unit: str, count: u64, separator: str) -> str {
 
 test "source resolution oversized invalid and prototype paths are visibly unsupported" {
     provide { std.sys.SystemFs } {
+        let oversized: Vec<str> = Vec.new()
+        for i in 0..1025 {
+            oversized.push("\"k$i\":[\"leaf\"]")
+        }
         let paths_cases = [
             "{\"alias\":[${sr_repeat("\"leaf\"", 17, ",")}]}".clone(),
             "{\"alias\":[\"leaf/*\"]}",
-            "{${sr_repeat("\"k\":[\"leaf\"]", 1025, ",")}}".clone(),
+            "{${sr_join_comma(oversized)}}".clone(),
             "{\"__proto__\":[\"leaf\"]}",
         ]
         for paths in paths_cases {

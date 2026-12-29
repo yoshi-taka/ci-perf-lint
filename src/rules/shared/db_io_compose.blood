@@ -1,8 +1,6 @@
 namespace actions_performance_lint
 
-// Slice of src/rules/shared/db-io-compose.ts: compose invocation parsing and
-// the DB hint fallback. File-backed service inspection waits for repository
-// scan context.
+// Compose invocation parsing and file-backed service inspection for db-io-reduce.
 
 pub struct DbioComposeInvocation {
     pub args: Vec<str>
@@ -212,26 +210,25 @@ pub struct DbioComposeService {
     pub env: Option<YamlValue>
 }
 
+fn dbio_compose_words(text: str) -> Vec<str> {
+    let normalized = text.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+    normalized.split(" ").filter { word => !word.is_empty() }
+}
+
 fn dbio_compose_value_strings(value: YamlValue) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     match value {
         .Str(s) => {
-            for part in s.split(" ") {
-                let t = part.trim().clone()
-                if t.len() > 0 {
-                    out.push(t)
-                }
+            for word in dbio_compose_words(s) {
+                out.push(word.clone())
             }
         }
         .Seq(items) => {
             for item in items {
                 match item {
                     .Str(s) => {
-                        for part in s.split(" ") {
-                            let t = part.trim().clone()
-                            if t.len() > 0 {
-                                out.push(t)
-                            }
+                        for word in dbio_compose_words(s) {
+                            out.push(word.clone())
                         }
                     }
                     _ => {}
@@ -290,24 +287,12 @@ fn dbio_compose_parse_profiles(value: YamlValue) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     match value {
         .Str(s) => {
-            for part in s.split(",") {
-                let t = part.trim().clone()
-                if t.len() > 0 {
-                    out.push(t)
-                }
-            }
+            out.push(s.clone())
         }
         .Seq(items) => {
             for item in items {
                 match item {
-                    .Str(s) => {
-                        for part in s.split(",") {
-                            let t = part.trim().clone()
-                            if t.len() > 0 {
-                                out.push(t)
-                            }
-                        }
-                    }
+                    .Str(s) => out.push(s.clone()),
                     _ => {}
                 }
             }
@@ -356,7 +341,7 @@ fn dbio_compose_read_services(
             .None => return .None
         }
         let value = doc.value(root)
-        if value.get("include").is_some() {
+        if !(value is .Map(_)) || value.get("include").is_some() {
             return .None
         }
         let services_val = match value.get("services") {
@@ -501,27 +486,16 @@ fn dbio_compose_read_services(
     .Some(services)
 }
 
-fn dbio_compose_env_files(env: Map<str, YamlValue>) -> Vec<str> {
-    match env.get("COMPOSE_FILE") ?? .Null {
-        .Str(s) => {
-            let parts = s.split(":")
-            let out: Vec<str> = Vec.new()
-            for p in parts {
-                let t = p.trim().clone()
-                if t.len() > 0 {
-                    out.push(t)
-                }
-            }
-            out
-        }
+fn dbio_compose_env_files(value: YamlValue) -> Vec<str> {
+    match value {
+        .Str(s) => dbio_compose_words(s.replace(":", " ")),
         .Seq(items) => {
             let out: Vec<str> = Vec.new()
             for it in items {
                 match it {
                     .Str(s) => {
-                        let t = s.trim().clone()
-                        if t.len() > 0 {
-                            out.push(t)
+                        if !s.trim().is_empty() {
+                            out.push(s.clone())
                         }
                     }
                     _ => {}
@@ -540,10 +514,17 @@ pub fn dbio_compose_file_groups(
     invocation: DbioComposeInvocation,
 ) -> Vec<Vec<str>> {
     let out: Vec<Vec<str>> = Vec.new()
-    let step_env = workflow_step_env(workflow, job, step)
     let mut_names: Vec<str> = invocation.files.clone()
     if mut_names.len() == 0 {
-        mut_names = dbio_compose_env_files(step_env)
+        for node in [step.node, job.node, workflow.root] {
+            let env = workflow.doc.get(node, "env") ?? continue
+            let files = workflow.doc.get(env, "COMPOSE_FILE") ?? continue
+            let names = dbio_compose_env_files(workflow.doc.value(files))
+            if !names.is_empty() {
+                mut_names = names
+                break
+            }
+        }
     }
     if mut_names.len() == 0 {
         mut_names = "compose.yml|compose.yaml|docker-compose.yml|docker-compose.yaml".split("|")
@@ -553,7 +534,12 @@ pub fn dbio_compose_file_groups(
             return Vec.new()
         }
     }
-    let base = workflow_working_directory(workflow, job, step)
+    let step_directory = step.working_directory ?? ""
+    let base = if step_directory.is_empty() {
+        default_directory_for_node(workflow.doc, job.node) ?? ""
+    } else {
+        step_directory
+    }
     let dir = match invocation.working_directory {
         .None => dbio_posix_normalize(base),
         .Some(wd) => if wd.len() == 0 {

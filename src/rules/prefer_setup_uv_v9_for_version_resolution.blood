@@ -1,9 +1,6 @@
 namespace actions_performance_lint
 
-// Port of src/rules/prefer-setup-uv-v9-for-version-resolution.ts. The
-// scan-context branch (reading uv.toml/pyproject.toml to prove a workspace
-// default resolves latest) is not ported; like the TS rule without a scan it
-// returns false there.
+// Resolve workspace defaults using uv.toml and pyproject.toml when available.
 
 pub fn prefer_setup_uv_v9_for_version_resolution_meta() -> RuleMeta {
     RuleMeta.new(

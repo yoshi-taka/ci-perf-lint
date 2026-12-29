@@ -50,3 +50,13 @@ test "nextjs minor milestone rules accept current, wrong-major and non-build wor
     )?
     assert check_prefer_nextjs_12_minor_performance_milestone(no_build, pnmpm_ctx("12.1.0", 12, 1)).len() == 0
 }
+
+test "nextjs minor milestone recognizes tab-separated comparators" {
+    let spec = ">=14.1.0\t<14.2.0"
+    let w = pnmpm_wf()?
+    let findings = check_prefer_nextjs_14_minor_performance_milestone(w, pnmpm_ctx(spec, 14, 1))
+    assert findings.len() == 1
+    assert findings[0].message.contains(spec)
+    assert version_spec_allows_locked(spec, "14.1.9")
+    assert !version_spec_allows_locked(spec, "14.2.0")
+}

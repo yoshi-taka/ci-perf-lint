@@ -147,10 +147,10 @@ fn fe_render_diff(
         let added = false
         if hunks.len() > 0 {
             let last_index = hunks.len() - 1
-            let last = hunks[last_index]
-            if range.start_line <= last.old_end + 2 + 1 {
-                last.old_end = if range.end_line > last.old_end { range.end_line } else { last.old_end }
-                last.edits.push(range.clone())
+            let old_end = hunks[last_index].old_end
+            if range.start_line <= old_end + 2 + 1 {
+                hunks[last_index].old_end = if range.end_line > old_end { range.end_line } else { old_end }
+                hunks[last_index].edits.push(range.clone())
                 added = true
             }
         }
@@ -251,6 +251,22 @@ fn fe_join_path(root: str, relative: str) -> str {
     }
 }
 
+fn fe_write_target(path: str, text: str) needs { std.sys.Fs } fails { FixError } {
+    // Update the existing file so permissions and hard links still apply.
+    let fd = match try std.sys.Fs.open(path, .Truncate) {
+        .Ok(opened) => move opened,
+        .Err(error) => {
+            if error.kind == .Denied {
+                fail FixError { message: "EACCES: permission denied, open '$path'" }
+            }
+            fail FixError { message: "Cannot write suggested edit target: $path" }
+        }
+    }
+    let written = try std.sys.Fs.write_all(fd, text)
+    std.sys.Fs.close(move fd) ?? fail FixError { message: "Cannot write suggested edit target: $path" }
+    if written is .Err(_) { fail FixError { message: "Cannot write suggested edit target: $path" } }
+}
+
 /// Apply (or preview) the suggested edits attached to findings.
 pub fn apply_suggested_edits(
     findings: Vec<Diagnostic>,
@@ -302,7 +318,7 @@ pub fn apply_suggested_edits(
             continue
         }
         let full_path = fe_join_path(repo_root, relative_path)
-        let before = std.sys.Fs.read_text(full_path) ?? {
+        let before = read_workflow_text(full_path) ?? {
             fail FixError { message: "Cannot read suggested edit target: $full_path" }
         }
         let after = fe_apply_edits(before, accepted)
@@ -310,9 +326,7 @@ pub fn apply_suggested_edits(
             continue
         }
         if write {
-            std.sys.write_text(full_path, after) ?? {
-                fail FixError { message: "Cannot write suggested edit target: $full_path" }
-            }
+            fe_write_target(full_path, after)?
         }
         changed.push(relative_path.clone())
         mut_applied += accepted.len()

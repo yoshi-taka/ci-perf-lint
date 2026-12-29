@@ -1,7 +1,6 @@
 namespace actions_performance_lint
 
-// Port of src/rules/prefer-node-run-over-npm-run.ts (GitHub Actions path;
-// other CI document models are not ported).
+// GitHub Actions path for prefer-node-run-over-npm-run.
 
 pub fn prefer_node_run_over_npm_run_meta() -> RuleMeta {
     let m = RuleMeta.new(

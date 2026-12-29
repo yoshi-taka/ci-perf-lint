@@ -4,6 +4,20 @@
 /// indentation validation.
 namespace yaml
 
+@cold
+priv fn flow_end_error(src: [u8], p: Parser, fr: Frame, kind: ErrorKind, pos: u64) -> Error {
+    let is_map = (fr.kind_flags & FK_MASK) == FK_FMAP
+    let root_eof = kind == .UnexpectedEof && p.nodes.get(fr.node_idx.to_u64()).start == 0u32
+    let message = if root_eof {
+        if is_map { "Flow map must end with a }" } else { "Flow sequence must end with a ]" }
+    } else if is_map {
+        "Flow map in block collection must be sufficiently indented and end with a }"
+    } else {
+        "Flow sequence in block collection must be sufficiently indented and end with a ]"
+    }
+    make_err(src, kind, pos, message)
+}
+
 @inline
 priv fn close_flow_container(
     src: [u8], mut p: Parser, fr: Frame, top: u64, base_depth: u64,
@@ -40,7 +54,8 @@ priv fn skip_flow_ws(src: [u8], mut p: Parser, block_indent: i32) fails { Error 
             consume_line_end(src, mut p)
             if p.pos >= n { return }
             if is_any_doc_marker(src, p.pos) {
-                fail make_err(src, .Syntax, p.pos, "document marker inside flow collection")
+                let f = p.frames.get(p.frames.len() - 1u64)
+                fail flow_end_error(src, p, f, .Syntax, p.pos)
             }
             let sp: u64 = count_spaces(src, p.pos)
             let nw: u64 = skip_hws(src, p.pos + sp)
@@ -54,7 +69,8 @@ priv fn skip_flow_ws(src: [u8], mut p: Parser, block_indent: i32) fails { Error 
                 continue
             }
             if sp.to_i32() <= block_indent && nc != ']' && nc != '}' {
-                fail make_err(src, .InvalidIndent, nw, "flow continuation line not indented enough")
+                let f = p.frames.get(p.frames.len() - 1u64)
+                fail flow_end_error(src, p, f, .InvalidIndent, p.pos)
             }
             p.pos = nw
         } else {
@@ -258,6 +274,12 @@ priv fn parse_flow(src: [u8], mut p: Parser, block_indent: i32, root_prop: Pendi
             }
             p.pos = after
             skip_flow_ws(src, mut p, block_indent)?
+            if p.pos >= n {
+                fail flow_end_error(src, p, fr, .UnexpectedEof, p.pos)
+            }
+            if src[p.pos] == ']' {
+                fail flow_end_error(src, p, fr, .Syntax, p.pos)
+            }
             if p.pos < n && src[p.pos] == ':'
                 && (val_json || !is_plain_safe_at(src, p.pos + 1u64, true))
             {
@@ -277,11 +299,20 @@ priv fn parse_flow(src: [u8], mut p: Parser, block_indent: i32, root_prop: Pendi
             fail make_err(src, .Syntax, p.pos, "expected ':', ',', or '}' in flow mapping")
         }
 
+        let before_ws = p.pos
         skip_flow_ws(src, mut p, block_indent)?
         if p.pos >= n {
-            fail make_err(src, .UnexpectedEof, p.pos, "unterminated flow collection")
+            let eof = if before_ws == 1u64 && p.nodes.get(fr.node_idx.to_u64()).start == 0u32 {
+                before_ws
+            } else {
+                p.pos
+            }
+            fail flow_end_error(src, p, fr, .UnexpectedEof, eof)
         }
         let c: u8 = src[p.pos]
+        if (fk == FK_FMAP && c == ']') || (fk != FK_FMAP && c == '}') {
+            fail flow_end_error(src, p, fr, .Syntax, p.pos)
+        }
 
         // Expecting `,` or closing bracket.
         if (fr.kind_flags & FF_EXPECT_SEP) != 0u16 {
@@ -346,7 +377,7 @@ priv fn parse_flow(src: [u8], mut p: Parser, block_indent: i32, root_prop: Pendi
         if c == '&' || c == '!' {
             pp = parse_flow_props(src, mut p, block_indent)?
             if p.pos >= n {
-                fail make_err(src, .UnexpectedEof, p.pos, "unterminated flow collection after property")
+                fail flow_end_error(src, p, fr, .UnexpectedEof, p.pos)
             }
             c = src[p.pos]
         }

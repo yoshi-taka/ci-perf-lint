@@ -146,6 +146,14 @@ pub fn rd_emit_collector_warnings(
     workflows: Vec<WorkflowDocument>,
 ) needs { std.sys.Fs } {
     let gates = rd_compute_gate_results(context, workflows)
+    rd_emit_collector_warnings_with_gates(mut context, findings, gates)
+}
+
+fn rd_emit_collector_warnings_with_gates(
+    mut context: RuleContext,
+    findings: Vec<Diagnostic>,
+    gates: RdGateResults,
+) {
     let applicable_ids: Vec<str> = Vec.new()
     for entry in rd_collector_defs_text().split(" ") {
         let bar = entry.find("|") ?? entry.len()

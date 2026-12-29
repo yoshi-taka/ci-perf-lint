@@ -227,6 +227,170 @@ test "docker port: context compose target resolution and dockerignore" {
     assert ignore_findings[0].location.path == "apps/web/Dockerfile.prod"
 }
 
+test "docker port: Compose build parses file options and only the first file" {
+    for run in [
+        "docker compose -f ci/app-spec.yml -f compose.yml build --sbom web",
+        "docker compose -fci/app-spec.yml --config settings build web",
+        "docker compose -f=ci/app-spec.yml build -- --help",
+    ] {
+        let wf = dpt_workflow(
+            "on: push\njobs:\n  image:\n    runs-on: ubuntu-latest\n    steps:\n      - run: $run\n",
+        )?
+        let scan = RepositoryScanContext.new(".")
+        let spec = "services:\n  web:\n    build: &build { context: \"'./app'\", dockerfile: '$${{ inputs.file }}' }\n  '--help': { build: *build }\n"
+        let _ = scan.text_cache.insert("ci/app-spec.yml", spec)
+        let _ = scan.text_cache.insert("compose.yml", "services: { web: { build: other } }\n")
+        let targets = rdcx_collect_scan_targets(scan, [wf], mut Vec.new<AnalysisWarning>())
+        assert targets.len() == 1
+        assert targets[0].dockerfile == "ci/app/Dockerfile"
+    }
+
+    assert rdcx_parse_compose_build(["docker", "compose", "build", "--help=true"]).is_none()
+    assert rdcx_parse_compose_build(["docker", "compose", "-f", "$$FILE", "build"]).is_none()
+    assert rdcx_parse_build_command(["docker", "build", "--build-arg", "", "."]).is_none()
+    assert rdcx_resolve_target_file(".", "app", .Some("")) == "app/Dockerfile"
+}
+
+test "docker port: direct builds precede Compose targets for the same Dockerfile" {
+    let wf = dpt_workflow(
+        "on: push\njobs:\n  image:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker compose build web\n      - run: docker build --target tested ./app\n",
+    )?
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert("compose.yml", "services: { web: { build: { context: app, target: shipped } } }\n")
+    let _ = scan.text_cache.insert("app/Dockerfile", "FROM node:22 AS tested\nCOPY . .\nRUN npm ci\nFROM alpine AS shipped\n")
+    let targets = rdcx_collect_scan_targets(scan, [wf.clone()], mut Vec.new<AnalysisWarning>())
+    assert targets.len() == 2
+    assert targets[0].target_stage == .Some("tested")
+    assert targets[1].target_stage == .Some("shipped")
+    scan.docker_build_targets = .Some(targets)
+    let context = RuleContext.new()
+    context.scan_context = .Some(scan)
+    let findings = collect_dockerfile_copy_order_diagnostics(context, [wf])
+    assert findings.any { finding => finding.rule_id == "dockerfile-copies-all-before-deps" }
+}
+
+test "docker port: explicit named inputs are read outside the eager inventory" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.with_prefix("apl-docker-inputs")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = std.r#test.TempDir.path(temp)
+        let canonical_root = std.sys.Fs.resolve(root)?
+        std.sys.Fs.make_dir_all("$root/build/app")?
+        std.sys.write_text(
+            "$root/build/build-spec",
+            "services: { web: { build: { context: app, dockerfile: Containerfile } } }\n",
+        )?
+        std.sys.write_text("$root/build/app/Containerfile", "FROM node:22\nCOPY . .\nRUN npm ci\n")?
+        std.sys.write_text("$root/build/app/Containerfile.dockerignore", "dist\n")?
+        let wf = dpt_workflow(
+            "on: push\njobs:\n  image:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker compose -f $canonical_root/build/build-spec build web\n",
+        )?
+        let scan = RepositoryScanContext.new(root)
+        preload_compose_inputs(mut scan, [wf.clone()])
+        let targets = rdcx_collect_scan_targets(scan, [wf], mut Vec.new<AnalysisWarning>())
+        preload_docker_target_inputs(mut scan, mut targets, canonical_root)
+        assert targets.len() == 1
+        assert targets[0].dockerfile == "build/app/Containerfile"
+        assert scan.cached_text("build/app/Containerfile").is_some()
+        assert scan.cached_text("build/app/Containerfile.dockerignore") == .Some("dist\n")
+    }
+}
+
+test "docker port: build context diagnostics preserve direct directory entry order" {
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.known_dirs.insert("build")
+    let _ = scan.known_dirs.insert("dist")
+    let _ = scan.known_dirs.insert("node_modules")
+    let _ = scan.docker_context_entries.insert(".", ["node_modules", "dist", "build"])
+    assert rdcx_visible_names(scan, ".") == ["node_modules", "dist", "build"]
+}
+
+test "docker port: copy order ignores command prefixes and comments" {
+    let workflow = dpt_docker_workflow("docker build .")?
+    for run in ["echo xnpm cilantro", "echo ready # npm ci", "pip installprefix"] {
+        let context = dpt_ctx([("Dockerfile", "FROM node:22\nCOPY . .\nRUN $run\n")])
+        let findings = collect_dockerfile_copy_order_diagnostics(context, [workflow.clone()])
+        assert !findings.any { finding => finding.rule_id == "dockerfile-copies-all-before-deps" }
+    }
+    let context = dpt_ctx([("Dockerfile", "FROM node:22\nCOPY . .\nRUN npm   ci && echo ready\n")])
+    let findings = collect_dockerfile_copy_order_diagnostics(context, [workflow])
+    assert findings.any { finding => finding.rule_id == "dockerfile-copies-all-before-deps" }
+}
+
+test "docker port: copy link mutation follows the first modifying command" {
+    let workflow = dpt_docker_workflow("docker build .")?
+    let changed = dpt_ctx([("Dockerfile", "FROM alpine:3\nCOPY --link dist/ /app/\nRUN touch /app/one && chmod 755 /other\n")])
+    let findings = collect_dockerfile_copy_link_diagnostics(changed, [workflow.clone()])
+    assert findings.len() == 1
+    assert findings[0].message.contains("a later RUN instruction modifies the copied destination")
+
+    let comment = dpt_ctx([("Dockerfile", "FROM alpine:3\nCOPY --link dist/ /app/\nRUN echo ready # chmod 755 /app/\n")])
+    assert collect_dockerfile_copy_link_diagnostics(comment, [workflow.clone()]).len() == 0
+
+    let heredoc = dpt_ctx([("Dockerfile", "FROM alpine:3\nCOPY --link dist/ /app/\nRUN <<EOF\nchmod 755 /app/bin\nEOF\n")])
+    let findings = collect_dockerfile_copy_link_diagnostics(heredoc, [workflow.clone()])
+    assert findings.len() == 1
+    assert findings[0].message.contains("a later RUN instruction modifies the copied destination")
+
+    let manifest = dpt_ctx([("Dockerfile", "FROM alpine:3\nCOPY --link crates/Cargo.toml /app/\n")])
+    let findings = collect_dockerfile_copy_link_diagnostics(manifest, [workflow])
+    assert findings.len() == 1
+    assert findings[0].message.contains("it only copies small manifest-style files")
+}
+
+test "docker port: Git history exemption requires a broad COPY and a literal cargo action" {
+    assert rdcx_image_uses_cargo_history("FROM rust:1.80\nCOPY  .   .\nRUN cargo  build\n")
+    assert !rdcx_image_uses_cargo_history("FROM rust:1.80\n# COPY . .\nRUN cargo build\n")
+    assert !rdcx_image_uses_cargo_history("FROM rust:1.80\nCOPY . .\nRUN CARGO build\n")
+}
+
+test "docker port: Dockerfile continuations preserve split keywords, flags and shell words" {
+    let source = "FR\\\r\nOM --plat\\\r\nform=linux/amd64 node:22\r\nCO\\\r\nPY . .\r\nRUN np\\\r\n# between joined lines\r\n\r\nm ci\r\n"
+    let instructions = rdrt_parse_instructions(source)
+    assert instructions.len() == 3
+    assert instructions[0].keyword == "from"
+    assert instructions[0].flags == [("platform", "linux/amd64")]
+    assert instructions[1].start_line == 4
+    assert instructions[2].start_line == 6
+    assert instructions[2].args == "npm ci"
+
+    let workflow = dpt_docker_workflow("docker build .")?
+    let findings = collect_dockerfile_copy_order_diagnostics(dpt_ctx([("Dockerfile", source)]), [workflow])
+    assert findings.any { finding => finding.rule_id == "dockerfile-copies-all-before-deps" && finding.location.line == 4 }
+}
+
+test "docker port: Dockerfile parser honors only leading valid escape directives" {
+    let parsed = rdrt_parse_instructions(
+        "\u{feff}# syntax=docker/dockerfile:1\n# EsCaPe = `\nFROM node:22\nCOPY --chown='user` group' . .\nRUN np`\nm ci\n",
+    )
+    assert parsed.len() == 3
+    assert parsed[1].flags == [("chown", "user group")]
+    assert parsed[2].args == "npm ci"
+
+    for prefix in ["\n", "# ordinary comment\n", "FROM node:22\n"] {
+        let ignored = rdrt_parse_instructions("${prefix}# escape=`\nRUN echo hi`\nCOPY . /app\n")
+        assert ignored[ignored.len() - 1].keyword == "copy"
+    }
+    assert rdrt_parse_instructions("# escape=x\nFROM node:22\n").is_empty()
+    assert rdrt_parse_instructions("# escape=`\n# escape=\\\nFROM node:22\n").is_empty()
+}
+
+test "docker port: escaped escapes and unfinished continuations retain instruction boundaries" {
+    let even = rdrt_parse_instructions("RUN echo hi\\\\\nCOPY . /app\n")
+    assert even.len() == 2
+    assert even[1].keyword == "copy"
+
+    let incomplete = rdrt_parse_instructions("FROM node:22\nRUN npm ci \\ \n# comment at EOF\n")
+    assert incomplete.len() == 2
+    assert incomplete[1].keyword == "run"
+    assert incomplete[1].args.is_empty()
+
+    let invalid_flag = rdrt_parse_instructions("RUN --@invalid cat <<EOF\nCOPY . .\nEOF\nFROM node:22\n")
+    assert invalid_flag.len() == 2
+    assert invalid_flag[0].args.is_empty()
+    assert invalid_flag[1].keyword == "from"
+}
+
 test "docker port: context copy link classification" {
     let wf = dpt_docker_workflow("docker build .")?
     let wfs: Vec<WorkflowDocument> = Vec.new()

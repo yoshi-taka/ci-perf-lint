@@ -52,9 +52,10 @@ fn collapse_whitespace(text: str) -> str {
     let in_space = false
     let i: u64 = 0
     while i < text.len() {
-        let b = text.byte(i)
-        if b == 32 || b == 9 || b == 10 || b == 13 {
+        let width = ecmascript_whitespace_width(text, i)
+        if width > 0 {
             in_space = true
+            i += width
         } else {
             if in_space && !out.is_empty() {
                 out.push(" ")
@@ -63,31 +64,38 @@ fn collapse_whitespace(text: str) -> str {
             let end = utf8_char_end(text, i)
             out.push(text[i..end].clone())
             i = end
-            continue
         }
-        i += 1
     }
     out
 }
 
 pub fn step_display_name(step: WorkflowStep) -> str {
-    match step.name {
-        .Some(name) => strip_ansi(name),
-        .None => match step.run {
-            .Some(run) => {
-                let text = strip_ansi(collapse_whitespace(run))
-                if text.len() <= max_run_preview() {
-                    "`$text`"
-                } else {
-                    "`${text[..max_run_preview() - 3]}...`"
-                }
-            }
-            .None => match step.uses {
-                .Some(uses) => strip_ansi(uses),
-                .None => "(unnamed)"
-            }
-        }
+    let name = step.name ?? ""
+    if !name.is_empty() {
+        return strip_ansi(name)
     }
+    let run = step.run ?? ""
+    if !run.is_empty() {
+        let text = strip_ansi(collapse_whitespace(run))
+        if yd_utf16_units(text, 0, text.len()) <= max_run_preview() {
+            return "`$text`"
+        }
+        let limit = max_run_preview() - 3
+        let units: u64 = 0
+        let end: u64 = 0
+        while units < limit {
+            let width = utf8_width_at(text, end)
+            let count: u64 = if width == 4 { 2 } else { 1 }
+            if units + count > limit {
+                break // Keep a valid UTF-8 boundary if TS would split a surrogate pair.
+            }
+            end += width
+            units += count
+        }
+        return "`${text[..end]}...`"
+    }
+    let uses = step.uses ?? ""
+    if uses.is_empty() { "(unnamed)" } else { strip_ansi(uses) }
 }
 
 pub fn get_step_command_text(step: WorkflowStep) -> str {

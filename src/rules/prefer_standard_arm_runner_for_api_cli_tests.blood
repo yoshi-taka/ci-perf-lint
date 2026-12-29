@@ -1,5 +1,17 @@
 namespace actions_performance_lint
 
+test "runner advice picks the highest-priority API tool and its own work classification" {
+    let w = parse_workflow(
+        "wf.yml", "",
+        "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: helm template local\n      - run: terraform plan\n      - run: vitest run\n",
+    )?
+    let findings = check_prefer_standard_arm_runner_for_api_cli(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("Terraform")
+    assert findings[0].severity == .Warning
+    assert findings[0].score == 52
+}
+
 test "terraform on standard x64 ubuntu is flagged as warning" {
     let w = parse_workflow(
         "wf.yml",

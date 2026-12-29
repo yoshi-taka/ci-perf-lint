@@ -44,14 +44,11 @@ fn prc_cache_key(workflow: WorkflowDocument, step: WorkflowStep) -> Option<str> 
 
 fn prc_has_restore_keys(workflow: WorkflowDocument, step: WorkflowStep) -> bool {
     match prc_with_value(workflow, step, "restore-keys") {
-        .Some(.Str(s)) => !s.trim().is_empty(),
+        .Some(.Str(s)) => skip_ecmascript_whitespace(s, 0) < s.len(),
         .Some(.Seq(items)) => {
             for item in items {
-                if item is .Str(_) {
-                    let .Str(s) = item else { continue }
-                    if !s.trim().is_empty() {
-                        return true
-                    }
+                if item is .Str(s) && skip_ecmascript_whitespace(s, 0) < s.len() {
+                    return true
                 }
             }
             false
@@ -60,12 +57,28 @@ fn prc_has_restore_keys(workflow: WorkflowDocument, step: WorkflowStep) -> bool 
     }
 }
 
+fn prc_trim_cache_path(line: str) -> str {
+    let start = skip_ecmascript_whitespace(line, 0)
+    let end = start
+    let i = start
+    while i < line.len() {
+        let after_space = skip_ecmascript_whitespace(line, i)
+        if i == after_space {
+            i = utf8_char_end(line, i)
+            end = i
+        } else {
+            i = after_space
+        }
+    }
+    line[start..end].clone()
+}
+
 fn prc_cache_path_entries(workflow: WorkflowDocument, step: WorkflowStep) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     match prc_with_value(workflow, step, "path") {
         .Some(.Str(s)) => {
-            for line in s.lines() {
-                let trimmed = line.trim()
+            for line in s.split("\n") {
+                let trimmed = prc_trim_cache_path(line)
                 if !trimmed.is_empty() {
                     out.push(trimmed.clone())
                 }

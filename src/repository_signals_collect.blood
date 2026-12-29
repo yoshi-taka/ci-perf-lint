@@ -15,7 +15,7 @@ fn rsc_dep_spec_in(pkg: YamlValue, name: str) -> Option<str> {
                     if pair.key == name {
                         match pair.value {
                             .Str(s) => return .Some(s.clone()),
-                            _ => return .None
+                            _ => continue
                         }
                     }
                 }
@@ -107,33 +107,25 @@ fn rsc_contains_ci(text: str, needle: str) -> bool {
 fn rsc_detect_package_manager(scan: RepositoryScanContext, pkg: YamlValue) -> Option<str> needs { std.sys.Fs } {
     match pkg.get("packageManager") {
         .Some(.Str(s)) => {
-            let lower = ascii_lower(s)
-            if lower.starts_with("pnpm") {
-                return .Some("pnpm")
-            }
-            if lower.starts_with("yarn") {
-                return .Some("yarn")
-            }
-            if lower.starts_with("bun") {
-                return .Some("bun")
-            }
-            if lower.starts_with("npm") {
-                return .Some("npm")
+            let separator = s.find("@") ?? s.len()
+            let name = ascii_lower(s[..separator].clone())
+            if in_strs(["npm", "pnpm", "yarn", "bun"], name) {
+                return .Some(name)
             }
         }
         _ => {}
     }
+    if scan.path_exists(scan.resolve("package-lock.json")) {
+        return .Some("npm")
+    }
     if scan.path_exists(scan.resolve("pnpm-lock.yaml")) {
         return .Some("pnpm")
-    }
-    if scan.path_exists(scan.resolve("bun.lockb")) || scan.path_exists(scan.resolve("bun.lock")) {
-        return .Some("bun")
     }
     if scan.path_exists(scan.resolve("yarn.lock")) {
         return .Some("yarn")
     }
-    if scan.path_exists(scan.resolve("package-lock.json")) {
-        return .Some("npm")
+    if scan.path_exists(scan.resolve("bun.lock")) || scan.path_exists(scan.resolve("bun.lockb")) {
+        return .Some("bun")
     }
     .None
 }
@@ -1145,14 +1137,8 @@ fn rsc_strip_json_comments(text: str) -> str {
             if seg < i {
                 out.push(text[seg..i].clone())
             }
-            let stop = if i + 2 < n {
-                let sub = text[i + 2..].clone()
-                let rel = sub.find("*/") ?? sub.len()
-                if rel < sub.len() { i + 2 + rel + 2 } else { n }
-            } else {
-                n
-            }
-            i = stop
+            let rel = text[i + 2..].find("*/") ?? return ""
+            i += 2 + rel + 2
             out.push(" ")
             seg = i
             continue
@@ -1991,6 +1977,7 @@ fn rsc_collect_eslint(
     scan: RepositoryScanContext,
     pkg: YamlValue,
     pkg_text: str,
+    workflow_only: bool,
 ) -> EslintSignals needs { std.sys.Fs } {
     let s = EslintSignals {
         has_config: false,
@@ -2014,10 +2001,14 @@ fn rsc_collect_eslint(
     s.has_config = config_file.is_some()
     s.uses_eslint = rsc_dep_has(pkg, "eslint") || s.has_config || jsl_has_eslint_evidence(scan)
     s.uses_oxlint = rsc_dep_has(pkg, "oxlint")
-        || ascii_lower(pkg_text).contains("oxlint")
+        || (pkg is .Map(_) && rsc_pkg_quoted_value_mentions_word(pkg_text, "oxlint"))
     s.has_oxlint_type_aware_backend = rsc_dep_has(pkg, "oxlint-tsgolint")
         || rsc_dep_has(pkg, "tsrs")
-    let eslint_spec = rsc_locked_spec(scan, pkg, "eslint".split("|"))
+    let eslint_spec = if workflow_only {
+        rlf_package_dep_spec(pkg, "eslint")
+    } else {
+        rsc_locked_spec(scan, pkg, ["eslint"])
+    }
     match eslint_spec {
         .Some(spec) => {
             s.eslint_version_spec = .Some(spec.clone())
@@ -2027,7 +2018,12 @@ fn rsc_collect_eslint(
         }
         .None => {}
     }
-    match rsc_locked_spec(scan, pkg, "oxlint".split("|")) {
+    let oxlint_spec = if workflow_only {
+        rlf_package_dep_spec(pkg, "oxlint")
+    } else {
+        rsc_locked_spec(scan, pkg, ["oxlint"])
+    }
+    match oxlint_spec {
         .Some(spec) => {
             let (major, minor) = rsc_parse_spec(spec)
             s.oxlint_major = major
@@ -2493,10 +2489,15 @@ fn rsc_pkg_quoted_value_mentions_word(pkg_text: str, word: str) -> bool {
             return false
         }
         let idx = mut_pos + rel
-        let mut_j = idx + 1
-        while mut_j < lower.len() && (lower.byte(mut_j) == 32 || lower.byte(mut_j) == 9 || lower.byte(mut_j) == 10 || lower.byte(mut_j) == 13) {
-            mut_j += 1
+        mut_pos = idx + 1
+        let key_end = idx
+        while key_end > 0 && rsc_is_json_space(lower.byte(key_end - 1)) {
+            key_end -= 1
         }
+        if key_end == 0 || lower.byte(key_end - 1) != 34 {
+            continue
+        }
+        let mut_j = rsc_skip_ws(lower, idx + 1)
         if mut_j < lower.len() {
             let q = lower.byte(mut_j)
             if q == 34 || q == 39 || q == 96 {
@@ -2512,9 +2513,27 @@ fn rsc_pkg_quoted_value_mentions_word(pkg_text: str, word: str) -> bool {
                 }
             }
         }
-        mut_pos = idx + 1
     }
     false
+}
+
+fn rsc_storybook_version_spec(scan: RepositoryScanContext, pkg: YamlValue) -> Option<str> {
+    let preferred = "storybook|@storybook/react|@storybook/vue|@storybook/vue3|@storybook/angular|@storybook/svelte|@storybook/html|@storybook/web-components|@storybook/preact|@storybook/ember"
+    for name in preferred.split("|") {
+        if rlf_package_dep_spec(pkg, name).is_some() {
+            return rsc_locked_spec(scan, pkg, [name.clone()])
+        }
+    }
+    for section in rsc_pkg_sections() {
+        let .Some(.Map(pairs)) = pkg.get(section) else { continue }
+        for pair in pairs {
+            let .Str(spec) = pair.value else { continue }
+            if pair.key.starts_with("@storybook/") && !spec.trim().is_empty() {
+                return rsc_locked_spec(scan, pkg, [pair.key.clone()])
+            }
+        }
+    }
+    .None
 }
 
 fn rsc_collect_frameworks(scan: RepositoryScanContext, pkg: YamlValue, pkg_text: str) -> FrameworksSignals needs { std.sys.Fs } {
@@ -2548,6 +2567,7 @@ fn rsc_collect_frameworks(scan: RepositoryScanContext, pkg: YamlValue, pkg_text:
     }
     let text_lower = ascii_lower(pkg_text)
     f.uses_nextjs = rsc_dep_has(pkg, "next")
+        || rsc_pkg_quoted_value_mentions_word(pkg_text, "next")
         || rsc_root_has(scan, "next.config.js|next.config.mjs|next.config.cjs|next.config.ts|next.config.mts|next.config.cts".split("|"))
     match rsc_locked_spec(scan, pkg, "next".split("|")) {
         .Some(spec) => {
@@ -2558,7 +2578,7 @@ fn rsc_collect_frameworks(scan: RepositoryScanContext, pkg: YamlValue, pkg_text:
         }
         .None => {}
     }
-    let storybook_spec = rsc_locked_spec(scan, pkg, "storybook|@storybook/react|@storybook/vue3".split("|"))
+    let storybook_spec = rsc_storybook_version_spec(scan, pkg)
     match storybook_spec {
         .Some(spec) => {
             f.storybook_version_spec = .Some(spec.clone())
@@ -2580,10 +2600,13 @@ fn rsc_collect_frameworks(scan: RepositoryScanContext, pkg: YamlValue, pkg_text:
         || rsc_pkg_quoted_value_mentions_word(pkg_text, "svelte-kit")
     f.uses_solid_start = rsc_dep_has(pkg, "@solidjs/start")
         || ascii_lower(pkg_text).contains("@solidjs/start")
-    f.uses_turbo = rsc_dep_has(pkg, "turbo") || scan.path_exists(scan.resolve("turbo.json"))
-    f.uses_nx = rsc_dep_has(pkg, "nx") || scan.path_exists(scan.resolve("nx.json"))
-    f.uses_lerna = rsc_dep_has(pkg, "lerna") || scan.path_exists(scan.resolve("lerna.json"))
-    f.uses_angular_cli = rsc_dep_has(pkg, "@angular/cli")
+    f.uses_turbo = rsc_dep_has(pkg, "turbo") || rsc_pkg_quoted_value_mentions_word(pkg_text, "turbo")
+        || scan.path_exists(scan.resolve("turbo.json"))
+    f.uses_nx = rsc_dep_has(pkg, "nx") || rsc_pkg_quoted_value_mentions_word(pkg_text, "nx")
+        || scan.path_exists(scan.resolve("nx.json"))
+    f.uses_lerna = rsc_dep_has(pkg, "lerna") || rsc_pkg_quoted_value_mentions_word(pkg_text, "lerna")
+        || scan.path_exists(scan.resolve("lerna.json"))
+    f.uses_angular_cli = rsc_dep_has(pkg, "@angular/cli") || pkg_text.contains("@angular/cli")
     for name in ["angular.json", ".angular.json"] {
         match rsc_read_root(scan, name) {
             .Some(text) => {
@@ -3032,9 +3055,6 @@ fn rsc_collect_tailwind(scan: RepositoryScanContext, pkg: YamlValue, pkg_text: s
                 if rsc_tw_has_config_plugins(content) {
                     t.uses_config_plugins = true
                 }
-                if rsc_tw_has_legacy_targets(content) {
-                    t.has_legacy_browser_targets = true
-                }
             }
             .None => {}
         }
@@ -3045,11 +3065,8 @@ fn rsc_collect_tailwind(scan: RepositoryScanContext, pkg: YamlValue, pkg_text: s
         match rsc_read_root(scan, name) {
             .Some(content) => {
                 let lower = ascii_lower(content)
-                if lower.contains("tailwindcss") {
+                if rsc_text_has_word(lower, "tailwindcss") {
                     t.uses_tailwind = true
-                }
-                if rsc_tw_has_legacy_targets(content) {
-                    t.has_legacy_browser_targets = true
                 }
             }
             .None => {}
@@ -3359,6 +3376,26 @@ pub fn finish_repository_context(
     reusable_workflow_job_count: u64,
     primary_workflow_path: Option<str>,
 ) -> RuleContext needs { std.sys.Fs } {
+    finish_repository_context_with_mode(
+        move context,
+        move scan,
+        workflow_count,
+        heavy_workflow_count,
+        reusable_workflow_job_count,
+        primary_workflow_path,
+        false,
+    )
+}
+
+pub fn finish_repository_context_with_mode(
+    move context: RuleContext,
+    move scan: RepositoryScanContext,
+    workflow_count: u64,
+    heavy_workflow_count: u64,
+    reusable_workflow_job_count: u64,
+    primary_workflow_path: Option<str>,
+    workflow_only: bool,
+) -> RuleContext needs { std.sys.Fs } {
     let ws_discovery = ws_discover_package_json_paths(scan)
     scan.workspace_manifests = ws_discovery.paths.clone()
     scan.workspace_discovery_warnings = ws_discovery.warnings.clone()
@@ -3366,6 +3403,7 @@ pub fn finish_repository_context(
     let py_discovery = ws_discover_python_project_dirs(scan)
     scan.python_project_dirs = .Some(py_discovery.paths.clone())
     scan = ws_prepare_python_config_cache(move scan)
+    hp_check_workflow_directories(mut scan, context.all_workflows)
     let py_root_warnings = pws_root_warnings(scan)
     let mut_py_warnings: Vec<AnalysisWarning> = Vec.new()
     for w in py_root_warnings {
@@ -3498,7 +3536,7 @@ pub fn finish_repository_context(
         }
     }
     context.npm.npmrc_relevant_settings.sort_by { a, b => compare_file_names(a, b) }
-    context.eslint = rsc_collect_eslint(scan, pkg_value, pkg_text)
+    context.eslint = rsc_collect_eslint(scan, pkg_value, pkg_text, workflow_only)
     context.prettier = rsc_collect_prettier(scan, pkg_value, pkg_text)
     context.python = rsc_collect_python(scan, pkg_text)
     context.husky = rsc_collect_husky(scan, pkg_value, pkg_text)

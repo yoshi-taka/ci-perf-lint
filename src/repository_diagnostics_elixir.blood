@@ -874,25 +874,3 @@ pub fn collect_prefer_elixir_parallel_deps_compile_repository(context: RuleConte
     findings.push(diagnostic)
     findings
 }
-
-pub fn rd_elixir_diagnostics_gate(
-    context: RuleContext,
-    workflows: Vec<WorkflowDocument>,
-) -> bool {
-    for wf in workflows {
-        let facts = get_workflow_facts_gha_pub(wf)
-        if facts.tool_presence.get("hasElixirSignal") ?? false {
-            return true
-        }
-    }
-    let .Some(scan) = context.scan_context else { return false }
-    if scan.known_paths.contains("mix.exs") || scan.known_paths.contains(".tool-versions") {
-        return true
-    }
-    for pair in rde_cached_circleci_sources(scan) {
-        if rde_circleci_has_elixir_orb_source(pair.1) {
-            return true
-        }
-    }
-    false
-}

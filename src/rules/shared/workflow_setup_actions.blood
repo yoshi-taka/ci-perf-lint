@@ -88,7 +88,7 @@ pub fn is_outdated_setup_action(uses: str) -> bool {
                     let b = s.byte(version_start)
                     if b == 49 || b == 50 {
                         let after = version_start + 1
-                        if after >= s.len() || !is_word_byte(s.byte(after)) {
+                        if after >= s.len() || !tt_is_word_byte(s.byte(after)) {
                             return true
                         }
                     }

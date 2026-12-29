@@ -1,5 +1,19 @@
 namespace actions_performance_lint
 
+test "GitLab only analyzes named jobs and literal script strings" {
+    let source = "64: {script: [npm ci]}\ntrue: {script: [npm ci]}\n'': {script: [npm ci]}\ntest:\n  script:\n    - !custom npm ci\n    - !custom [npm ci]\n    - !reference [.bootstrap, script]\n    - [false, 0, !!str npm ci]\n"
+    let doc = parse_gitlab_ci("/repo/.gitlab-ci.yml", "/repo", source)?
+    assert doc.jobs.len() == 1
+    assert doc.jobs[0].name == "test"
+    assert doc.jobs[0].script_entries.len() == 1
+    assert doc.jobs[0].script_entries[0].text == "npm ci"
+    let docs = Vec.new()
+    docs.push(doc)
+    let findings = collect_missing_dependency_cache_gitlab(docs)
+    assert findings.len() == 1
+    assert findings[0].location.line == 9
+}
+
 test "GitLab reference path components are excluded from script commands" {
     let doc = parse_gitlab_ci("ci.yml", "", "build:\n  script:\n    - !reference [\"docker build --no-cache .\", script]\n    - echo safe\n")?
     assert doc.jobs[0].script.len() == 1

@@ -59,26 +59,6 @@ fn gl_scalar_bool(doc: YamlDoc, node: Option<yaml.NodeId>) -> Option<bool> {
     }
 }
 
-fn gl_parse_u64_prefix(text: str) -> Option<u64> {
-    let i: u64 = 0
-    while i < text.len() && (text.byte(i) == 32 || text.byte(i) == 9) {
-        i += 1
-    }
-    if i < text.len() && text.byte(i) == 43 {
-        i += 1
-    }
-    let start = i
-    while i < text.len() && text.byte(i) >= 48 && text.byte(i) <= 57 {
-        i += 1
-    }
-    if i == start {
-        return .None
-    }
-    let digits = text[start..i].clone()
-    let parsed = std.num.parse_u64(digits) ?? { return .None }
-    .Some(parsed)
-}
-
 fn gl_scalar_parallel(doc: YamlDoc, node: Option<yaml.NodeId>) -> Option<u64> {
     let .Some(id) = node else { return .None }
     if doc.kind(id) != .Scalar {
@@ -92,7 +72,8 @@ fn gl_scalar_parallel(doc: YamlDoc, node: Option<yaml.NodeId>) -> Option<u64> {
                 .None
             }
         }
-        .Str(s) => gl_parse_u64_prefix(s),
+        .Float(f) => ci_parse_unsigned_int_prefix("$f".clone()),
+        .Str(s) => ci_parse_unsigned_int_prefix(s),
         _ => .None
     }
 }
@@ -125,17 +106,18 @@ fn gl_collect_script_entries(
     node: yaml.NodeId,
     mut out: Vec<GitlabScriptLine>,
 ) {
-    // !reference contains a job/key path. Its elements are data, not shell lines.
+    // Custom tags (including !reference) hold data, not literal shell commands.
     if doc.doc.tag(node) is .Some(tag) {
-        if (std.bytes.to_str(tag) ?? "") == "!reference" { return }
+        let text = std.bytes.to_str(tag) ?? ""
+        if text != "tag:yaml.org,2002:str" && text != "tag:yaml.org,2002:seq"
+            && text != "!!str" && text != "!!seq" {
+            return
+        }
     }
     match doc.kind(node) {
         .Scalar => {
+            let .Str(text) = doc.scalar_value(node) else { return }
             let loc = doc.location(relative_path, node)
-            let text = match doc.scalar_text(node) {
-                .Some(v) => v.clone(),
-                .None => ""
-            }
             out.push(GitlabScriptLine {
                 text,
                 line: loc.line,
@@ -184,7 +166,10 @@ pub fn parse_gitlab_ci(
         let val_opt = doc.pair_value(root, i)
         match key_opt {
             .Some(key_node) => {
-                let name_opt = doc.scalar_text(key_node)
+                let name_opt: Option<str> = match doc.scalar_value(key_node) {
+                    .Str(name) => if name.len() > 0 { .Some(name) } else { .None },
+                    _ => .None
+                }
                 match name_opt {
                     .Some(name) => {
                         if !gl_reserved_key(name) {

@@ -17,6 +17,8 @@ test "outdated setup actions" {
     assert is_outdated_setup_action("Actions/Setup-Go@V2")
     assert !is_outdated_setup_action("actions/setup-node@v4")
     assert is_outdated_setup_action("actions/setup-node@v2.1.0")
+    assert is_outdated_setup_action("actions/setup-python@v2-old")
+    assert !is_outdated_setup_action("actions/setup-python@v2_old")
     assert !is_outdated_setup_action("actions/setup-ruby@v2")
     assert !is_outdated_setup_action("actions/checkout@v2")
 }

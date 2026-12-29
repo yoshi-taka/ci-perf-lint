@@ -14,12 +14,7 @@ fn rpy_cached(scan: RepositoryScanContext, relative: str) -> Option<str> {
 }
 
 fn rpy_read(scan: RepositoryScanContext, relative: str) -> Option<str> needs { std.sys.Fs } {
-    match scan.cached_text(relative) {
-        .Some(text) => return .Some(text),
-        .None => {}
-    }
-    let text = std.sys.Fs.read_text(scan.resolve(relative)) ?? { return .None }
-    .Some(text)
+    rsc_read_python_text(scan, relative)
 }
 
 fn rpy_is_ws(b: u8) -> bool {

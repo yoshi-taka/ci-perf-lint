@@ -756,12 +756,22 @@ fn rds_pyramid_unwanted_dirs(scan: RepositoryScanContext, target_rel: str) -> Ve
     // An empty tests/ or docs/ directory has no entry in the file inventory.
     let root = std.sys.Fs.resolve(scan.repo_root) ?? ""
     let target = std.sys.Fs.resolve(scan.resolve(normalized_target)) ?? ""
-    if root.len() > 0 && (target == root || target.starts_with("$root/")) {
-        let entries = std.sys.Fs.list(target) ?? Vec.new()
-        for entry in entries {
-            if entry.kind == .Dir && unwanted.contains(entry.name.clone()) {
-                out.push(entry.name.clone())
+    if root.len() > 0 && target.len() > 0 {
+        if ws_path_outside(root, std.path.relative(root, target)) {
+            return out
+        }
+        let target_stat = try std.sys.Fs.stat(target)
+        if target_stat is .Ok(st) && st.kind == .Dir {
+            for name in cli_directory_names(target) {
+                if !unwanted.contains(name.clone()) {
+                    continue
+                }
+                let child_stat = try std.sys.Fs.stat(rsc_canonical_join(target, name))
+                if child_stat is .Ok(child) && child.kind == .Dir {
+                    out.push(name.clone())
+                }
             }
+            return out
         }
     }
     for path in scan.cached_paths() {

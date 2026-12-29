@@ -55,3 +55,19 @@ test "step disabled reads the step if node" {
     assert step_is_statically_disabled(d, w.jobs[0].steps[0])
     assert !step_is_statically_disabled(d, w.jobs[0].steps[1])
 }
+
+test "setup-java version advice uses the first matching cache-hit comparison" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-java@v4\n        if: |\n          STEPS.my-cache.outputs.cache-hit\n          == FALSE\n      - uses: actions/setup-java@v5\n        if: steps.cache.outputs.cache-hit == 'true' && !steps.cache.outputs.cache-hit == false\n",
+    )?
+    let steps = w.jobs[0].steps
+    assert step_is_statically_disabled(w.doc, steps[0])
+    assert !step_is_statically_disabled(w.doc, steps[1])
+    assert !step_condition_is_statically_disabled(false, .Some("mysteps.cache.outputs.cache-hit == false"))
+    assert !step_condition_is_statically_disabled(false, .Some("needs.1invalid.outputs.cache-hit == false"))
+    let findings = check_prefer_setup_java_v6(w)
+    assert findings.len() == 1
+    assert findings[0].location.line == 10
+}

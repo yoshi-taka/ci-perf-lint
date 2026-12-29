@@ -17,9 +17,11 @@ pub struct BuildkitePlugin {
 
 pub struct BuildkiteStep {
     pub label: str
+    pub has_label: bool
     pub command: str
     pub commands: Vec<str>
     pub key: str
+    pub has_key: bool
     pub timeout_present: bool
     pub skip: bool
     pub skip_present: bool
@@ -79,18 +81,18 @@ fn bk_scalar_text(doc: YamlDoc, node: Option<yaml.NodeId>) -> Option<str> {
     }
 }
 
-fn bk_option_or(first: Option<str>, fallback: Option<str>) -> Option<str> {
-    match first {
-        .Some(v) => .Some(v.clone()),
-        .None => fallback
+fn bk_string(doc: YamlDoc, node: Option<yaml.NodeId>) -> Option<str> {
+    let .Some(id) = node else { return .None }
+    if doc.kind(id) != .Scalar { return .None }
+    match doc.scalar_value(id) {
+        .Str(text) => .Some(text),
+        _ => .None
     }
 }
 
-fn bk_parse_int_prefix(text: str) -> Option<u64> {
+fn ci_parse_unsigned_int_prefix(raw: str) -> Option<u64> {
+    let text = raw.trim()
     let i: u64 = 0
-    while i < text.len() && (text.byte(i) == 32 || text.byte(i) == 9) {
-        i += 1
-    }
     if i < text.len() && text.byte(i) == 43 {
         i += 1
     }
@@ -118,18 +120,14 @@ fn bk_scalar_is_number(doc: YamlDoc, node: Option<yaml.NodeId>) -> bool {
     }
 }
 
-fn bk_collect_strings(value: YamlValue) -> Vec<str> {
+fn bk_command_array(doc: YamlDoc, node: Option<yaml.NodeId>) -> Vec<str> {
     let out: Vec<str> = Vec.new()
-    match value {
-        .Str(s) => out.push(s.clone()),
-        .Seq(items) => {
-            for item in items {
-                for s in bk_collect_strings(item) {
-                    out.push(s.clone())
-                }
-            }
+    let .Some(seq) = node else { return out }
+    if doc.kind(seq) != .Seq { return out }
+    for i in 0..doc.len(seq) {
+        if bk_string(doc, doc.at(seq, i)) is .Some(text) {
+            out.push(text)
         }
-        _ => {}
     }
     out
 }
@@ -511,14 +509,7 @@ fn bk_parse_step(
                 .Some(n) => .Some(n),
                 .None => doc.get(node, "name")
             }
-            let label_opt = bk_option_or(
-                bk_scalar_text(doc, doc.get(node, "label")),
-                bk_scalar_text(doc, doc.get(node, "name")),
-            )
-            let label_text = match label_opt {
-                .Some(v) => v,
-                .None => ""
-            }
+            let label_opt = bk_string(doc, label_node)
             let command_node = doc.get(node, "command")
             let commands_node = doc.get(node, "commands")
             let checkout_present = doc.get(node, "checkout").is_some()
@@ -557,40 +548,21 @@ fn bk_parse_step(
                 }
                 .None => ""
             }
-            let command_array: Option<Vec<str>> = match command_node {
-                .Some(cid) => if doc.kind(cid) == .Seq {
-                    let vals = bk_collect_strings(doc.value(cid))
-                    if vals.len() > 0 { .Some(vals) } else { .None }
-                } else {
-                    .None
-                },
-                .None => .None
+            let command_array = bk_command_array(doc, command_node)
+            let (commands, command_array_node) = if command_array.len() > 0 {
+                (command_array, command_node)
+            } else {
+                (bk_command_array(doc, commands_node), commands_node)
             }
-            let commands_array: Option<Vec<str>> = match command_array.clone() {
-                .Some(vals) => .Some(vals),
-                .None => match commands_node {
-                    .Some(cn) => if doc.kind(cn) == .Seq {
-                        let vals = bk_collect_strings(doc.value(cn))
-                        if vals.len() > 0 { .Some(vals) } else { .None }
-                    } else {
-                        .None
-                    },
-                    .None => .None
-                }
+            let has_command_field = command_present || commands.len() > 0
+            let key_node: Option<yaml.NodeId> = if doc.get(node, "key") is .Some(n) {
+                .Some(n)
+            } else if doc.get(node, "id") is .Some(n) {
+                .Some(n)
+            } else {
+                doc.get(node, "identifier")
             }
-            let commands = match commands_array.clone() {
-                .Some(vals) => vals,
-                .None => Vec.new()
-            }
-            let has_command_field = command_present || commands_array.is_some()
-            let key_opt = bk_option_or(
-                bk_scalar_text(doc, doc.get(node, "key")),
-                bk_option_or(
-                    bk_scalar_text(doc, doc.get(node, "id")),
-                    bk_scalar_text(doc, doc.get(node, "identifier")),
-                ),
-            )
-            let key = match key_opt { .Some(v) => v, .None => "" }
+            let key_opt = bk_string(doc, key_node)
             let timeout_present = doc.get(node, "timeout_in_minutes").is_some()
             let skip_node = doc.get(node, "skip")
             let skip_text = match bk_scalar_text(doc, skip_node) {
@@ -612,7 +584,7 @@ fn bk_parse_step(
                 .Some(v) => v,
                 .None => ""
             }
-            let parallelism_opt = bk_parse_int_prefix(parallelism_text)
+            let parallelism_opt = ci_parse_unsigned_int_prefix(parallelism_text)
             let has_parallelism = parallelism_opt.is_some()
             let parallelism: u64 = match parallelism_opt {
                 .Some(v) => v,
@@ -646,30 +618,9 @@ fn bk_parse_step(
             }
             let command_locations: Vec<(u64, u64)> = {
                 let out: Vec<(u64, u64)> = Vec.new()
-                let source_node: Option<yaml.NodeId> = match command_node {
-                    .Some(cid) => {
-                        if doc.kind(cid) == .Seq {
-                            .Some(cid)
-                        } else {
-                            .None
-                        }
-                    }
-                    .None => match doc.get(node, "commands") {
-                        .Some(cid) => {
-                            if doc.kind(cid) == .Seq {
-                                .Some(cid)
-                            } else {
-                                .None
-                            }
-                        }
-                        .None => .None
-                    }
-                }
-                match source_node {
+                match command_array_node {
                     .Some(seq_node) => {
-                        let count = doc.len(seq_node)
-                        let idx: u64 = 0
-                        while idx < count {
+                        for idx in 0..commands.len() {
                             match doc.at(seq_node, idx) {
                                 .Some(item) => {
                                     let iloc = doc.location(relative_path, item)
@@ -677,7 +628,6 @@ fn bk_parse_step(
                                 }
                                 .None => {}
                             }
-                            idx += 1
                         }
                     }
                     .None => {}
@@ -711,10 +661,12 @@ fn bk_parse_step(
             }
             let matrix_count = bk_matrix_count(doc, node)
             out.push(BuildkiteStep {
-                label: label_text,
+                label: (label_opt ?? "").clone(),
+                has_label: label_opt.is_some(),
                 command,
                 commands,
-                key,
+                key: (key_opt ?? "").clone(),
+                has_key: key_opt.is_some(),
                 timeout_present,
                 skip,
                 skip_present,
@@ -772,9 +724,11 @@ fn bk_parse_step(
             let pos = bk_node_position(doc, relative_path, node)
             out.push(BuildkiteStep {
                 label: "",
+                has_label: false,
                 command: "",
                 commands: Vec.new(),
                 key: "",
+                has_key: false,
                 timeout_present: false,
                 skip: false,
                 skip_present: false,
@@ -982,14 +936,7 @@ pub fn collect_missing_timeout_buildkite(pipelines: Vec<BuildkitePipeline>) -> V
         let labels = ""
         for i in 0..shown {
             if i > 0 { labels.push(", ") }
-            let label = delinquent[i].label.clone()
-            if label.len() > 0 {
-                labels.push(label)
-            } else if delinquent[i].key.len() > 0 {
-                labels.push(delinquent[i].key.clone())
-            } else {
-                labels.push("unnamed")
-            }
+            labels.push(br_step_label(delinquent[i].clone(), "unnamed"))
         }
         if delinquent.len() > 5 {
             labels.push(", and ${delinquent.len() - 5} more")

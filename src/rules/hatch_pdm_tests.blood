@@ -19,6 +19,52 @@ fn hp_test_wf(run: str) -> WorkflowDocument fails { WorkflowParseError } {
     )?
 }
 
+test "Hatch setup.py project can use the default environment with standalone build metadata" {
+    let ctx = hp_test_ctx([("setup.py", "from setuptools import setup\nsetup()\n"), ("hatch.toml", "[build]\n")])
+    let findings = check_hatch_without_uv_installer(hp_test_wf("hatch run lint")?, ctx)
+    assert findings.len() == 1
+}
+
+test "PDM workflow reads pyproject without applying pdm.toml key restrictions" {
+    let ctx = hp_test_ctx([("pyproject.toml", "[project]\nname = \"check\"\n[use_uv]\noption = 1\n")])
+    let findings = check_pdm_without_use_uv(hp_test_wf("pdm install")?, ctx)
+    assert findings.len() == 1
+}
+
+fn hp_test_working_directory_job(id: str, cwd: str) -> str {
+    "  $id:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: $cwd\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          path: checkout\n      - run: hatch run lint\n      - run: pdm install\n"
+}
+
+test "Hatch and PDM workflow directories must exist after rebasing against checkout path" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.with_prefix("apl-hatch-pdm-cwd")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = std.r#test.TempDir.path(temp)
+        std.sys.Fs.make_dir_all("$root/work/empty")?
+        std.sys.write_text("$root/work/file", "")?
+        std.sys.write_text("$root/pyproject.toml", "[project]\nname = \"check\"\n[tool.hatch.envs.default]\ninstaller = \"pip\"\n")?
+        let source = "on: push\njobs:\n"
+        source.push(hp_test_working_directory_job("missing", "checkout/work/absent"))
+        source.push(hp_test_working_directory_job("file", "checkout/work/file"))
+        source.push(hp_test_working_directory_job("available", "checkout/work/empty"))
+        let workflow = parse_workflow(".github/workflows/ci.yml", root, source)?
+        let context = RuleContext.new()
+        context.all_workflows.push(workflow.clone())
+        let prepared = finish_repository_context(
+            move context,
+            RepositoryScanContext.new(root),
+            1, 0, 0,
+            .Some(".github/workflows/ci.yml"),
+        )
+        let hatch = check_hatch_without_uv_installer(workflow, prepared)
+        let pdm = check_pdm_without_use_uv(workflow, prepared)
+        assert hatch.len() == 1
+        assert hatch[0].message.contains("Job \"available\"")
+        assert pdm.len() == 1
+        assert pdm[0].message.contains("Job \"available\"")
+    }
+}
+
 test "hatch warns when default environment disables uv installer" {
     let ctx = hp_test_ctx([("pyproject.toml", "[tool.hatch.envs.default]\ninstaller = \"pip\"\n")])
     let findings = check_hatch_without_uv_installer(hp_test_wf("hatch run tests")?, ctx)

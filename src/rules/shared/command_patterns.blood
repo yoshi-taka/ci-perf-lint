@@ -20,8 +20,53 @@ pub struct ShellToken {
     pub index: u64
 }
 
-fn is_space_byte(b: u8) -> bool {
-    b == 32 || b == 9 || b == 13 || b == 10
+/// Byte width of a character matched by JavaScript's `\s`, or zero.
+fn ecmascript_whitespace_width(text: str, index: u64) -> u64 {
+    if index >= text.len() {
+        return 0
+    }
+    let b = text.byte(index)
+    if b < 128 {
+        return if b == 32 || (b >= 9 && b <= 13) { 1 } else { 0 }
+    }
+    if b == 0xC2 && index + 1 < text.len() && text.byte(index + 1) == 0xA0 {
+        return 2 // No-break space
+    }
+    if index + 2 >= text.len() {
+        return 0
+    }
+    let middle = text.byte(index + 1)
+    let last = text.byte(index + 2)
+    let space = (b == 0xE1 && middle == 0x9A && last == 0x80)
+        || (b == 0xE2 && middle == 0x80 && ((last >= 0x80 && last <= 0x8A)
+            || last == 0xA8 || last == 0xA9 || last == 0xAF))
+        || (b == 0xE2 && middle == 0x81 && last == 0x9F)
+        || (b == 0xE3 && middle == 0x80 && last == 0x80)
+        || (b == 0xEF && middle == 0xBB && last == 0xBF)
+    if space { 3 } else { 0 }
+}
+
+fn skip_ecmascript_whitespace(text: str, start: u64) -> u64 {
+    let index = start
+    while index < text.len() {
+        let width = ecmascript_whitespace_width(text, index)
+        if width == 0 {
+            break
+        }
+        index += width
+    }
+    index
+}
+
+fn ecmascript_whitespace_before(text: str, end: u64) -> bool {
+    if end == 0 {
+        return false
+    }
+    let start = end - 1
+    while start > 0 && (text.byte(start) & 0xC0u8) == 0x80u8 {
+        start -= 1
+    }
+    ecmascript_whitespace_width(text, start) > 0
 }
 
 fn is_separator_byte(b: u8) -> bool {
@@ -98,8 +143,9 @@ pub fn shell_tokens(text: str) -> Vec<ShellToken> from { text } {
                 i += 1
                 continue
             }
-            if is_space_byte(b) {
-                i += 1
+            let space = ecmascript_whitespace_width(src, i)
+            if space > 0 {
+                i += space
                 continue
             }
             let start = i
@@ -123,7 +169,7 @@ pub fn shell_tokens(text: str) -> Vec<ShellToken> from { text } {
                     } else {
                         going = false
                     }
-                } else if is_space_byte(c) || is_separator_byte(c) {
+                } else if ecmascript_whitespace_width(src, i) > 0 || is_separator_byte(c) {
                     going = false
                 } else {
                     i += 1
@@ -155,8 +201,9 @@ pub fn shell_tokens(text: str) -> Vec<ShellToken> from { text } {
                 i += 1
                 continue
             }
-            if is_space_byte(b) {
-                i += 1
+            let space = ecmascript_whitespace_width(text, i)
+            if space > 0 {
+                i += space
                 continue
             }
             let start = i
@@ -180,7 +227,7 @@ pub fn shell_tokens(text: str) -> Vec<ShellToken> from { text } {
                     } else {
                         going = false
                     }
-                } else if is_space_byte(c) || is_separator_byte(c) {
+                } else if ecmascript_whitespace_width(text, i) > 0 || is_separator_byte(c) {
                     going = false
                 } else {
                     i += 1
@@ -345,7 +392,7 @@ pub fn detect_simple_npm_run_from_text(text: str) -> Option<NpmRunDetection> {
     if !t.starts_with("npm") {
         return .None
     }
-    let i = skip_spaces(t, 3)
+    let i = skip_ecmascript_whitespace(t, 3)
     if i == 3 {
         return .None
     }
@@ -357,7 +404,7 @@ pub fn detect_simple_npm_run_from_text(text: str) -> Option<NpmRunDetection> {
     } else {
         return .None
     }
-    let script_start = skip_spaces(t, after)
+    let script_start = skip_ecmascript_whitespace(t, after)
     if script_start == after {
         return .None
     }
@@ -375,7 +422,7 @@ pub fn detect_simple_npm_run_from_text(text: str) -> Option<NpmRunDetection> {
             return .None
         }
         // The TS matcher accepts only `--` or `-- <rest>`, not `--flag`.
-        if tail.len() > 2 && !tt_is_space_byte(tail.byte(2)) {
+        if tail.len() > 2 && ecmascript_whitespace_width(tail, 2) == 0 {
             return .None
         }
     }
@@ -452,12 +499,14 @@ pub fn static_shell_words(text: str) -> Option<Vec<str>> {
             return .None
         } else if b == 35 && !started {
             break
-        } else if b == 32 || b == 9 || b == 13 {
+        } else if ecmascript_whitespace_width(text, i) > 0 {
             if started {
                 words.push(word)
             }
             word = ""
             started = false
+            i += ecmascript_whitespace_width(text, i)
+            continue
         } else if b < 128 {
             push_char_at(mut word, text, i)
             started = true
@@ -483,8 +532,9 @@ fn is_blank(s: str) -> bool {
     let i: u64 = 0
     while i < s.len() {
         let b = s.byte(i)
-        if b == 32 || b == 9 || b == 10 || b == 13 {
-            i += 1
+        let space = ecmascript_whitespace_width(s, i)
+        if space > 0 {
+            i += space
             continue
         }
         if b == 92 {
@@ -728,33 +778,20 @@ fn dupe_opt_str(v: Option<str>) -> Option<str> {
 }
 
 
-/// 1-based line and column of a byte index.
+/// 1-based line and UTF-16 column of a byte index, as in the TS reporters.
 pub fn line_column_for_index(text: str, index: u64) -> (u64, u64) {
     let end = if index > text.len() { text.len() } else { index }
     let line: u64 = 1
-    let column: u64 = 1
+    let line_start: u64 = 0
     let i: u64 = 0
     while i < end {
-        let b = text.byte(i)
-        if b == 13 {
+        if text.byte(i) == 10 {
             line += 1
-            column = 1
-            if i + 1 < end && text.byte(i + 1) == 10 {
-                i += 2
-            } else {
-                i += 1
-            }
-            continue
-        }
-        if b == 10 {
-            line += 1
-            column = 1
-        } else {
-            column += 1
+            line_start = i + 1
         }
         i += 1
     }
-    (line, column)
+    (line, yd_utf16_units(text, line_start, end) + 1)
 }
 
 /// Separate simple shell commands without splitting quoted arguments or
@@ -795,7 +832,7 @@ pub fn shell_command_segments(text: str) -> Vec<str> {
             quote = text[index..index + 1].clone()
             push_char_at(mut command, text, index)
             index += 1
-        } else if b == 35 && (command.is_empty() || command.ends_with(" ") || command.ends_with("\t")) {
+        } else if b == 35 && (command.is_empty() || ecmascript_whitespace_before(command, command.len())) {
             while index + 1 < text.len() && text.byte(index + 1) != 10 {
                 index += 1
             }

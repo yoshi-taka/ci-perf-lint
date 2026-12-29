@@ -25,7 +25,7 @@ fn literal_at(text: str, i: u64) -> Option<str> {
     }
     if starts_with_at_ci(text, i, "false") {
         let after = i + 5
-        if after >= text.len() || !is_word_byte(text.byte(after)) {
+        if after >= text.len() || !wa_is_word_byte(text.byte(after)) {
             return .Some("false")
         }
     }
@@ -45,19 +45,13 @@ fn cache_hit_comparisons(text: str) -> Vec<CacheHitComparison> {
         let hit_end = at + 18
         match cache_hit_ref_start(text, at) {
             .Some(ref_start) => {
-                let mut_i = hit_end
-                while mut_i < text.len() && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
-                    mut_i += 1
-                }
+                let mut_i = skip_ecmascript_whitespace(text, hit_end)
                 let has_op = starts_at(text, mut_i, "==") || starts_at(text, mut_i, "!=")
                 if !has_op {
                     from = at + 1
                     continue
                 }
-                mut_i += 2
-                while mut_i < text.len() && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
-                    mut_i += 1
-                }
+                mut_i = skip_ecmascript_whitespace(text, mut_i + 2)
                 match literal_at(text, mut_i) {
                     .Some(literal) => {
                         out.push(CacheHitComparison {

@@ -2,9 +2,7 @@ namespace actions_performance_lint
 
 // Port of src/rules/shared/cdk-deploy-commands.ts and the command/version
 // portions of src/rules/shared/cdk-express.ts. Prefix `pcdk_`.
-// The scan-context package/lockfile default version lookup belongs to the
-// repository scan context, which is not ported yet; like the TS rule without
-// a scan, a workflow with no visible CLI version stays unknown.
+// Callers supply the initial CLI version; visible installs update it per job.
 
 @derive(Copy, Eq, Show)
 pub struct PcdkSemver {

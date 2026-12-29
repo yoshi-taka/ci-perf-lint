@@ -178,6 +178,19 @@ test "diagnostic gates use populated npm env references and ignore lint-staged p
     }
 }
 
+test "a skipped formatter collector cannot produce a repository finding" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let ctx = rdgp_ctx([("package.json", "{\"devDependencies\":{\"prettier\":\"3\"}}")])
+        ctx.prettier.uses_prettier = true
+        ctx.analysis_warnings_enabled = true
+        assert !collect_prefer_oxfmt_over_prettier_repository(ctx).is_empty()
+        let wf = rdgp_wf("on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n")?
+        let findings = collect_repository_diagnostics(mut ctx, rdgp_wfs(wf))
+        for finding in findings { assert finding.rule_id != "prefer-oxfmt-over-prettier" }
+        assert rdgp_warning_kinds_for(ctx, "prefer-oxfmt-over-prettier") == ["gate-skipped"]
+    }
+}
+
 test "collector warnings follow corrected Elixir and package-script gates" {
     provide { std.sys.SystemFs, std.tasks.PoolTasks } {
         let wf_source = "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n      - run: echo true\n"

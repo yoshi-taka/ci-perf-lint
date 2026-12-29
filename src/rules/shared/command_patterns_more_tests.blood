@@ -50,11 +50,20 @@ test "static shell words" {
     }
     assert static_shell_words("a $$b").is_none()
     assert static_shell_words("a; b").is_none()
+    assert static_shell_words("a \nb").is_none()
     assert static_shell_words("a 'unterminated").is_none()
     match static_shell_words("a # comment") {
         .Some(words) => assert words.len() == 1 && words[0] == "a",
         .None => assert false
     }
+}
+
+test "shell parser matches ECMAScript whitespace while preserving quotes" {
+    let commands = shell_commands("make build\nmake 'first target' \\\nsecond")
+    assert commands == [["make", "build"], ["make", "first target", "second"]]
+    assert static_shell_words("make build") == .Some(["make", "build"])
+    let w = parse_workflow("wf.yml", "", "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make build\n")?
+    assert check_missing_make_j_flag(w).len() == 1
 }
 
 test "shell command segments" {
@@ -75,4 +84,6 @@ test "line column for index" {
     assert line_column_for_index(text, 3) == (2, 1)
     assert line_column_for_index(text, 4) == (2, 2)
     assert line_column_for_index(text, 99) == (2, 3)
+    assert line_column_for_index("ab\r\n🧪éx", 10) == (2, 4)
+    assert line_column_for_index("ab\rcd", 4) == (1, 5)
 }

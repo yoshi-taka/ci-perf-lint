@@ -31,6 +31,7 @@ test "quoted and non-execution forms stay literal" {
 
 test "comments are dropped" {
     assert exec_label("echo a # $(date)\necho b") == "echo a \necho b"
+    assert exec_label("echo a # $(nvm install 22)\necho b") == "echo a \necho b"
 }
 
 test "strip display commands keeps surrounding commands" {

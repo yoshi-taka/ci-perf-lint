@@ -1,0 +1,74 @@
+namespace actions_performance_lint
+
+test "jvm CDS treats native image, spring boot and fork reuse as specific evidence" {
+    let context = cs_test_ctx([("pom.xml", "<project/>")].to_vec())
+    for (run, expected_score) in [
+        ("mvn test mynative-image", 44u64),
+        ("mvn test graalvm:nativefoobar", 44u64),
+        ("mvn verify && /opt/bin/native-image", 44u64),
+        ("mvn verify Xspring-boot", 44u64),
+        ("mvn verify -DreuseForks=true false", 44u64),
+        ("mvn verify -DreuseForks=false", 50u64),
+        ("mvn verify spring-boot:run", 49u64),
+    ] {
+        let yaml = "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          $run\n      - run: |\n          $run\n"
+        let workflow = parse_workflow(".github/workflows/ci.yml", "", yaml)?
+        let findings = collect_jvm_cds_opportunity_repository(context, [workflow].to_vec())
+        assert findings.len() == 1
+        assert findings[0].score == expected_score
+    }
+    let yaml = "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: mvn test native-image\n      - run: mvn test native-image\n"
+    let workflow = parse_workflow(".github/workflows/ci.yml", "", yaml)?
+    assert collect_jvm_cds_opportunity_repository(context, [workflow].to_vec()).len() == 0
+}
+
+test "jvm JDK runtime classifies full tag and alias words" {
+    for (base, expected_count) in [
+        ("eclipse-temurin:21 AS ci", 0u64),
+        ("eclipse-temurin:21 AS device", 1u64),
+        ("eclipse-temurin:21-jrefoo", 1u64),
+        ("company/notopenjdklib:21-jdklib", 0u64),
+    ] {
+        let dockerfile = "FROM $base\nCMD [\"java\", \"-jar\", \"app.jar\"]\n"
+        let context = cs_test_ctx([("Dockerfile", dockerfile)].to_vec())
+        assert collect_jvm_production_image_uses_jdk_runtime_repository(context).len() == expected_count
+    }
+}
+
+test "jvm JDK runtime checks decoded exec arguments and shell launcher position" {
+    for (command, expected_count) in [
+        ("[\"\\u006aava\", \"-jar\", \"app.jar\"]", 1u64),
+        ("[ \"JAVA\", \"-jar\", \"app.jar\"]", 0u64),
+        ("[\"java\", 5]", 0u64),
+        ("sh -c \"echo java fake -jar\"", 0u64),
+        ("sh -c \"exec java -server -jar app.jar\"", 1u64),
+        ("\"java\"", 0u64),
+    ] {
+        let dockerfile = "FROM eclipse-temurin:21\nCMD $command\n"
+        let context = cs_test_ctx([("Dockerfile", dockerfile)].to_vec())
+        assert collect_jvm_production_image_uses_jdk_runtime_repository(context).len() == expected_count
+    }
+}
+
+test "jvm JDK runtime ignores an invalid exec-form RUN instruction" {
+    let dockerfile = "FROM eclipse-temurin:21\nRUN [\"keytool\", 5]\nCMD [\"java\", \"-jar\", \"app.jar\"]\n"
+    let context = cs_test_ctx([("Dockerfile", dockerfile)].to_vec())
+    let findings = collect_jvm_production_image_uses_jdk_runtime_repository(context)
+    assert findings.len() == 1
+    assert findings[0].score == 55
+}
+
+test "jvm JDK runtime recognizes copy evidence and ignores nested heredoc instructions" {
+    for (copy_source, expected_score) in [
+        ("[\"target/app.jar\", \"app.jar\"]", 65u64),
+        ("target/app.jar.bak app.jar", 65u64),
+        ("target/.jar app.jar", 55u64),
+    ] {
+        let dockerfile = "FROM\teclipse-temurin:21 AS prod\nRUN <<EOF\nFROM alpine\nEOF\nCOPY $copy_source\nCMD\tjava -jar app.jar\n"
+        let context = cs_test_ctx([("Dockerfile", dockerfile)].to_vec())
+        let findings = collect_jvm_production_image_uses_jdk_runtime_repository(context)
+        assert findings.len() == 1
+        assert findings[0].score == expected_score
+        assert findings[0].location.line == 1
+    }
+}

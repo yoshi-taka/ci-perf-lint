@@ -11,6 +11,7 @@ pub struct CircleCiImageRef {
 pub struct CircleCiStep {
     pub step_type: str
     pub name: str
+    pub has_name: bool
     pub command: str
     pub command_line: u64
     pub command_column: u64
@@ -118,9 +119,24 @@ pub struct CircleCiDocument {
     pub opaque_orb_signal: bool
 }
 
-fn cc_parse_u64(text: str) -> Option<u64> {
-    let v = std.num.parse_u64(text) ?? { return .None }
-    .Some(v)
+fn cc_parallelism(doc: YamlDoc, node: Option<yaml.NodeId>) -> Option<u64> {
+    let .Some(id) = node else { return .None }
+    if doc.kind(id) != .Scalar { return .None }
+    match doc.scalar_value(id) {
+        .Int(n) => if n >= 0 { .Some(n.to_u64()) } else { .None },
+        .Float(n) => ci_parse_unsigned_int_prefix("$n".clone()),
+        .Str(text) => ci_parse_unsigned_int_prefix(text),
+        _ => .None
+    }
+}
+
+fn cc_string(doc: YamlDoc, node: Option<yaml.NodeId>) -> Option<str> {
+    let .Some(id) = node else { return .None }
+    if doc.kind(id) != .Scalar { return .None }
+    match doc.scalar_value(id) {
+        .Str(text) => .Some(text),
+        _ => .None
+    }
 }
 
 fn cc_scalar_text(doc: YamlDoc, node: Option<yaml.NodeId>) -> str {
@@ -284,6 +300,7 @@ fn cc_parse_step(
     let step = CircleCiStep {
         step_type: step_type.clone(),
         name: "",
+        has_name: false,
         command: "",
         command_line: loc.line,
         command_column: loc.column,
@@ -316,18 +333,21 @@ fn cc_parse_step(
                 match doc.kind(val) {
                     .Scalar => {
                         if step_type == "run" {
-                            step.command = cc_scalar_text(doc, .Some(val))
+                            step.command = cc_string(doc, .Some(val)) ?? ""
                             let cloc = cc_node_location(doc, relative_path, val)
                             step.command_line = cloc.0
                             step.command_column = cloc.1
                         }
                     }
                     .Map => {
-                        step.name = cc_map_scalar(doc, val, "name")
+                        if cc_string(doc, doc.get(val, "name")) is .Some(name) {
+                            step.name = name
+                            step.has_name = true
+                        }
                         step.shell = cc_map_scalar(doc, val, "shell")
                         step.working_directory = cc_map_scalar(doc, val, "working_directory")
                         if step_type == "run" {
-                            step.command = cc_map_scalar(doc, val, "command")
+                            step.command = cc_string(doc, doc.get(val, "command")) ?? ""
                             match doc.get(val, "command") {
                                 .Some(cn) => {
                                     let cloc = cc_node_location(doc, relative_path, cn)
@@ -378,8 +398,13 @@ fn cc_parse_step(
                         } else if step_type == "attach_workspace" {
                             step.attach_at = cc_map_scalar(doc, val, "at")
                         } else if step_type == "setup_remote_docker" {
-                            let dlc = ascii_lower(cc_map_scalar(doc, val, "docker_layer_caching"))
-                            step.docker_layer_caching = dlc == "true"
+                            if doc.get(val, "docker_layer_caching") is .Some(node) && doc.kind(node) == .Scalar {
+                                step.docker_layer_caching = match doc.scalar_value(node) {
+                                    .Bool(enabled) => enabled,
+                                    .Str(text) => text == "true" || text == "yes",
+                                    _ => false
+                                }
+                            }
                         }
                         if step_type.contains("/") {
                             step.orb_dockerfile = cc_map_scalar(doc, val, "dockerfile")
@@ -792,6 +817,7 @@ fn cc_re_split_alternatives(pat: str) -> Option<Vec<str>> {
     let i: u64 = 0
     let in_class = false
     let class_first = false
+    let group_depth: u64 = 0
     while i < pat.len() {
         let b = pat.byte(i)
         if b == 92 {
@@ -810,26 +836,80 @@ fn cc_re_split_alternatives(pat: str) -> Option<Vec<str>> {
             i += 1
             continue
         }
-        if b == 40 || b == 41 || b == 123 || b == 125 {
-            return .None
-        }
         if b == 91 {
             in_class = true
             class_first = true
             i += 1
             continue
         }
-        if b == 124 {
+        if b == 40 {
+            group_depth += 1
+        } else if b == 41 {
+            if group_depth == 0 { return .None }
+            group_depth -= 1
+        } else if b == 124 && group_depth == 0 {
             parts.push(pat[start..i].clone())
             start = i + 1
         }
         i += 1
     }
-    if in_class {
+    if in_class || group_depth != 0 {
         return .None
     }
     parts.push(pat[start..].clone())
     .Some(parts)
+}
+
+// Expand unquantified groups before matching; unsupported group constructs
+// remain unknown. Limit expansion so multiple groups cannot multiply work
+// without bound.
+fn cc_re_expand_groups(pat: str, mut patterns: Vec<str>, mut budget: u64) -> bool {
+    if budget == 0 { return false }
+    budget -= 1
+    let opening: u64 = 0
+    let i: u64 = 0
+    while i < pat.len() {
+        let b = pat.byte(i)
+        if b == 92 {
+            i += 2
+            continue
+        }
+        if b == 91 {
+            let .Some(class) = cc_re_parse_class(pat, i) else { return false }
+            i = class.1
+            continue
+        }
+        if b == 40 {
+            opening = i
+        } else if b == 41 {
+            let after = i + 1
+            if after < pat.len() {
+                let next = pat.byte(after)
+                if next == 42 || next == 43 || next == 63 || next == 123 {
+                    return false
+                }
+            }
+            let group = pat[opening + 1..i].clone()
+            let body = if group.starts_with("?:") {
+                group[2..].clone()
+            } else if group.starts_with("?") {
+                return false
+            } else {
+                group
+            }
+            let .Some(alternatives) = cc_re_split_alternatives(body) else { return false }
+            for alt in alternatives {
+                let expanded = "${pat[..opening]}$alt${pat[after..]}".clone()
+                if !cc_re_expand_groups(expanded, mut patterns, mut budget) {
+                    return false
+                }
+            }
+            return true
+        }
+        i += 1
+    }
+    patterns.push(pat.clone())
+    true
 }
 
 fn cc_re_parse_pattern(pat: str) -> Option<Vec<CcReAtom>> {
@@ -934,17 +1014,25 @@ fn cc_re_match_atoms(
 
 fn cc_regex_test(pattern: str, value: str) -> Option<bool> {
     let parts = cc_re_split_alternatives(pattern)?
+    let patterns: Vec<str> = Vec.new()
+    let budget: u64 = 128
     for part in parts {
-        let atoms = cc_re_parse_pattern(part)?
+        if !cc_re_expand_groups(part, mut patterns, mut budget) { return .None }
+    }
+    let matched = false
+    for alternative in patterns {
+        let atoms = cc_re_parse_pattern(alternative)?
+        if matched { continue }
         let start: u64 = 0
         while start <= value.len() {
             if cc_re_match_atoms(atoms, 0, value, start) {
-                return .Some(true)
+                matched = true
+                break
             }
             start += 1
         }
     }
-    .Some(false)
+    .Some(matched)
 }
 
 fn cc_resolve_yaml_value(value: YamlValue, params: Map<str, str>) -> Option<YamlValue> {
@@ -1174,6 +1262,31 @@ fn cc_step_sequence_type(doc: YamlDoc, item: yaml.NodeId) -> str {
     }
 }
 
+fn cc_expansion_location(doc: YamlDoc, relative_path: str, item: yaml.NodeId) -> SourceLocation {
+    if doc.kind(item) == .Map && doc.pair_value(item, 0) is .Some(args) && doc.kind(args) == .Map {
+        return doc.location(relative_path, args)
+    }
+    if doc.kind(item) == .Map {
+        return doc.location(relative_path, item)
+    }
+    SourceLocation.new(relative_path, 1, 1)
+}
+
+fn cc_append_expanded_steps(
+    mut out: Vec<CircleCiStep>,
+    steps: Vec<CircleCiStep>,
+    location: SourceLocation,
+) {
+    for s in steps {
+        let step = s.clone()
+        step.line = location.line
+        step.column = location.column
+        step.command_line = location.line
+        step.command_column = location.column
+        out.push(step)
+    }
+}
+
 fn cc_expand_steps(
     doc: YamlDoc,
     relative_path: str,
@@ -1256,9 +1369,7 @@ fn cc_expand_steps(
                         depth + 1,
                         child_conditional,
                     )
-                    for s in nested {
-                        out.push(s.clone())
-                    }
+                    cc_append_expanded_steps(mut out, nested, cc_expansion_location(doc, relative_path, item))
                 }
                 .None => {}
             }
@@ -1294,9 +1405,7 @@ fn cc_expand_steps(
                     depth + 1,
                     conditional,
                 )
-                for s in nested {
-                    out.push(s.clone())
-                }
+                cc_append_expanded_steps(mut out, nested, cc_expansion_location(doc, relative_path, item))
             }
             .None => {
                 mut_step.conditional = mut_step.conditional || conditional
@@ -2454,27 +2563,15 @@ let working_directory = if direct_wd.len() > 0 {
     executor_wd
 }
 let parallelism_node = doc.get(job_node, "parallelism")
-let parallelism_text = cc_scalar_text(doc, parallelism_node)
-let has_parallelism = false
-let parallelism: u64 = 0
+let parallelism_opt = cc_parallelism(doc, parallelism_node)
+let has_parallelism = parallelism_opt.is_some()
+let parallelism = parallelism_opt ?? 0u64
 let parallelism_line = loc.line
 let parallelism_column = loc.column
-if parallelism_text.len() > 0 {
-    match cc_parse_u64(parallelism_text) {
-        .Some(v) => {
-            has_parallelism = true
-            parallelism = v
-        }
-        .None => {}
-    }
-    match parallelism_node {
-        .Some(pn) => {
-            let ploc = doc.location(relative_path, pn)
-            parallelism_line = ploc.line
-            parallelism_column = ploc.column
-        }
-        .None => {}
-    }
+if parallelism_node is .Some(pn) {
+    let ploc = doc.location(relative_path, pn)
+    parallelism_line = ploc.line
+    parallelism_column = ploc.column
 }
 let steps_node = doc.get(job_node, "steps")
 let raw_step_types: Vec<str> = Vec.new()

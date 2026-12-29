@@ -327,17 +327,3 @@ pub fn collect_outdated_datadog_lambda_extension_repository_with_cache(
     }
     findings
 }
-
-pub fn rd_datadog_diagnostics_gate(
-    context: RuleContext,
-    workflows: Vec<WorkflowDocument>,
-) -> bool {
-    for wf in workflows {
-        let facts = get_workflow_facts_gha_pub(wf)
-        if facts.tool_presence.get("hasDatadog") ?? false {
-            return true
-        }
-    }
-    let _ = context;
-    false
-}

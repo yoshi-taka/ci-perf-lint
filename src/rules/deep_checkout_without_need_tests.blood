@@ -1,5 +1,12 @@
 namespace actions_performance_lint
 
+test "full checkout reads zero as a number and requires whole diff-base variable names" {
+    let w = parse_workflow("wf.yml", "", "name: CI\non: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0.0\n      - run: npm test\n        env:\n          MODE: CACHE_BASE_SHA_SUFFIX\n  changed:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - run: npm test\n        env:\n          MODE: '$$BASE_SHA'\n")?
+    let findings = check_deep_checkout_without_need_cached(w, RuleContext.new())
+    assert findings.len() == 1
+    assert findings[0].message.contains("job \"build\"")
+}
+
 fn dcwn_test_wf(body: str) -> WorkflowDocument fails { WorkflowParseError } {
     parse_workflow(
         "wf.yml",

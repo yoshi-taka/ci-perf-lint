@@ -5,6 +5,9 @@ test "CLI sorts workflow file names by base letters before case" {
     assert compare_file_names("a.yml", "A.yml") == .Less
     assert compare_file_names("aZ.yml", "Ab.yml") == .Greater
     assert compare_file_names("ci_1.yml", "ci-1.yml") == .Less
+    assert compare_file_names("é.yml", "z.yml") == .Less
+    assert compare_file_names("e\u{301}.yml", "f.yml") == .Less
+    assert compare_file_names("äZ.yml", "ab.yml") == .Greater
 }
 
 // End-to-end CLI report pipeline tests: exercise target resolution, workflow
@@ -230,6 +233,12 @@ test "cli analyze target resolves direct workflow directories and files" {
         let resolved_file = cli_resolve_target(direct)
         assert resolved_file.repo_root == root
         assert resolved_file.workflow_paths.len() == 1
+        let nested = "$root/.buildkite/pipelines/release"
+        std.sys.Fs.make_dir_all(nested)?
+        std.sys.write_text("$nested/build.yml", "steps:\n  - command: npm test\n")?
+        let release = cli_resolve_target(nested)
+        assert release.repo_root == root
+        assert release.buildkite_paths.len() == 1
         let report = cli_analyze_target(crt_options("$root/.github/workflows/ci.yml".clone(), "strict"))
         assert report.workflow_count == 1
         assert report.findings.filter({ f => f.rule_id == "docker-build-cache-disabled-in-ci" }).len() > 0

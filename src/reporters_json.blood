@@ -13,6 +13,10 @@ pub fn json_escape(s: str) -> str {
             out.push("\\\"")
         } else if b == 92 {
             out.push("\\\\")
+        } else if b == 8 {
+            out.push("\\b")
+        } else if b == 12 {
+            out.push("\\f")
         } else if b == 10 {
             out.push("\\n")
         } else if b == 13 {

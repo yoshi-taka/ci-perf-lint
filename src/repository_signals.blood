@@ -1,8 +1,6 @@
 namespace actions_performance_lint
 
-// Partial port of src/repository-signals/types.ts. The repository scan
-// context is not ported yet; only the signals consumed by ported rules live
-// here, populated by callers/tests until the collector lands.
+// Repository signals populated by repository_signals_collect.blood.
 
 pub struct DockerSignals {
     pub has_bake_file: bool

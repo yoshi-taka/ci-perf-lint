@@ -44,6 +44,88 @@ fn hp_safe_literal_directory(value: str) -> Option<str> {
     .Some(normalized)
 }
 
+fn hp_checkout_directory(job: WorkflowJob) -> Option<str> {
+    let checkout = "."
+    let seen = false
+    for step in job.steps {
+        if !starts_with_ci(step.uses ?? "", "actions/checkout@") {
+            continue
+        }
+        if seen || step.with_cache.get("repository").is_some() {
+            return .None
+        }
+        seen = true
+        match step.with_cache.get("path") {
+            .Some(.Str(path)) => checkout = path.clone(),
+            .Some(_) => return .None,
+            .None => {}
+        }
+    }
+    hp_safe_literal_directory(checkout)
+}
+
+fn hp_relative_working_directory(
+    workflow: WorkflowDocument,
+    job: WorkflowJob,
+    step: WorkflowStep,
+    checkout: str,
+) -> Option<str> {
+    let cwd = hp_safe_literal_directory(workflow_working_directory(workflow, job, step)) ?? return .None
+    if checkout == "." {
+        return .Some(cwd)
+    }
+    if cwd == checkout {
+        return .Some(".")
+    }
+    if cwd.starts_with("$checkout/") {
+        return .Some(cwd[checkout.len() + 1..].clone())
+    }
+    .None
+}
+
+// The rules run without filesystem access. Probe only working directories
+// used by their workflow steps, including empty and ignored directories.
+fn hp_check_workflow_directories(
+    mut scan: RepositoryScanContext,
+    workflows: Vec<WorkflowDocument>,
+) needs { std.sys.Fs } {
+    let checked: Set<str> = Set.new()
+    let root = ""
+    for workflow in workflows {
+        for job in workflow.jobs {
+            let checkout = hp_checkout_directory(job) ?? continue
+            for step in job.steps {
+                let run = step.run ?? ""
+                if run.is_empty() {
+                    continue
+                }
+                let directory = hp_relative_working_directory(workflow, job, step, checkout) ?? continue
+                if directory == "." || checked.contains(directory.clone()) {
+                    continue
+                }
+                if !hp_pdm_mentions_command(run) && !text_runs_tool(run, "hatch", Vec.new()) {
+                    continue
+                }
+                let _ = checked.insert(directory.clone())
+                if root.len() == 0 {
+                    root = std.sys.Fs.resolve(scan.repo_root) ?? ""
+                }
+                let absolute = scan.resolve(directory)
+                let st = try std.sys.Fs.stat(absolute)
+                let owned = if st is .Ok(entry) && entry.kind == .Dir && root.len() > 0 {
+                    let resolved = std.sys.Fs.resolve(absolute) ?? ""
+                    resolved == rsc_canonical_join(root, directory)
+                } else {
+                    false
+                }
+                if !owned {
+                    let _ = scan.python_unavailable_workflow_dirs.insert(directory.clone())
+                }
+            }
+        }
+    }
+}
+
 fn hp_all_v_flag(w: str) -> bool {
     if w.len() < 2 || !w.starts_with("-") {
         return false
@@ -129,7 +211,7 @@ fn hp_hatch_read_project(
     cwd: str,
 ) -> Option<HatchProjectConfig> {
     let literal = hp_safe_literal_directory(cwd) ?? return .None
-    if hp_path_unowned(scan, literal) {
+    if scan.python_unavailable_workflow_dirs.contains(literal.clone()) || hp_path_unowned(scan, literal) {
         return .None
     }
     let mut_dir = literal
@@ -194,22 +276,13 @@ fn hp_hatch_read_project(
                 }
             }
             let envs: Option<Map<str, HatchEnvironmentMetadata>> = match over.clone() {
-                .Some(o) => {
-                    if o.hatch_has_environments {
-                        .Some(o.hatch_environments.clone())
-                    } else {
-                        match meta.clone() {
-                            .Some(m) => .Some(m.hatch_environments.clone()),
-                            .None => match o.hatch_has_environments {
-                                true => .Some(o.hatch_environments.clone()),
-                                false => .None
-                            }
-                        }
-                    }
-                }
-                .None => match meta.clone() {
+                .Some(o) if o.hatch_has_environments => .Some(o.hatch_environments.clone()),
+                _ => match meta {
                     .Some(m) => .Some(m.hatch_environments.clone()),
-                    .None => .None
+                    .None => match over {
+                        .Some(o) => .Some(o.hatch_environments.clone()),
+                        .None => .None
+                    }
                 }
             }
             let .Some(environments) = envs else { return .None }
@@ -774,7 +847,7 @@ fn hp_pdm_config_at(scan: RepositoryScanContext, directory: str) -> Option<PdmPr
 
 fn hp_pdm_read_project(scan: RepositoryScanContext, cwd: str) -> Option<PdmProjectConfig> {
     let literal = hp_safe_literal_directory(cwd) ?? return .None
-    if hp_path_unowned(scan, literal) {
+    if scan.python_unavailable_workflow_dirs.contains(literal.clone()) || hp_path_unowned(scan, literal) {
         return .None
     }
     let mut_dir = literal.clone()
@@ -786,7 +859,7 @@ fn hp_pdm_read_project(scan: RepositoryScanContext, cwd: str) -> Option<PdmProje
         }
         if scan.cached_has(manifest) {
             let text = scan.cached_text(manifest) ?? return .None
-            match read_python_project_metadata(text, true, "") {
+            match read_python_project_metadata(text, false, "") {
                 .None => return .None,
                 .Some(_) => {}
             }
@@ -1057,33 +1130,7 @@ fn hp_hatch_workflow_candidates(
     let mut_job: u64 = 0
     while mut_job < workflow.jobs.len() {
         let job = workflow.jobs[mut_job]
-        let checkouts: Vec<WorkflowStep> = Vec.new()
-        for step in job.steps {
-            if starts_with_ci(step.uses ?? "", "actions/checkout@") {
-                checkouts.push(step.clone())
-            }
-        }
-        let checkout_path = if checkouts.len() > 0 {
-            match checkouts[0].with_cache.get("path") {
-                .Some(.Str(s)) => s.clone(),
-                .Some(_) => {
-                    mut_job += 1
-                    continue
-                }
-                .None => "."
-            }
-        } else {
-            "."
-        }
-        if checkouts.len() > 1 {
-            mut_job += 1
-            continue
-        }
-        if checkouts.len() > 0 && checkouts[0].with_cache.get("repository").is_some() {
-            mut_job += 1
-            continue
-        }
-        let checkout = hp_safe_literal_directory(checkout_path) ?? {
+        let checkout = hp_checkout_directory(job) ?? {
             mut_job += 1
             continue
         }
@@ -1149,22 +1196,7 @@ fn hp_hatch_workflow_candidates(
                     continue
                 }
             }
-            let cwd_lit = hp_safe_literal_directory(workflow_working_directory(workflow, job, step))
-            let relative_opt: Option<str> = match cwd_lit {
-                .Some(cwd) => {
-                    if checkout == "." {
-                        .Some(cwd.clone())
-                    } else if cwd == checkout {
-                        .Some(".")
-                    } else if cwd.starts_with("$checkout/") {
-                        .Some(cwd[checkout.len() + 1..].clone())
-                    } else {
-                        .None
-                    }
-                }
-                .None => .None
-            }
-            let .Some(relative) = relative_opt else {
+            let .Some(relative) = hp_relative_working_directory(workflow, job, step, checkout) else {
                 si += 1
                 continue
             }
@@ -1314,33 +1346,7 @@ fn hp_check_pdm_without_use_uv_scan(
     let mut_job: u64 = 0
     while mut_job < workflow.jobs.len() {
         let job = workflow.jobs[mut_job]
-        let checkouts: Vec<WorkflowStep> = Vec.new()
-        for step in job.steps {
-            if starts_with_ci(step.uses ?? "", "actions/checkout@") {
-                checkouts.push(step.clone())
-            }
-        }
-        let checkout_dir: Option<str> = if checkouts.len() > 1 {
-            .None
-        } else if checkouts.len() > 0 && checkouts[0].with_cache.get("repository").is_some() {
-            .None
-        } else {
-            let path = if checkouts.len() > 0 {
-                match checkouts[0].with_cache.get("path") {
-                    .Some(.Str(s)) => s.clone(),
-                    .Some(_) => "",
-                    .None => "."
-                }
-            } else {
-                "."
-            }
-            if path.len() == 0 {
-                .None
-            } else {
-                hp_safe_literal_directory(path)
-            }
-        }
-        let .Some(checkout) = checkout_dir else {
+        let .Some(checkout) = hp_checkout_directory(job) else {
             mut_job += 1
             continue
         }
@@ -1387,21 +1393,7 @@ fn hp_check_pdm_without_use_uv_scan(
                 si += 1
                 continue
             }
-            let cwd_lit = hp_safe_literal_directory(workflow_working_directory(workflow, job, step))
-            let relative_opt: Option<str> = match cwd_lit {
-                .None => .None,
-                .Some(cwd) => {
-                    if checkout == "." {
-                        .Some(cwd.clone())
-                    } else if cwd == checkout {
-                        .Some(".")
-                    } else if cwd.starts_with("$checkout/") {
-                        .Some(cwd[checkout.len() + 1..].clone())
-                    } else {
-                        .None
-                    }
-                }
-            }
+            let relative_opt = hp_relative_working_directory(workflow, job, step, checkout)
             for command in commands {
                 let has_protected = hp_env_contains(command.environment, "PDM_PROJECT")
                     || hp_env_contains(command.environment, "PDM_CONFIG_FILE")

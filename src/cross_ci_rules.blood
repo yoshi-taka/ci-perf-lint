@@ -109,13 +109,7 @@ pub fn collect_docker_build_without_layer_cache_buildkite(
             if commands.len() == 0 {
                 continue
             }
-            let label = if step.label.len() > 0 {
-                step.label.clone()
-            } else if step.key.len() > 0 {
-                step.key.clone()
-            } else {
-                "(unnamed)"
-            }
+            let label = br_step_label(step, "(unnamed)")
             let line = if step.command_line > 0 { step.command_line } else { step.line }
             let column = if step.command_column > 0 { step.command_column } else { step.column }
             let index: u64 = 0
@@ -717,13 +711,7 @@ pub fn collect_prefer_node_run_over_npm_run_buildkite(
                 ) {
                     continue
                 }
-                let label = if step.label.len() > 0 {
-                    step.label
-                } else if step.key.len() > 0 {
-                    step.key
-                } else {
-                    "(unnamed)"
-                }
+                let label = br_step_label(step, "(unnamed)")
                 let evidence = cx_compatibility_evidence(scan_opt, npm_run.script)
                 let message = "Step \"${label}\" runs package script \"${npm_run.script}\" through npm run.".clone()
                 let ai = "Review ${doc.relative_path} step \"${label}\" running `npm run ${npm_run.script}`. Only replace it with `${npm_run.replacement}` after checking the collected compatibility evidence: ${evidence}".clone()

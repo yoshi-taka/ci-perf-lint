@@ -141,7 +141,7 @@ pub fn source_config_parse(text: str) -> Option<std.json.Value> {
     if !value.is_object() {
         return .None
     }
-    .Some(value)
+    .Some(source_config_last_keys(value))
 }
 
 /// Strict JSON object parse (package.json uses JSON.parse semantics).
@@ -150,7 +150,40 @@ pub fn source_config_parse_strict(text: str) -> Option<std.json.Value> {
     if !value.is_object() {
         return .None
     }
-    .Some(value)
+    .Some(source_config_last_keys(value))
+}
+
+// JSON.parse retains the first position of a duplicate key and its last value.
+fn source_config_last_keys(value: std.json.Value) -> std.json.Value {
+    match value {
+        .Object { keys, values } => {
+            let first_order: buf<str> = std.buf.new<str>()
+            let out_values: buf<std.json.Value> = std.buf.new<std.json.Value>()
+            let last_index: Map<str, u64> = Map.new()
+            let i: u64 = 0
+            for key in std.buf.view_of(keys) {
+                if !last_index.contains(key.clone()) {
+                    first_order.push(key.clone())
+                }
+                let _ = last_index.insert(key.clone(), i)
+                i += 1
+            }
+            let entries = std.buf.view_of(values)
+            for key in std.buf.view_of(first_order) {
+                let index = last_index.get(key.clone()) ?? continue
+                out_values.push(source_config_last_keys(entries[index].clone()))
+            }
+            .Object { keys: first_order, values: out_values }
+        }
+        .List { items } => {
+            let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+            for item in std.buf.view_of(items) {
+                out.push(source_config_last_keys(item))
+            }
+            .List { items: out }
+        }
+        _ => value.clone()
+    }
 }
 
 pub fn source_config_empty_object() -> std.json.Value {

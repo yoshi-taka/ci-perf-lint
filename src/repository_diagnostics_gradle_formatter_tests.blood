@@ -1,0 +1,26 @@
+namespace actions_performance_lint
+
+test "Gradle formatter reports each hook at its compile task declaration" {
+    let context = rd_test_ctx([
+        (
+            "build.gradle",
+            "/* Formatter wiring. */\ntasks.named(\"compileJava\") {\n    description = \"a closing brace: }\"\n    dependsOn(\"spotlessApply\")\n}\ncompileTestJava.dependsOn 'spotlessApply'\n",
+        ),
+    ])
+    let findings = collect_gradle_formatter_apply_in_compile(context)
+    assert findings.len() == 2
+    assert findings[0].location.path == "build.gradle"
+    assert findings[0].location.line == 2
+    assert findings[0].location.column == 1
+    assert findings[1].location.line == 6
+}
+
+test "Gradle formatter ignores apply hooks owned by another task" {
+    let context = rd_test_ctx([
+        (
+            "build.gradle.kts",
+            "compileJava.dependsOn(\"generate\")\ntasks.named(\"clean\").dependsOn(\"spotlessApply\")\ntasks.named(\"compileKotlin\") { dependsOn(\"spotlessCheck\") }\nclean { dependsOn(\"spotlessApply\") }\ntasks.named(\"compileGroovy\") {\n    tasks.named(\"clean\") { dependsOn(\"spotlessApply\") }\n    // dependsOn(\"spotlessApply\")\n}\nprintln(\"compileJava.dependsOn('spotlessApply')\")\n",
+        ),
+    ])
+    assert collect_gradle_formatter_apply_in_compile(context).len() == 0
+}

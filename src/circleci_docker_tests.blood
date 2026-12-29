@@ -1,5 +1,51 @@
 namespace actions_performance_lint
 
+test "CircleCI remote Docker honors boolean strings and locates expanded setup steps" {
+    let source = "jobs:\n  cached:\n    steps:\n      - setup_remote_docker: {docker_layer_caching: yes}\n      - run: docker build .\n  uncached:\n    steps:\n      - setup_remote_docker: {docker_layer_caching: 'TRUE'}\n      - run: docker build .\n  unused:\n    steps:\n      - when: {condition: true, steps: [setup_remote_docker]}\n      - run: echo hello\n"
+    let doc = parse_circleci("/repo/.circleci/config.yml", "/repo", source)?
+    let docs = Vec.new()
+    docs.push(doc)
+    let cache = collect_docker_build_without_layer_cache_circleci(docs)
+    assert cache.len() == 1
+    assert cache[0].message.contains("Job \"uncached\"")
+    let unused = collect_circleci_unnecessary_setup_remote_docker(docs)
+    assert unused.len() == 1
+    assert unused[0].location.line == 12
+    assert unused[0].location.column == 15
+}
+
+test "CircleCI discovery distinguishes dangling, external and internal config symlinks" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let repo = std.r#test.TempDir.with_prefix("apl-cc-links")?
+        defer std.r#test.TempDir.close_quiet(move repo)
+        let external = std.r#test.TempDir.with_prefix("apl-cc-outside")?
+        defer std.r#test.TempDir.close_quiet(move external)
+        let root = std.path.resolve(std.r#test.TempDir.path(repo))?
+        let outside = std.r#test.TempDir.path(external)
+        std.sys.write_text("$root/config.yml", "jobs: {}\n")?
+        std.sys.write_text("$outside/config.yml", "jobs: {}\n")?
+        std.sys.Fs.symlink("$outside/missing.yml", "$root/dangling.yml")?
+        std.sys.Fs.symlink("$outside/config.yml", "$root/escaping.yml")?
+        std.sys.Fs.symlink("$root/config.yml", "$root/internal.yml")?
+        let warnings: Vec<AnalysisWarning> = Vec.new()
+        assert ccd_local_path("dangling.yml", ".circleci/config.yml", root, false, mut warnings).is_none()
+        assert warnings[0].message == "CircleCI config: configuration is missing or generated at runtime: dangling.yml"
+        assert ccd_local_path("escaping.yml", ".circleci/config.yml", root, false, mut warnings).is_none()
+        assert warnings[1].message == "CircleCI config: unsafe or wrong-type configuration path was rejected: escaping.yml"
+        assert ccd_local_path("internal.yml", ".circleci/config.yml", root, false, mut warnings).is_some()
+        assert warnings.len() == 2
+        std.sys.Fs.make_dir_all("$root/.circleci")?
+        let entry = "$root/.circleci/config.yml"
+        std.sys.write_text(
+            entry,
+            "version: 2.1\nsetup: true\norbs: {resume: circleci/continuation@1}\njobs:\n  setup:\n    steps:\n      - resume/continue: {configuration_path: internal.yml}\n",
+        )?
+        let result = circleci_discover_configs(entry, root)
+        assert result.configs.len() == 2
+        assert result.configs[1].path == "$root/internal.yml"
+    }
+}
+
 fn ccdt_make_scan(
     root: str,
     doc: CircleCiDocument,

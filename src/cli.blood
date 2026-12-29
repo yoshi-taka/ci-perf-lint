@@ -44,6 +44,14 @@ fn cli_walk_workflows(dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
     }
 }
 
+// Use the scan's filesystem for evidence, including empty directories.
+fn cli_directory_names(absolute: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = Vec.new()
+    let entries = std.sys.Fs.list(absolute) ?? return names
+    for entry in entries { names.push(entry.name.clone()) }
+    names
+}
+
 fn cli_collect_workflow_paths(target: str) -> Vec<str> needs { std.sys.Fs } {
     let paths: Vec<str> = Vec.new()
     for dir_name in [".github/workflows", ".depot/workflows", ".avrea/workflows"] {
@@ -896,7 +904,7 @@ priv fn cli_scan_paths(
     let parse_warnings: Vec<AnalysisWarning> = Vec.new()
     let parser_failures: Vec<str> = Vec.new()
     for wf_path in paths {
-        let source = std.sys.Fs.read_text(wf_path) ?? { continue }
+        let source = read_workflow_text(wf_path) ?? { continue }
         let parse_timer = std.time.Timer.start()
         let parsed = try parse_workflow(wf_path, repo_root, source)
         parse_ms += parse_timer.elapsed_ms()
@@ -959,13 +967,14 @@ priv fn cli_scan_paths(
     let prefetch_task = fork { sa_run_disk_plan(prefetch_plan) }
     preload_compose_inputs(mut scan0, workflows)
     context0.all_workflows = workflows.clone()
-    let context = finish_repository_context(
+    let context = finish_repository_context_with_mode(
         move context0,
         move scan0,
         workflow_count,
         heavy_count,
         reusable_count,
         primary_path,
+        workflow_only,
     )
     context.repository_visibility = visibility.clone()
     context.analysis_warnings_enabled = match std.sys.Env.var("CI_PERF_LINT_DUMP_STATE") {
@@ -1020,16 +1029,23 @@ priv fn cli_scan_paths(
                     workflows,
                     mut target_warnings,
                 )
+                let canonical_root = std.sys.Fs.resolve(scan.repo_root) ?? ""
+                preload_docker_target_inputs(mut scan, mut targets, canonical_root)
                 for target in targets {
                     let dir = target.context
+                    if canonical_root.is_empty() { continue }
+                    if !scan.docker_context_entries.contains(dir.clone()) {
+                        let resolved = std.sys.Fs.resolve(scan.resolve(dir)) ?? continue
+                        if !cgh_within(canonical_root, resolved) { continue }
+                        let _ = scan.docker_context_entries.insert(dir.clone(), cli_directory_names(resolved))
+                    }
                     let manifest_path = cgh_manifest_file_path(dir) ?? continue
                     let manifest = scan.cached_text(manifest_path) ?? continue
                     let path = cgh_manifest_build_path(dir, manifest, true) ?? continue
                     if scan.text_cache.contains(path.clone()) || !scan.known_paths.contains(path.clone()) {
                         continue
                     }
-                    let root = std.sys.Fs.resolve(scan.repo_root) ?? continue
-                    let (_, owned) = rsc_path_ownership(scan, path, root)
+                    let (_, owned) = rsc_path_ownership(scan, path, canonical_root)
                     if owned {
                         let script = rsc_probe_read_text(scan.resolve(path)) ?? continue
                         let _ = scan.text_cache.insert(path.clone(), script)
@@ -1444,7 +1460,7 @@ fn cli_resolve_target(target: str) -> CliResolvedTarget needs { std.sys.Fs } {
         if target_is_dir {
             buildkite_paths = cli_list_buildkite_files(target)
             return CliResolvedTarget {
-                repo_root: parent_dir,
+                repo_root: cli_dirname(buildkite_dir),
                 workflow_paths,
                 gitlab_paths,
                 buildkite_paths,
@@ -2051,9 +2067,7 @@ pub fn cli_sort_gha_drift_warnings(
             let mut_steps: u64 = 0
             for wf in workflows {
                 if wf.relative_path == w.source {
-                    for job in wf.jobs.clone() {
-                        mut_steps += job.steps.len()
-                    }
+                    for job in wf.jobs { mut_steps += job.steps.len() }
                 }
             }
             items.push(CliGhaDriftItem {
@@ -2070,8 +2084,7 @@ pub fn cli_sort_gha_drift_warnings(
     items.sort_by { a, b =>
         if a.steps < b.steps { .Less }
         else if a.steps > b.steps { .Greater }
-        else if a.warning.source < b.warning.source { .Less }
-        else if a.warning.source > b.warning.source { .Greater }
+        else if a.warning.source != b.warning.source { compare_file_names(a.warning.source, b.warning.source) }
         else if a.pos < b.pos { .Less }
         else if a.pos > b.pos { .Greater }
         else { .Equal }

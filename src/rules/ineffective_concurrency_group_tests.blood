@@ -11,6 +11,11 @@ fn icg_wf(concurrency: str) -> WorkflowDocument fails { WorkflowParseError } {
     )?
 }
 
+test "run-specific concurrency group tolerates non-breaking spaces in expressions" {
+    let w = icg_wf("  group: 'ci-$${{ github.run_id\u{00a0}}}'\n  cancel-in-progress: true")?
+    assert check_ineffective_concurrency_group(w).len() == 1
+}
+
 test "ineffective-concurrency-group flags the OpenZeppelin-style run ID baseline" {
     let w = icg_wf("  group: apps-$${{ github.run_id }}-$${{ github.ref }}\n  cancel-in-progress: true")?
     let findings = check_ineffective_concurrency_group(w)

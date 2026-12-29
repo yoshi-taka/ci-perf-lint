@@ -732,7 +732,7 @@ pub fn rlf_parse_snapshot(text: str, file_name: str) -> Option<RootLockfileSnaps
     }
     if file_name == "bun.lock" {
         let cleaned = rsc_strip_json_comments(text)
-        let .Some(root) = parse_package_json_object_text(cleaned) else { return .None }
+        let .Some(root) = parse_package_json_strict_object(cleaned).0 else { return .None }
         return .Some(RootLockfileSnapshot {
             data: root,
             classic_yarn: Map.new(),
@@ -740,7 +740,7 @@ pub fn rlf_parse_snapshot(text: str, file_name: str) -> Option<RootLockfileSnaps
         })
     }
     if file_name == "package-lock.json" {
-        let .Some(root) = parse_package_json_object_text(text) else { return .None }
+        let .Some(root) = parse_package_json_strict_object(text).0 else { return .None }
         return .Some(RootLockfileSnapshot {
             data: root,
             classic_yarn: Map.new(),
@@ -840,20 +840,26 @@ fn rlf_scalar_text(value: YamlValue) -> Option<str> {
     }
 }
 
+fn rlf_format_is(value: YamlValue, number: i64) -> bool {
+    match value {
+        .Int(n) => n == number,
+        .Float(n) => n == number.to_f64(),
+        _ => false,
+    }
+}
+
 fn rlf_lockfile_format_allows(file_name: str, data: YamlValue) -> bool {
     let format_opt = rlf_own(data, "lockfileVersion")
     if file_name == "package-lock.json" {
         match format_opt {
             .None => return true,
-            .Some(.Int(n)) => return n == 1 || n == 2 || n == 3,
-            .Some(_) => return false
+            .Some(v) => return rlf_format_is(v, 1) || rlf_format_is(v, 2) || rlf_format_is(v, 3)
         }
     }
     if file_name == "bun.lock" {
         match format_opt {
             .None => return true,
-            .Some(.Int(n)) => return n == 0 || n == 1 || n == 2,
-            .Some(_) => return false
+            .Some(v) => return rlf_format_is(v, 0) || rlf_format_is(v, 1) || rlf_format_is(v, 2)
         }
     }
     true
@@ -869,7 +875,7 @@ fn rlf_yarn_key_has_selector(key: str, selector: str) -> bool {
         while mut_end < key.len() && key.byte(mut_end) != 44 {
             mut_end += 1
         }
-        let part = key[mut_pos..mut_end].trim().clone()
+        let part = key[mut_pos..mut_end]
         if part == selector {
             return true
         }
@@ -877,7 +883,7 @@ fn rlf_yarn_key_has_selector(key: str, selector: str) -> bool {
             return false
         }
         mut_pos = mut_end + 1
-        while mut_pos < key.len() && (key.byte(mut_pos) == 32 || key.byte(mut_pos) == 9) {
+        while mut_pos < key.len() && rlf_is_space_byte(key.byte(mut_pos)) {
             mut_pos += 1
         }
         if mut_pos >= key.len() {
@@ -906,8 +912,8 @@ pub fn rlf_snapshot_version(
     let data = snapshot.data
     if file_name == "package-lock.json" {
         let lv_is_v1 = match rlf_own(data, "lockfileVersion") {
-            .Some(.Int(1)) => true,
-            _ => false
+            .Some(v) => rlf_format_is(v, 1),
+            .None => false
         }
         let value_opt: Option<YamlValue> = .None
         if lv_is_v1 {

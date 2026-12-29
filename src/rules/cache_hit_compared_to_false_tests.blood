@@ -1,5 +1,15 @@
 namespace actions_performance_lint
 
+test "cache-hit comparisons accept multiline conditions and context casing" {
+    let w = parse_workflow(
+        "wf.yml", "",
+        "on: push\njobs:\n  build:\n    steps:\n      - uses: actions/cache@v4\n        id: cache\n      - run: echo miss\n        if: |\n          $${{ STEPS.cache.outputs.cache-hit\n             != false }}\n",
+    )?
+    let findings = check_cache_hit_compared_to_false(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("`STEPS.cache.outputs.cache-hit`")
+}
+
 test "boolean cache-hit comparison is flagged" {
     let w = parse_workflow(
         "wf.yml",

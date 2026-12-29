@@ -45,6 +45,7 @@ pub struct RepositoryScanContext {
     /// Sorted full inventory shared by path-filtering collectors.
     pub sorted_paths: Vec<str>
     pub dockerfile_paths: Vec<str>
+    pub docker_context_entries: Map<str, Vec<str>>
     pub circleci_docs: Vec<CircleCiDocument>
     pub gitlab_docs: Vec<GitlabCiDocument>
     pub buildkite_docs: Vec<BuildkitePipeline>
@@ -60,11 +61,13 @@ pub struct RepositoryScanContext {
     pub workspace_discovery_warnings: Vec<AnalysisWarning>
     pub python_project_dirs: Option<Vec<str>>
     pub python_workspace_warnings: Vec<AnalysisWarning>
+    /// Member config links whose targets escaped the repository or could not be resolved.
     pub python_escaped_paths: Set<str>
     /// Existing paths whose real path is not the repository-owned path (symlinks
     /// or paths reached through linked directories). Rules must not read them.
     pub unowned_paths: Set<str>
     pub python_config_warnings: Vec<AnalysisWarning>
+    pub python_unavailable_workflow_dirs: Set<str>
     /// Root package.json dependency name -> declared spec.
     pub package_dep_specs: Map<str, str>
     pub package_dep_specs_ready: bool
@@ -123,6 +126,7 @@ pub fn RepositoryScanContext.new(repo_root: str) -> RepositoryScanContext {
         tracked_paths: .None,
         sorted_paths: Vec.new(),
         dockerfile_paths: Vec.new(),
+        docker_context_entries: Map.new(),
         circleci_docs: Vec.new(),
         gitlab_docs: Vec.new(),
         buildkite_docs: Vec.new(),
@@ -139,6 +143,7 @@ pub fn RepositoryScanContext.new(repo_root: str) -> RepositoryScanContext {
         python_escaped_paths: Set.new(),
         unowned_paths: Set.new(),
         python_config_warnings: Vec.new(),
+        python_unavailable_workflow_dirs: Set.new(),
         package_dep_specs: Map.new(),
         package_dep_specs_ready: false,
         lock_versions_ready: false,
@@ -1006,6 +1011,10 @@ priv fn ws_collect_manifest_files(
             }
             let relative = std.path.relative(real_root, resolved)
             if ws_path_outside(real_root, relative) {
+                let entry = std.sys.Fs.stat(resolved) ?? { continue }
+                if entry.kind != .Dir {
+                    continue
+                }
                 ws_warn(mut warnings, directory, "Workspace path outside the repository was skipped.")
                 continue
             }
@@ -1279,29 +1288,47 @@ pub fn ws_discover_package_json_paths(scan: RepositoryScanContext) -> WorkspaceD
     WorkspaceDiscoveryResult { paths: mut_paths, warnings }
 }
 
-fn ws_scan_exists(scan: RepositoryScanContext, relative: str) -> bool needs { std.sys.Fs } {
-    if scan.cached_has(relative) || scan.cached_text(relative).is_some() {
-        return true
-    }
-    let res = try std.sys.Fs.stat(scan.resolve(relative))
-    match res {
-        .Ok(_) => true,
-        .Err(_) => false
-    }
-}
-
-fn ws_scan_read(scan: RepositoryScanContext, relative: str) -> Option<str> needs { std.sys.Fs } {
+fn ws_scan_read(scan: RepositoryScanContext, relative: str, resolved: str) -> Option<str> needs { std.sys.Fs } {
     match scan.cached_text(relative) {
         .Some(text) => return .Some(text),
         .None => {}
     }
-    let canonical_root = std.sys.Fs.resolve(scan.repo_root) ?? scan.repo_root.clone()
-    let (exists, owned) = rsc_path_ownership(scan, relative, canonical_root)
-    if exists && !owned {
+    let st = std.sys.Fs.stat(resolved) ?? { return .None }
+    if st.kind != .File {
         return .None
     }
-    let res_opt: Option<str> = try { .Some(std.sys.Fs.read_text(scan.resolve(relative))?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
-    res_opt
+    let text = std.sys.Fs.read_text(resolved) ?? { return .None }
+    .Some(text)
+}
+
+// Fs.resolve canonicalizes missing paths too. TS realpath follows a symlink
+// only when its target actually exists; a dangling link did not escape.
+fn ws_resolve_existing(path: str) -> Option<str> needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) ?? { return .None }
+    ws_resolve_target(path, st.kind)
+}
+
+fn ws_resolve_target(path: str, kind: std.sys.FileKind) -> Option<str> needs { std.sys.Fs } {
+    let resolved = std.sys.Fs.resolve(path) ?? { return .None }
+    if kind == .Symlink {
+        let target = std.sys.Fs.stat(resolved) ?? { return .None }
+        if target.kind == .Symlink {
+            return .None
+        }
+    }
+    .Some(resolved)
+}
+
+pub fn rsc_read_python_text(scan: RepositoryScanContext, relative: str) -> Option<str> needs { std.sys.Fs } {
+    if scan.cached_text(relative) is .Some(text) {
+        return .Some(text)
+    }
+    let root = std.sys.Fs.resolve(scan.repo_root) ?? { return .None }
+    let resolved = ws_resolve_existing(scan.resolve(relative)) ?? { return .None }
+    if ws_path_outside(root, std.path.relative(root, resolved)) {
+        return .None
+    }
+    ws_scan_read(scan, relative, resolved)
 }
 
 fn ws_python_join(dir: str, name: str) -> str {
@@ -1476,61 +1503,34 @@ fn ws_prepare_python_config_cache(
         .None => ["."].to_vec()
     }
     for dir in dirs {
+        let escaped: Set<str> = Set.new()
         for name in pws_all_config_file_names() {
             let relative = ws_python_join(dir, name)
-            let abs = scan.resolve(relative)
-            let stat_exists = {
-                let res = try std.sys.Fs.stat(abs)
-                match res {
-                    .Ok(_) => true,
-                    .Err(_) => false
+            let absolute = scan.resolve(relative)
+            let st = std.sys.Fs.stat(absolute) ?? { continue }
+            let .Some(resolved) = ws_resolve_target(absolute, st.kind) else {
+                if dir != "." && st.kind == .Symlink {
+                    let _ = scan.python_escaped_paths.insert(relative)
                 }
-            }
-            let exists = stat_exists || scan.cached_has(relative)
-                || scan.cached_text(relative).is_some()
-            if !exists {
                 continue
             }
-            if stat_exists {
-                let (_, owned) = rsc_path_ownership(scan, relative, real_root)
-                if !owned {
-                    let _ = scan.unowned_paths.insert(relative.clone())
-                    if dir != "." {
-                        let resolved = std.sys.Fs.resolve(abs) ?? ""
-                        if resolved.len() > 0 {
-                            let rel_check = std.path.relative(real_root, resolved)
-                            if ws_path_outside(real_root, rel_check) {
-                                let _ = scan.python_escaped_paths.insert(relative.clone())
-                                scan.python_config_warnings.push(AnalysisWarning.new(
-                                    .ScanWarning,
-                                    relative,
-                                    "Python configuration outside the repository was skipped.",
-                                ))
-                            }
-                        }
-                    }
-                    continue
-                }
+            if resolved != rsc_canonical_join(real_root, relative) {
+                let _ = scan.unowned_paths.insert(relative.clone())
             }
-            if dir != "." {
-                let resolved = std.sys.Fs.resolve(abs) ?? ""
-                if resolved.len() == 0 {
-                    continue
-                }
-                let rel_check = std.path.relative(real_root, resolved)
-                if ws_path_outside(real_root, rel_check) {
+            if ws_path_outside(real_root, std.path.relative(real_root, resolved)) {
+                let _ = scan.text_cache.remove(relative.clone())
+                if dir == "." {
+                    // Root config readers historically followed any link. Keep
+                    // escaped contents out of the shared Python evidence cache.
+                    let _ = scan.known_paths.remove(relative.clone())
+                } else {
+                    let _ = escaped.insert(relative.clone())
                     let _ = scan.python_escaped_paths.insert(relative.clone())
-                    scan.python_config_warnings.push(AnalysisWarning.new(
-                        .ScanWarning,
-                        relative,
-                        "Python configuration outside the repository was skipped.",
-                    ))
-                    continue
                 }
+                continue
             }
             if scan.cached_text(relative).is_none() {
-                let text_opt: Option<str> = try { .Some(std.sys.Fs.read_text(abs)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
-                match text_opt {
+                match ws_scan_read(scan, relative, resolved) {
                     .Some(text) => {
                         let _ = scan.text_cache.insert(relative.clone(), text)
                     }
@@ -1538,6 +1538,26 @@ fn ws_prepare_python_config_cache(
                 }
             }
             let _ = scan.known_paths.insert(relative)
+        }
+        if escaped.len() > 0 {
+            let mut_checked_names = pws_tool_signal_file_names()
+            for name in [".python-version", "runtime.txt", "hatch.toml", "pdm.toml"] {
+                mut_checked_names.push(name.clone())
+            }
+            if !scan.python_escaped_paths.contains(ws_python_join(dir, "pdm.toml")) {
+                mut_checked_names.push("pdm.lock")
+            }
+            for name in pws_ruff_checked_configs(scan, dir) {
+                if !mut_checked_names.contains(name.clone()) {
+                    mut_checked_names.push(name.clone())
+                }
+            }
+            for name in mut_checked_names {
+                let relative = ws_python_join(dir, name)
+                if escaped.contains(relative.clone()) {
+                    ws_warn(mut scan.python_config_warnings, relative, "Python configuration outside the repository was skipped.")
+                }
+            }
         }
     }
     scan
@@ -1547,10 +1567,22 @@ pub fn ws_discover_python_project_dirs(scan: RepositoryScanContext) -> Workspace
     let warnings: Vec<AnalysisWarning> = Vec.new()
     let result: Vec<str> = Vec.new()
     result.push(".")
-    if !ws_scan_exists(scan, "pyproject.toml") {
-        return WorkspaceDiscoveryResult { paths: result, warnings }
+    let real_root = std.sys.Fs.resolve(scan.repo_root) ?? scan.repo_root.clone()
+    let root_text_opt = match ws_resolve_existing(scan.resolve("pyproject.toml")) {
+        .Some(root_manifest) => {
+            if ws_path_outside(real_root, std.path.relative(real_root, root_manifest)) {
+                return WorkspaceDiscoveryResult { paths: result, warnings }
+            }
+            ws_scan_read(scan, "pyproject.toml", root_manifest)
+        }
+        .None => {
+            let cached = scan.cached_text("pyproject.toml")
+            if scan.inventory_ready || cached.is_none() {
+                return WorkspaceDiscoveryResult { paths: result, warnings }
+            }
+            cached
+        }
     }
-    let root_text_opt = ws_scan_read(scan, "pyproject.toml")
     let root_config: Option<PythonProjectMetadata> = match root_text_opt {
         .Some(text) => read_python_project_metadata(text, false, ""),
         .None => .None
@@ -1648,15 +1680,10 @@ pub fn ws_discover_python_project_dirs(scan: RepositoryScanContext) -> Workspace
         )
         return WorkspaceDiscoveryResult { paths: result, warnings }
     }
-    let real_root = std.sys.Fs.resolve(scan.repo_root) ?? scan.repo_root.clone()
     let mut_files = files
     mut_files.sort()
     for filename in mut_files {
-        let abs = scan.resolve(filename)
-        let resolved = std.sys.Fs.resolve(abs) ?? ""
-        if resolved.len() == 0 {
-            continue
-        }
+        let .Some(resolved) = ws_resolve_existing(scan.resolve(filename)) else { continue }
         let relative = std.path.relative(real_root, resolved)
         if ws_path_outside(real_root, relative) {
             ws_warn(
@@ -1666,7 +1693,7 @@ pub fn ws_discover_python_project_dirs(scan: RepositoryScanContext) -> Workspace
             )
             continue
         }
-        let member: Option<PythonProjectMetadata> = match ws_scan_read(scan, filename) {
+        let member: Option<PythonProjectMetadata> = match ws_scan_read(scan, filename, resolved) {
             .Some(text) => read_python_project_metadata(text, false, ""),
             .None => .None
         }

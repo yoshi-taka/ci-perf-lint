@@ -1,9 +1,7 @@
 namespace actions_performance_lint
 
 // Port of src/rules/npm-ci-over-npm-install.ts (rule id prefer-npm-ci).
-// The TS rule gates on package-lock.json/npm-shrinkwrap.json existence through
-// the async scan context; that context is not ported yet, so this is the
-// TS behavior when scan is undefined (plain install is flagged).
+// When a scan is available, require a lockfile in the install directory.
 
 pub fn prefer_npm_ci_meta() -> RuleMeta {
     RuleMeta.new(

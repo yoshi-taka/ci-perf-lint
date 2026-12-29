@@ -67,3 +67,13 @@ test "docker-build-without-layer-cache skips disabled steps" {
     let w = dbl_wf("      - uses: docker/build-push-action@v6\n        if: false\n", "")?
     assert check_docker_build_without_layer_cache(w).len() == 0
 }
+
+test "docker-build-without-layer-cache requires an exact GHA cache-from token" {
+    for cache_from in ["TYPE=GHA", "type=gha ,scope=main"] {
+        let w = dbl_wf(
+            "      - uses: docker/build-push-action@v6\n        with:\n          cache-from: '$cache_from'\n",
+            "read",
+        )?
+        assert check_docker_build_without_layer_cache(w).len() == 1
+    }
+}

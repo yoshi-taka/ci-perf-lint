@@ -320,14 +320,6 @@ fn swd_flush(
     }
 }
 
-fn swd_ends_with_space(text: str) -> bool {
-    if text.len() == 0 {
-        return false
-    }
-    let b = text.byte(text.len() - 1)
-    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
-}
-
 /// Shell command invocations paired with the working directory in effect at
 /// each command. Subshells, `if`/`fi` and loops restore their entry directory;
 /// `pushd`/`popd` update the directory stack.
@@ -388,7 +380,7 @@ pub fn shell_invocations_with_working_directory(
             index = end
             continue
         }
-        if b == 35 && (buffer.is_empty() || swd_ends_with_space(buffer)) {
+        if b == 35 && (buffer.is_empty() || ecmascript_whitespace_before(buffer, buffer.len())) {
             while index + 1 < text.len() && text.byte(index + 1) != 10 {
                 index += 1
             }

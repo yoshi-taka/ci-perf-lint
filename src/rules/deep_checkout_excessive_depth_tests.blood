@@ -96,3 +96,15 @@ test "deep-checkout-excessive-depth meta" {
     assert m.id == "deep-checkout-excessive-depth"
     assert m.severity == .Warning && m.confidence == .Medium
 }
+
+test "deep checkout keeps the numeric depth in diagnostic text" {
+    let w = parse_workflow("wf.yml", "", "on: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 1000.5\n      - run: npm test\n")?
+    let findings = check_deep_checkout_excessive_depth(w)
+    assert findings.len() == 1
+    assert findings[0].message.contains("fetch-depth: 1000.5")
+}
+
+test "deep checkout only recognizes complete mutation phrases with write permissions" {
+    let w = parse_workflow("wf.yml", "", "on: pull_request\npermissions:\n  contents: write\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 1000\n      - name: Generate pull request test data\n        run: echo testing\n      - run: npm test\n")?
+    assert check_deep_checkout_excessive_depth(w).len() == 1
+}

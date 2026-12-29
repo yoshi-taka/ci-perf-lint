@@ -270,37 +270,57 @@ fn sj_string_token(p: SjParser, idx: u64) -> Option<str> {
 }
 
 fn sj_parse_number_raw(raw: str) -> (u64, bool) {
-    if raw.len() == 0 {
-        return (0u64, false)
+    let radix: u64 = if raw.starts_with("0x") || raw.starts_with("0X") {
+        16
+    } else if raw.starts_with("0b") || raw.starts_with("0B") {
+        2
+    } else if raw.starts_with("0o") || raw.starts_with("0O") {
+        8
+    } else {
+        10
     }
+    let start: u64 = if radix == 10 { 0 } else { 2 }
+    let clean = ""
     let value: u64 = 0
-    let digits: u64 = 0
-    let valid = true
-    let i: u64 = 0
+    let limit: u64 = 9007199254740991
+    let i = start
     while i < raw.len() {
         let b = raw.byte(i)
         if b == 95 {
+            if i == start || i + 1 >= raw.len() {
+                return (0, false)
+            }
+            let prev = sal_hex_value(raw.byte(i - 1))
+            let next = sal_hex_value(raw.byte(i + 1))
+            if prev < 0 || prev.to_u64() >= radix || next < 0 || next.to_u64() >= radix {
+                return (0, false)
+            }
             i += 1
             continue
         }
-        if b < 48 || b > 57 {
-            valid = false
-            i += 1
-            continue
-        }
-        digits += 1
-        let d = (b - 48).to_u64()
-        if value > 900719925474099u64 || (value == 900719925474099u64 && d > 1u64) {
-            valid = false
+        if radix == 10 {
+            if !(b >= 48 && b <= 57) && b != 46 && b != 69 && b != 101 && b != 43 && b != 45 {
+                return (0, false)
+            }
+            clean.push(raw[i..i + 1])
         } else {
-            value = value * 10 + d
+            let digit = sal_hex_value(b)
+            if digit < 0 || digit.to_u64() >= radix || value > (limit - digit.to_u64()) / radix {
+                return (0, false)
+            }
+            value = value * radix + digit.to_u64()
         }
         i += 1
     }
-    if digits == 0 || !valid || value == 0 || value > 9007199254740991u64 {
-        return (value, false)
+    if radix == 10 {
+        let decimal = std.num.parse_f64(clean) ?? { return (0, false) }
+        if decimal < 1.0 || decimal > limit.to_f64() {
+            return (0, false)
+        }
+        value = decimal.to_u64()
+        return (value, value.to_f64() == decimal)
     }
-    (value, true)
+    (value, value > 0)
 }
 
 fn sj_skip_balanced(mut p: SjParser, open_ch: u8, close_ch: u8) -> bool {
@@ -1836,6 +1856,17 @@ fn sj_is_container_class_name(name: str) -> bool {
     true
 }
 
+fn sj_finish_import(mut p: SjParser) {
+    let .Some(end) = sal_import_attributes_end(p.source, p.tokens, p.pos) else {
+        p.ok = false
+        return
+    }
+    p.pos = end
+    if !sj_statement_end(mut p, sj_prev_end(p)) {
+        p.ok = false
+    }
+}
+
 fn sj_parse_import_decl(mut p: SjParser) {
     p.pos += 1
     let specs: Vec<(str, str, bool, bool, bool)> = Vec.new()
@@ -1858,11 +1889,7 @@ fn sj_parse_import_decl(mut p: SjParser) {
             return
         }
         p.pos += 1
-        if sj_is_punct(p, 59) {
-            p.pos += 1
-        } else if p.pos < p.tokens.len() && !sj_statement_end(mut p, p.tokens[p.pos - 1].end) {
-            p.ok = false
-        }
+        sj_finish_import(mut p)
         let _ = src
         return
     }
@@ -1912,6 +1939,7 @@ fn sj_parse_import_decl(mut p: SjParser) {
                         p.pos += 1
                     }
                 }
+                let identifier_name = sj_cur(p).kind == .Ident
                 let imported = if sj_cur(p).kind == .String {
                     let val = sj_string_token(p, p.pos)
                     let .Some(v) = val else {
@@ -1951,7 +1979,7 @@ fn sj_parse_import_decl(mut p: SjParser) {
                     }
                     local = alias_opt
                 }
-                specs.push((imported, local, false, true, spec_type))
+                specs.push((imported, local, false, identifier_name, spec_type))
                 if sj_is_punct(p, 44) {
                     p.pos += 1
                 }
@@ -1996,11 +2024,7 @@ fn sj_parse_import_decl(mut p: SjParser) {
             spec.4,
         )
     }
-    if sj_is_punct(p, 59) {
-        p.pos += 1
-    } else if p.pos < p.tokens.len() && !sj_statement_end(mut p, p.tokens[p.pos - 1].end) {
-        p.ok = false
-    }
+    sj_finish_import(mut p)
 }
 
 fn sj_parse_reexport_braces(mut p: SjParser) {

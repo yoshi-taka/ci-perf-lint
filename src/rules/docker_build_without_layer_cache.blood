@@ -62,18 +62,10 @@ fn dbl_step_has_layer_cache(workflow: WorkflowDocument, step: WorkflowStep) -> b
 
 /// `(?:^|[,\n])\s*type=gha(?:[,\n]|$)` over the cache-from text.
 fn dbl_cache_from_is_gha(text: str) -> bool {
-    let part = ""
-    let i: u64 = 0
-    while i <= text.len() {
-        if i == text.len() || text.byte(i) == 44 || text.byte(i) == 10 {
-            if ascii_lower(part.trim()) == "type=gha" {
-                return true
-            }
-            part = ""
-        } else {
-            push_char_at(mut part, text, i)
+    for part in text.replace("\n", ",").split(",") {
+        if part.trim_start() == "type=gha" {
+            return true
         }
-        i += 1
     }
     false
 }

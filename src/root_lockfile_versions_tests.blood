@@ -105,6 +105,97 @@ test "root lockfile malformed input aliases and duplicate keys are unknown" {
     assert rlf_test_read(dup, "pnpm-lock.yaml", manifest).len() == 0
 }
 
+test "root lockfile npm and Bun require JSON with only Bun's comment and comma allowances" {
+    let manifest = "{\"dependencies\":{\"widget\":\"^1.0.0\"}}"
+    let yaml = "lockfileVersion: 3\npackages:\n  '': {dependencies: {widget: '^1.0.0'}}\n  node_modules/widget: {version: '1.2.3'}\n"
+    assert rlf_test_read_name(yaml, "package-lock.json", manifest, "widget").is_none()
+    let npm = "{\"lockfileVersion\":3e0,\"packages\":{\"\":$manifest,\"node_modules/widget\":{\"version\":\"1.2.3\"}}}"
+    assert rlf_test_read_name(npm, "package-lock.json", manifest, "widget") == .Some("1.2.3")
+    let bun = "{\"lockfileVersion\":1.0,\"workspaces\":{\"\":$manifest},\"packages\":{\"widget\":[\"widget@1.2.3\",],},}"
+    assert rlf_test_read_name(bun, "bun.lock", manifest, "widget") == .Some("1.2.3")
+    assert rlf_test_read_name("$bun /* unterminated", "bun.lock", manifest, "widget").is_none()
+    let invalid_bun = "{workspaces:{'':$manifest},packages:{widget:['widget@1.2.3']}}"
+    assert rlf_test_read_name(invalid_bun, "bun.lock", manifest, "widget").is_none()
+}
+
+test "root lockfile Yarn Berry does not trim spaces before selector separators" {
+    let manifest = "{\"dependencies\":{\"widget\":\"^1.0.0\"}}"
+    let berry = "\"widget@npm:^1.0.0 , widget@npm:^1.0.1\":\n  version: 1.2.3\n  resolution: \"widget@npm:1.2.3\"\n"
+    assert rlf_test_read_name(berry, "yarn.lock", manifest, "widget").is_none()
+}
+
+test "JS repository signals select Storybook versions before resolving and require Oxlint usage evidence" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-js-signals")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        for dep in ["@storybook/html", "@storybook/addon-essentials"] {
+            std.sys.write_text("$root/package.json", "{\"devDependencies\":{\"$dep\":\"8.0.0\",\"oxlint-tsgolint\":\"7.0.0\"}}")?
+            let ctx = build_repository_context(root, 1, 0, 0, .None)
+            assert ctx.frameworks.storybook_version_spec == .Some("8.0.0")
+            assert !ctx.eslint.uses_oxlint
+        }
+        std.sys.write_text("$root/package.json", "{\"devDependencies\":{\"storybook\":\"workspace:*\",\"@storybook/react\":\"8.0.0\"},\"scripts\":{\"lint\":\"oxlint\",\"build\":\"next build\"}}")?
+        let ctx = build_repository_context(root, 1, 0, 0, .None)
+        assert ctx.frameworks.storybook_version_spec.is_none()
+        assert ctx.eslint.uses_oxlint
+        assert ctx.frameworks.uses_nextjs
+    }
+}
+
+test "JS repository signals read Tailwind browser targets from browser lists rather than config comments" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-tailwind-signals")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.write_text("$root/package.json", "{\"devDependencies\":{\"tailwindcss\":\"^3.4.0\"}}")?
+        std.sys.write_text("$root/tailwind.config.js", "// Safari 15\nexport default {}\n")?
+        let ctx = build_repository_context(root, 1, 0, 0, .None)
+        assert check_tailwind_v4_upgrade_candidate(ctx.tailwind) == .Some("^3.4.0")
+        std.sys.write_text("$root/.browserslistrc", "Safari 15\n")?
+        let with_targets = build_repository_context(root, 1, 0, 0, .None)
+        assert check_tailwind_v4_upgrade_candidate(with_targets.tailwind).is_none()
+    }
+}
+
+test "JS repository signals detect exact package manager names and prioritize npm then Yarn over Bun" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-package-manager-signals")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let scan = RepositoryScanContext.new(root)
+        let pkg = rlf_test_manifest("{\"packageManager\":\"bun-custom@1.0.0\"}")
+        assert rsc_detect_package_manager(scan, pkg).is_none()
+        std.sys.write_text("$root/bun.lock", "{}")?
+        std.sys.write_text("$root/yarn.lock", "# yarn lockfile v1\n")?
+        assert rsc_detect_package_manager(scan, pkg) == .Some("yarn")
+        std.sys.write_text("$root/package-lock.json", "{}")?
+        assert rsc_detect_package_manager(scan, pkg) == .Some("npm")
+        let bun = rlf_test_manifest("{\"packageManager\":\"Bun@1.0.0\"}")
+        assert rsc_detect_package_manager(scan, bun) == .Some("bun")
+    }
+}
+
+test "workflow-only Oxlint and ESLint signals use declared versions while TypeScript uses its lock" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-workflow-linter-versions")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.write_text("$root/package.json", "{\"devDependencies\":{\"eslint\":\"^9.30.0\",\"oxlint\":\"^1.50.0\",\"typescript\":\"^7.0.0\",\"oxlint-tsgolint\":\"7.0.0\"}}")?
+        std.sys.write_text("$root/pnpm-lock.yaml", "devDependencies:\n  eslint: 9.34.0\n  oxlint: 1.60.0\n  typescript: 7.1.0\n")?
+        let full = build_repository_context(root, 1, 0, 0, .None)
+        assert full.eslint.eslint_minor == .Some(34)
+        assert full.eslint.oxlint_minor == .Some(60)
+        let (context, scan, _) = build_repository_context_prefix(root, 1, 0, 0, .None)
+        let workflow_only = finish_repository_context_with_mode(move context, move scan, 1, 0, 0, .None, true)
+        assert workflow_only.eslint.eslint_minor == .Some(30)
+        assert workflow_only.eslint.oxlint_minor == .Some(50)
+        assert workflow_only.typescript.version_spec == .Some("7.1.0")
+        let suggestion = oxlint_type_check_suggestion(workflow_only.eslint, workflow_only.typescript)
+        assert suggestion.contains("upgrade oxlint")
+    }
+}
+
 test "root lockfile skips undeclared transitive packages and prototype names" {
     let undeclared = "{\"lockfileVersion\":1,\"dependencies\":{\"husky\":{\"version\":\"9.1.7\"}}}"
     assert rlf_test_read(undeclared, "package-lock.json", "{}").len() == 0

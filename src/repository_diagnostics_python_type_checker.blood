@@ -660,19 +660,7 @@ fn rptc_read_cached(
     if cache.missing.contains(key.clone()) {
         return .None
     }
-    match scan.cached_text(key) {
-        .Some(cached) => {
-            let _ = cache.texts.insert(key, cached.clone())
-            return .Some(cached)
-        }
-        .None => {}
-    }
-    let result: Option<str> = try {
-        .Some(std.sys.Fs.read_text(scan.resolve(key))?)
-    } catch {
-        std.sys.IoError { .. } => .None,
-        std.Malformed { .. } => .None
-    }
+    let result = rsc_read_python_text(scan, key)
     match result {
         .Some(text) => {
             let _ = cache.texts.insert(key, text.clone())

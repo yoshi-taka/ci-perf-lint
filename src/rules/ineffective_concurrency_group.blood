@@ -19,27 +19,13 @@ struct IcgCandidate {
     label: str
 }
 
-fn icg_starts_at(text: str, at: u64, needle: str) -> bool {
-    if at + needle.len() > text.len() {
-        return false
-    }
-    let k: u64 = 0
-    while k < needle.len() {
-        if text.byte(at + k) != needle.byte(k) {
-            return false
-        }
-        k += 1
-    }
-    true
-}
-
 fn icg_normalize_expression(inner: str) -> str {
     let out = ""
     let i: u64 = 0
     while i < inner.len() {
-        let b = inner.byte(i)
-        if b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12 {
-            i += 1
+        let after_space = skip_ecmascript_whitespace(inner, i)
+        if after_space != i {
+            i = after_space
             continue
         }
         let end = utf8_char_end(inner, i)
@@ -52,7 +38,7 @@ fn icg_normalize_expression(inner: str) -> str {
 fn icg_unique_run_expression_in_group(group: str) -> Option<str> {
     let i: u64 = 0
     while i < group.len() {
-        if icg_starts_at(group, i, "$${{") {
+        if starts_with_at(group, i, "$${{") {
             let inner_start = i + 3
             let j = inner_start
             let closed = false

@@ -75,16 +75,17 @@ fn vs_parse_comparator(token: str) -> Option<(str, (u64, u64, u64))> {
 }
 
 fn vs_comparator_bounds(spec: str) -> Option<VersionBounds> {
-    let trimmed = spec.trim().clone()
-    let tokens = trimmed.split(" ")
     let token_list: Vec<str> = Vec.new()
-    for raw in tokens {
-        let t = raw.trim().clone()
-        if t.len() > 0 {
-            token_list.push(t)
+    let index = skip_ecmascript_whitespace(spec, 0)
+    while index < spec.len() {
+        let start = index
+        while index < spec.len() && ecmascript_whitespace_width(spec, index) == 0 {
+            index += 1
         }
+        token_list.push(spec[start..index].clone())
+        index = skip_ecmascript_whitespace(spec, index)
     }
-    if token_list.len() < 2 || trimmed.contains("|") || trimmed.contains(" - ") {
+    if token_list.len() < 2 {
         return .None
     }
     let mut_lower: (u64, u64, u64) = (0, 0, 0)
