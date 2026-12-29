@@ -1,0 +1,16 @@
+namespace actions_performance_lint
+
+// The scanner uses slash-separated paths for keys, prefix checks and
+// std.path.relative (POSIX). Resolve links with the host filesystem first.
+// A backslash in a POSIX filename must remain a literal backslash.
+fn repository_path_separators(move path: str, windows: bool) -> str {
+    if windows && path.contains("\\") {
+        return path.replace("\\", "/")
+    }
+    path
+}
+
+fn repository_real_path(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let resolved = std.sys.Fs.resolve(path)?
+    repository_path_separators(move resolved, std.os.target() is .Windows)
+}

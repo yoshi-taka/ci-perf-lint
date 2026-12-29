@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       macos:
-        description: "Also run the best-effort macOS arm64 job"
+        description: "Run the Linux-built arm64 binary on macOS"
         required: false
         default: false
         type: boolean
@@ -201,62 +201,26 @@ jobs:
           done
 
   blood-macos:
-    name: Blood (macos-arm64, opt-in)
+    name: Run macOS arm64 artifact (opt-in)
     if: ${{ inputs.macos }}
+    needs: blood-macos-zig
     runs-on: macos-latest
-    timeout-minutes: 30
-    env:
-      BLOOD_VERSION: "0.0.26"
-
+    timeout-minutes: 5
     steps:
-      - name: Disable Spotlight indexing (macOS)
+      - name: Disable Spotlight indexing
         run: sudo mdutil -a -i off
-
       - name: Enable Git parallel checkout
         run: git config --global checkout.workers 0
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Cache Blood toolchain
-        uses: yoshi-taka/fast-cache-action@v0.4.1
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
-          path: ~/.blood
-          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}
-
-      - name: Cache Blood compiler cache
-        uses: yoshi-taka/fast-cache-action@v0.4.1
-        with:
-          path: |
-            ~/.cache/blood/objs
-            ~/.cache/blood/v1/pkgs
-          key: blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-${{ github.sha }}
-          restore-keys: |
-            blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-
-            blood-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-
-
-      - name: Install Blood
+          name: ci-perf-lint-darwin-arm64
+          path: ${{ runner.temp }}/smoke
+      - name: Check version, self-audit and nested includes
         run: |
-          if [ ! -x "$HOME/.blood/bin/blood" ]; then
-            curl --fail --location --silent --show-error \
-              --retry 4 --retry-delay 2 --retry-max-time 120 \
-              --connect-timeout 15 --max-time 120 \
-              "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" \
-              --output "$RUNNER_TEMP/install-blood.sh"
-            sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
-          fi
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-          "$HOME/.blood/bin/blood" --version
-
-      - name: Fetch Blood packages
-        run: blood pkg fetch
-
-      - name: Blood release build
-        run: blood build --release --lto full --strip-blame -o "$RUNNER_TEMP/ci-perf-lint"
-
-      - name: Smoke test release binary
-        run: |
-          "$RUNNER_TEMP/ci-perf-lint" --version
-          "$RUNNER_TEMP/ci-perf-lint" . --workflow-only --format text > /dev/null
+          bin="$RUNNER_TEMP/smoke/ci-perf-lint-darwin-arm64"
+          chmod +x "$bin"
+          node scripts/smoke-binary.mjs "$bin"
 
   blood-macos-zig:
     name: Blood (macos-arm64 Zig cross)
@@ -304,59 +268,7 @@ jobs:
       - name: Fetch Blood packages
         run: blood pkg fetch
 
-      - name: Install Zig
-        run: |
-          archive="$RUNNER_TEMP/zig.tar.xz"
-          curl --fail --location --silent --show-error \
-            --retry 4 --retry-delay 2 --retry-max-time 120 \
-            --connect-timeout 15 --max-time 180 \
-            "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz" \
-            --output "$archive"
-          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  $archive" | sha256sum --check
-          mkdir -p "$RUNNER_TEMP/zig"
-          tar -xJf "$archive" -C "$RUNNER_TEMP/zig" --strip-components=1
-          "$RUNNER_TEMP/zig/zig" version
-
-      - name: Create Zig clang wrapper
-        run: |
-          mkdir -p "$RUNNER_TEMP/zig-cc"
-          cat > "$RUNNER_TEMP/zig-cc/clang" <<'EOF'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          args=()
-          skip_next=0
-          for arg in "$@"; do
-            if [ "$skip_next" = 1 ]; then
-              skip_next=0
-              continue
-            fi
-            case "$arg" in
-              --target=*apple-macos*|-target=*apple-macos*) ;;
-              --target|-target) skip_next=1 ;;
-              -mcpu=apple-*) args+=("-mcpu=apple_${arg#-mcpu=apple-}") ;;
-              --) ;;
-              *) args+=("$arg") ;;
-            esac
-          done
-          exec "$RUNNER_TEMP/zig/zig" cc -target aarch64-macos -mmacosx-version-min=15.0 "${args[@]}"
-          EOF
-          chmod +x "$RUNNER_TEMP/zig-cc/clang"
-          "$RUNNER_TEMP/zig-cc/clang" --version | head -n 3
-
-      - name: Cross-build macOS arm64
-        run: |
-          BLOOD_CC="$RUNNER_TEMP/zig-cc/clang" blood build --release --lto full --strip-blame --target macos-arm64 -o "$RUNNER_TEMP/ci-perf-lint-darwin-arm64"
-          file "$RUNNER_TEMP/ci-perf-lint-darwin-arm64"
-          file "$RUNNER_TEMP/ci-perf-lint-darwin-arm64" | grep -q "Mach-O 64-bit arm64"
-
-      - name: Upload macOS arm64 binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: ci-perf-lint-darwin-arm64
-          path: ${{ runner.temp }}/ci-perf-lint-darwin-arm64
-          archive: false
-          if-no-files-found: error
-          retention-days: 1
+      - uses: ./.github/actions/cross-macos
 
   blood-windows-xwin:
     name: Blood (windows cross xwin)
@@ -364,8 +276,6 @@ jobs:
     timeout-minutes: 30
     env:
       BLOOD_VERSION: "0.0.26"
-      XWIN_VERSION: "0.10.0"
-      XWIN_SHA256: "d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88"
 
     steps:
       - name: Enable Git parallel checkout
@@ -406,198 +316,21 @@ jobs:
       - name: Fetch Blood packages
         run: blood pkg fetch
 
-      - name: Cache apt package archives
-        uses: actions/cache@v5
-        with:
-          path: /var/cache/apt/archives
-          key: apt-${{ runner.os }}-clang-lld-v1
+      - uses: ./.github/actions/cross-windows
 
-      - name: Install clang and lld
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld
-          clang --version | head -n 2
-          command -v lld-link
-
-      - name: Install xwin and download MSVC CRT / Windows SDK
-        env:
-          XWIN_ACCEPT_LICENSE: "true"
-        run: |
-          archive="$RUNNER_TEMP/xwin.tar.gz"
-          curl --fail --location --silent --show-error \
-            --retry 4 --retry-delay 2 --retry-max-time 120 \
-            --connect-timeout 15 --max-time 180 \
-            "https://github.com/Jake-Shadle/xwin/releases/download/${XWIN_VERSION}/xwin-${XWIN_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
-            --output "$archive"
-          echo "${XWIN_SHA256}  $archive" | sha256sum --check
-          mkdir -p "$RUNNER_TEMP/xwin-bin"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/xwin-bin" --strip-components=1
-          "$RUNNER_TEMP/xwin-bin/xwin" --version
-          "$RUNNER_TEMP/xwin-bin/xwin" --arch x86_64 --arch aarch64 --cache-dir "$RUNNER_TEMP/xwin-cache" splat --output "$RUNNER_TEMP/xwin"
-          find "$RUNNER_TEMP/xwin" -maxdepth 3 -type d | head -30
-
-      - name: Create xwin clang wrapper
-        run: |
-          mkdir -p "$RUNNER_TEMP/xwin-cc"
-          cat > "$RUNNER_TEMP/xwin-cc/clang" <<'EOF'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          xwin="$RUNNER_TEMP/xwin"
-          arch="${XWIN_ARCH:-x86_64}"
-          triple="${XWIN_TRIPLE:-x86_64-pc-windows-msvc}"
-          args=()
-          skip_next=0
-          for arg in "$@"; do
-            if [ "$skip_next" = 1 ]; then
-              skip_next=0
-              continue
-            fi
-            case "$arg" in
-              --target=*windows*|-target=*windows*) ;;
-              --target|-target) skip_next=1 ;;
-              *) args+=("$arg") ;;
-            esac
-          done
-          includes=()
-          for dir in \
-            "$xwin/crt/include" \
-            "$xwin/sdk/include/ucrt" \
-            "$xwin/sdk/include/shared" \
-            "$xwin/sdk/include/um" \
-            "$xwin/sdk/include/winrt"; do
-            if [ -d "$dir" ]; then includes+=("-isystem" "$dir"); fi
-          done
-          libs=()
-          for dir in \
-            "$xwin/crt/lib/$arch" \
-            "$xwin/sdk/lib/um/$arch" \
-            "$xwin/sdk/lib/ucrt/$arch"; do
-            if [ -d "$dir" ]; then libs+=("-L$dir"); fi
-          done
-          exec clang --target="$triple" "${includes[@]}" "${libs[@]}" "${args[@]}"
-          EOF
-          chmod +x "$RUNNER_TEMP/xwin-cc/clang"
-          "$RUNNER_TEMP/xwin-cc/clang" --version | head -n 3
-
-      - name: Cross-build Windows x64 with xwin
-        run: |
-          XWIN_ARCH=x86_64 XWIN_TRIPLE=x86_64-pc-windows-msvc BLOOD_CC="$RUNNER_TEMP/xwin-cc/clang" \
-            blood build --release --lto full --strip-blame --target windows-x64 -o "$RUNNER_TEMP/ci-perf-lint-win32-x64.exe"
-          file "$RUNNER_TEMP/ci-perf-lint-win32-x64.exe"
-          file "$RUNNER_TEMP/ci-perf-lint-win32-x64.exe" | grep -qi "PE32+ executable"
-
-      - name: Cross-build Windows arm64 with xwin
-        run: |
-          XWIN_ARCH=aarch64 XWIN_TRIPLE=aarch64-pc-windows-msvc BLOOD_CC="$RUNNER_TEMP/xwin-cc/clang" \
-            blood build --release --lto full --strip-blame --target windows-arm64 -o "$RUNNER_TEMP/ci-perf-lint-win32-arm64.exe"
-          file "$RUNNER_TEMP/ci-perf-lint-win32-arm64.exe"
-          file "$RUNNER_TEMP/ci-perf-lint-win32-arm64.exe" | grep -qi "PE32+ executable.*Aarch64"
-
-  blood-windows:
-    name: Blood (windows-x86_64)
+  smoke-windows:
+    name: Run Windows x64 artifact
+    needs: blood-windows-xwin
     runs-on: windows-2025
-    timeout-minutes: 45
-    env:
-      BLOOD_VERSION: "0.0.26"
-      BLOOD_CACHE_DIR: D:\blood-cache
-      LLVM_VERSION: "21.1.8"
-      LLVM_WIN64_ARCHIVE: "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
-      LLVM_WIN64_SHA256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
-
+    timeout-minutes: 5
     steps:
       - name: Enable Git parallel checkout
         run: git config --global checkout.workers 0
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Cache LLVM
-        uses: yoshi-taka/fast-cache-action@v0.4.1
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
-          path: D:\blood-ci-tools\llvm-${{ env.LLVM_VERSION }}
-          key: win-llvm-${{ env.LLVM_VERSION }}-x64-${{ env.LLVM_WIN64_SHA256 }}
-
-      - name: Provision LLVM
+          name: ci-perf-lint-win32-x64.exe
+          path: ${{ runner.temp }}/smoke
+      - name: Check version, self-audit and nested includes
         shell: pwsh
-        run: |
-          $llvmRoot = "D:\blood-ci-tools\llvm-$($env:LLVM_VERSION)"
-          $llvmBin = Join-Path $llvmRoot "bin"
-          if (-not (Test-Path -LiteralPath (Join-Path $llvmBin "clang.exe"))) {
-            New-Item -ItemType Directory -Force -Path $llvmRoot | Out-Null
-            $archive = Join-Path $env:RUNNER_TEMP $env:LLVM_WIN64_ARCHIVE
-            $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$($env:LLVM_VERSION)/$($env:LLVM_WIN64_ARCHIVE)"
-            curl.exe -fsSL --retry 3 --retry-delay 5 -o $archive $url
-            if ($LASTEXITCODE -ne 0) { throw "Failed to download LLVM $($env:LLVM_VERSION)" }
-            $actualSha = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($actualSha -ne $env:LLVM_WIN64_SHA256.ToLowerInvariant()) {
-              throw "LLVM SHA-256 mismatch: expected $($env:LLVM_WIN64_SHA256), got $actualSha"
-            }
-            tar.exe -xf $archive --strip-components=1 -C $llvmRoot
-            if ($LASTEXITCODE -ne 0) { throw "Failed to extract LLVM" }
-            Remove-Item -LiteralPath $archive -Force
-          }
-          foreach ($req in @("clang.exe", "lld-link.exe", "llvm-objdump.exe", "LLVM-C.dll")) {
-            if (-not (Test-Path -LiteralPath (Join-Path $llvmBin $req))) {
-              throw "Missing required LLVM component: $req"
-            }
-          }
-          $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          "BLOOD_LLVM_DLL=$(Join-Path $llvmBin 'LLVM-C.dll')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "BLOOD_LIBLLVM=$(Join-Path $llvmBin 'LLVM-C.dll')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          & (Join-Path $llvmBin "clang.exe") --version
-          if ($LASTEXITCODE -ne 0) { throw "clang.exe --version failed" }
-
-      - name: Cache Blood toolchain
-        uses: yoshi-taka/fast-cache-action@v0.4.1
-        with:
-          path: D:\blood-toolchain
-          key: blood-win-x64-${{ env.BLOOD_VERSION }}
-
-      - name: Cache Blood compiler cache
-        uses: yoshi-taka/fast-cache-action@v0.4.1
-        with:
-          path: |
-            D:\blood-cache\objs
-            D:\blood-cache\v1\pkgs
-          key: blood-cache-win-x64-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-${{ github.sha }}
-          restore-keys: |
-            blood-cache-win-x64-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-
-            blood-cache-win-x64-${{ env.BLOOD_VERSION }}-
-
-      - name: Install Blood
-        shell: pwsh
-        run: |
-          $bin = "D:\blood-toolchain\bin"
-          if (-not (Test-Path -LiteralPath (Join-Path $bin "blood.exe"))) {
-            $installer = Join-Path $env:RUNNER_TEMP "install-blood.ps1"
-            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $installer
-            pwsh -NoProfile -File $installer -Version $env:BLOOD_VERSION -InstallRoot "D:\blood-toolchain" -NoPathUpdate -SkipDoctor
-            if ($LASTEXITCODE -ne 0) { throw "Blood installer failed ($LASTEXITCODE)" }
-          }
-          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          & (Join-Path $bin "blood.exe") --version
-
-      - name: Fetch Blood packages
-        run: blood pkg fetch
-
-      - name: Blood check
-        run: blood check --all-errors
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.5
-          no-cache: true
-
-      - name: Blood lint
-        run: bash scripts/check-blood.sh lint
-
-      - name: Blood test
-        run: blood test
-
-      - name: Blood release build
-        run: blood build --release --lto full --strip-blame -o "$env:RUNNER_TEMP\ci-perf-lint.exe"
-
-      - name: Smoke test release binary
-        run: |
-          & "$env:RUNNER_TEMP\ci-perf-lint.exe" --version
-          & "$env:RUNNER_TEMP\ci-perf-lint.exe" . --workflow-only --format text | Out-Null
+        run: node scripts/smoke-binary.mjs "$env:RUNNER_TEMP/smoke/ci-perf-lint-win32-x64.exe"

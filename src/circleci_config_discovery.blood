@@ -201,7 +201,7 @@ fn ccd_local_path(
         .None => return .None
     }
     let target = literal.0.clone()
-    let resolved = std.path.resolve(target) ?? {
+    let resolved = repository_real_path(target) ?? {
         ccd_push_warning(
             mut warnings,
             source_rel,
@@ -709,7 +709,7 @@ fn ccd_visit(mut state: CcdState, file_abs: str, depth: u64) needs { std.sys.Fs 
     let display = ccd_display_path(state.repo_root, state.root_abs, file_abs)
     ccd_add_input(mut state, file_abs, display, "", !is_entry)
     state.active.push(file_abs.clone())
-    let resolved_path = std.path.resolve(file_abs) ?? {
+    let resolved_path = repository_real_path(file_abs) ?? {
         let _ = state.active.pop() ?? { "" }
         return
     }
@@ -869,8 +869,8 @@ pub fn circleci_discover_configs(
     entry_path: str,
     repo_root: str,
 ) -> CircleciDiscoveryResult needs { std.sys.Fs } {
-    let root_abs = std.path.resolve(repo_root) ?? { mbc_posix_normalize(repo_root) }
-    let entry_abs = std.path.resolve(entry_path) ?? { mbc_posix_normalize(entry_path) }
+    let root_abs = repository_real_path(repo_root) ?? { mbc_posix_normalize(repo_root) }
+    let entry_abs = repository_real_path(entry_path) ?? { mbc_posix_normalize(entry_path) }
     let state = CcdState {
         repo_root: repo_root.clone(),
         root_abs,

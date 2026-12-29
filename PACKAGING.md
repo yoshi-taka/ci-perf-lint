@@ -110,27 +110,20 @@ generated `dist/` artifacts.
 
 ## CI build verification
 
-`.github/workflows/ci.yml` has a `blood` matrix job that installs the pinned
-Blood `0.0.26` toolchain and runs native checks on Linux x86_64
-(`ubuntu-24.04`) and Linux arm64 (`ubuntu-24.04-arm`), plus a Windows x86_64
-job on `windows-2025` (pinned LLVM 21.1.8, PowerShell installer). These native jobs run
-`blood pkg fetch` (to verify and materialize locked dependencies into the
-compiler cache), then `blood check`, `blood test` (Linux/Windows),
-`blood build --release --lto full --strip-blame`, and a `--version` + workflow-only self-audit smoke run. `--strip-blame` removes the `__blood_loc` and `__blood_blame` sections (source paths/line metadata), trimming the release binary by about 0.82 MB on macOS arm64.
+All five distribution binaries are built on Linux. The CI matrix runs
+Blood 0.0.26 checks, lint, tests, release builds and CLI smoke tests on
+native Linux x64 and arm64. CI and publishing share two composite actions:
 
-The optional macOS arm64 job (`macos-latest`) is build-test only and opt-in via
-`workflow_dispatch` input `macos=true`: GitHub-hosted macOS arm64 standard
-runners are capacity-constrained and repeatedly cancel after the 15-minute
-queue wait. Run the macOS verification locally or enable that input when a
-runner is available. The release build and macOS arm64 build use Linux
-cross-compilation: `blood-macos-zig` / `build-darwin` with Zig (`zig cc`) and
-`blood-windows-xwin` / `build-windows-arm` with Clang + `xwin`. The Linux
-toolchain is cached under `~/.blood`, the Windows toolchain under
-`D:\blood-toolchain`.
+- `.github/actions/cross-macos` uses Zig 0.17.1 and checks for Mach-O arm64.
+  Only this target uses `--lto off`: Zig's Mach-O linker rejects Clang LTO.
+- `.github/actions/cross-windows` prepares Clang, LLD and xwin once, builds
+  both Windows targets with full LTO and checks the PE architecture of each.
+  Windows arm64 remains experimental and is not executed in CI.
 
-Supported release matrix is native Linux x86_64/arm64, macOS arm64 cross-built
-on Linux with Zig, native Windows x86_64, and Windows arm64 cross-built on Linux
-with Clang + `xwin`. Cross-built binaries are verified as Mach-O arm64 or
-PE32+ (x64/AArch64) in CI; Windows arm64 is marked experimental by Blood and is
-not executed in CI. Optional `TARGET` cross-compilation still requires a target
-linker and sysroot (e.g. `lld`/mold and glibc/musl or `xwin`).
+`windows-2025` downloads the x64 artifact in CI and before publication.
+The optional `workflow_dispatch` input `macos=true` runs the macOS artifact
+on `macos-latest`. These jobs run `scripts/smoke-binary.mjs` to check version,
+self-audit, nested GitLab includes and workspace package discovery. They do
+not install a compiler or run the full Blood unit suite. In particular,
+Blood 0.0.26 cannot create the native Windows symlink fixtures used by
+some of the filesystem tests.

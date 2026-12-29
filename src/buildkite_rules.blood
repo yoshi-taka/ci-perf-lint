@@ -622,9 +622,9 @@ fn br_scan_cached_text(
     if normalized.starts_with("/") || normalized == ".." || normalized.starts_with("../") {
         return .None
     }
-    let root = std.path.resolve(scan.repo_root) ?? mbc_posix_normalize(scan.repo_root)
+    let root = repository_real_path(scan.repo_root) ?? mbc_posix_normalize(scan.repo_root)
     let target = scan.resolve(normalized)
-    let resolved = std.path.resolve(target) ?? target.clone()
+    let resolved = repository_real_path(target) ?? target.clone()
     let rel_check = std.path.relative(root, resolved)
     if rel_check == ".." || rel_check.starts_with("../") || rel_check.starts_with("/") {
         return .None
@@ -1472,14 +1472,14 @@ fn bk_script_read_file(mut state: BkScriptState, normalized: str) -> Option<str>
         }
         .None => {}
     }
-    let root = std.path.resolve(scan.repo_root) ?? mbc_posix_normalize(scan.repo_root)
+    let root = repository_real_path(scan.repo_root) ?? mbc_posix_normalize(scan.repo_root)
     let target = scan.resolve(normalized)
     let stat_res = try std.sys.Fs.stat(target)
     let stat = match stat_res {
         .Ok(st) => st,
         .Err(_) => return .None
     }
-    let resolved = std.path.resolve(target) ?? target.clone()
+    let resolved = repository_real_path(target) ?? target.clone()
     let rel_check = std.path.relative(root, resolved)
     if rel_check == ".." || rel_check.starts_with("../") || rel_check.starts_with("/") {
         return .None

@@ -323,211 +323,16 @@ jobs:
       - name: Fetch Blood packages
         run: blood pkg fetch
 
-      - name: Install Zig
-        shell: bash
-        run: |
-          set -euo pipefail
-          archive="$RUNNER_TEMP/zig.tar.xz"
-          curl --fail --location --silent --show-error \
-            --retry 4 --retry-delay 2 --retry-max-time 120 \
-            --connect-timeout 15 --max-time 180 \
-            "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz" \
-            --output "$archive"
-          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  $archive" | sha256sum --check
-          mkdir -p "$RUNNER_TEMP/zig"
-          tar -xJf "$archive" -C "$RUNNER_TEMP/zig" --strip-components=1
-          "$RUNNER_TEMP/zig/zig" version
-
-      - name: Create Zig clang wrapper
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/zig-cc"
-          cat > "$RUNNER_TEMP/zig-cc/clang" <<'EOF'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          args=()
-          skip_next=0
-          for arg in "$@"; do
-            if [ "$skip_next" = 1 ]; then
-              skip_next=0
-              continue
-            fi
-            case "$arg" in
-              --target=*apple-macos*|-target=*apple-macos*) ;;
-              --target|-target) skip_next=1 ;;
-              -mcpu=apple-*) args+=("-mcpu=apple_${arg#-mcpu=apple-}") ;;
-              --) ;;
-              *) args+=("$arg") ;;
-            esac
-          done
-          exec "$RUNNER_TEMP/zig/zig" cc -target aarch64-macos -mmacosx-version-min=15.0 "${args[@]}"
-          EOF
-          chmod +x "$RUNNER_TEMP/zig-cc/clang"
-          "$RUNNER_TEMP/zig-cc/clang" --version | head -n 3
-
-      - name: Build release binary
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p dist/npm-bin/darwin-arm64
-          BLOOD_CC="$RUNNER_TEMP/zig-cc/clang" \
-            blood build --release --lto full --strip-blame --target macos-arm64 \
-              -o dist/npm-bin/darwin-arm64/ci-perf-lint-darwin-arm64
-
-      - name: Verify binary architecture
-        shell: bash
-        run: |
-          set -euo pipefail
-          bin="dist/npm-bin/darwin-arm64/ci-perf-lint-darwin-arm64"
-          file "$bin"
-          file "$bin" | grep -q "Mach-O 64-bit arm64"
-
-      - name: Upload npm binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: ci-perf-lint-darwin-arm64
-          path: dist/npm-bin/darwin-arm64/ci-perf-lint-darwin-arm64
-          archive: false
-          retention-days: 1
-          if-no-files-found: error
+      - uses: ./.github/actions/cross-macos
 
   build-windows:
-    name: Build npm binary (win32-x64)
-    needs: prepare
-    runs-on: windows-2025
-    timeout-minutes: 45
-    env:
-      BLOOD_VERSION: "0.0.26"
-      BLOOD_CACHE_DIR: D:\blood-cache
-      LLVM_VERSION: "21.1.8"
-      LLVM_WIN64_ARCHIVE: "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
-      LLVM_WIN64_SHA256: "749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47"
-      VERSION: ${{ needs.prepare.outputs.version }}
-    steps:
-      - name: Enable Git parallel checkout
-        run: git config --global checkout.workers 0
-
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Setup Node
-        if: needs.prepare.outputs.changed == 'true'
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24
-
-      - name: Apply publish version
-        if: needs.prepare.outputs.changed == 'true'
-        shell: bash
-        run: node scripts/release-version.mjs set "$VERSION"
-
-      - name: Cache LLVM
-        uses: yoshi-taka/fast-cache-action@v0.4.1
-        with:
-          path: D:\blood-ci-tools\llvm-${{ env.LLVM_VERSION }}
-          key: publish-win-llvm-${{ env.LLVM_VERSION }}-x64-${{ env.LLVM_WIN64_SHA256 }}
-
-      - name: Provision LLVM
-        shell: pwsh
-        run: |
-          $llvmRoot = "D:\blood-ci-tools\llvm-$($env:LLVM_VERSION)"
-          $llvmBin = Join-Path $llvmRoot "bin"
-          if (-not (Test-Path -LiteralPath (Join-Path $llvmBin "clang.exe"))) {
-            New-Item -ItemType Directory -Force -Path $llvmRoot | Out-Null
-            $archive = Join-Path $env:RUNNER_TEMP $env:LLVM_WIN64_ARCHIVE
-            $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$($env:LLVM_VERSION)/$($env:LLVM_WIN64_ARCHIVE)"
-            curl.exe -fsSL --retry 3 --retry-delay 5 -o $archive $url
-            if ($LASTEXITCODE -ne 0) { throw "Failed to download LLVM $($env:LLVM_VERSION)" }
-            $actualSha = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($actualSha -ne $env:LLVM_WIN64_SHA256.ToLowerInvariant()) {
-              throw "LLVM SHA-256 mismatch: expected $($env:LLVM_WIN64_SHA256), got $actualSha"
-            }
-            tar.exe -xf $archive --strip-components=1 -C $llvmRoot
-            if ($LASTEXITCODE -ne 0) { throw "Failed to extract LLVM" }
-            Remove-Item -LiteralPath $archive -Force
-          }
-          foreach ($req in @("clang.exe", "lld-link.exe", "llvm-objdump.exe", "LLVM-C.dll")) {
-            if (-not (Test-Path -LiteralPath (Join-Path $llvmBin $req))) {
-              throw "Missing required LLVM component: $req"
-            }
-          }
-          $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          "BLOOD_LLVM_DLL=$(Join-Path $llvmBin 'LLVM-C.dll')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "BLOOD_LIBLLVM=$(Join-Path $llvmBin 'LLVM-C.dll')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          & (Join-Path $llvmBin "clang.exe") --version
-          if ($LASTEXITCODE -ne 0) { throw "clang.exe --version failed" }
-
-      - name: Cache Blood toolchain
-        uses: yoshi-taka/fast-cache-action@v0.4.1
-        with:
-          path: D:\blood-toolchain
-          key: publish-blood-win-x64-${{ env.BLOOD_VERSION }}
-
-      - name: Cache Blood compiler cache
-        uses: yoshi-taka/fast-cache-action@v0.4.1
-        with:
-          path: |
-            D:\blood-cache\objs
-            D:\blood-cache\v1\pkgs
-          key: publish-blood-cache-win-x64-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-${{ github.sha }}
-          restore-keys: |
-            publish-blood-cache-win-x64-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}-
-            publish-blood-cache-win-x64-${{ env.BLOOD_VERSION }}-
-            blood-cache-win-x64-${{ env.BLOOD_VERSION }}-
-
-      - name: Install Blood
-        shell: pwsh
-        run: |
-          $bin = "D:\blood-toolchain\bin"
-          if (-not (Test-Path -LiteralPath (Join-Path $bin "blood.exe"))) {
-            $installer = Join-Path $env:RUNNER_TEMP "install-blood.ps1"
-            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $installer
-            pwsh -NoProfile -File $installer -Version $env:BLOOD_VERSION -InstallRoot "D:\blood-toolchain" -NoPathUpdate -SkipDoctor
-            if ($LASTEXITCODE -ne 0) { throw "Blood installer failed ($LASTEXITCODE)" }
-          }
-          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          & (Join-Path $bin "blood.exe") --version
-
-      - name: Fetch Blood packages
-        run: blood pkg fetch
-
-      - name: Build release binary
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path "dist\npm-bin\win32-x64" | Out-Null
-          blood build --release --lto full --strip-blame -o "dist\npm-bin\win32-x64\ci-perf-lint-win32-x64.exe"
-          if ($LASTEXITCODE -ne 0) { throw "blood build failed ($LASTEXITCODE)" }
-
-      - name: Smoke test release binary
-        shell: pwsh
-        run: |
-          $bin = "dist\npm-bin\win32-x64\ci-perf-lint-win32-x64.exe"
-          $actual = (& $bin --version | Select-Object -First 1).ToString().Trim()
-          if ($actual -ne $env:VERSION) {
-            throw "Binary version mismatch: $actual != $env:VERSION"
-          }
-          & $bin . --workflow-only --format text | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "Self-audit failed ($LASTEXITCODE)" }
-
-      - name: Upload npm binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: ci-perf-lint-win32-x64.exe
-          path: dist/npm-bin/win32-x64/ci-perf-lint-win32-x64.exe
-          archive: false
-          retention-days: 1
-          if-no-files-found: error
-
-  build-windows-arm:
-    name: Build npm binary (win32-arm64)
+    name: Build npm binaries (win32-x64 and win32-arm64)
     needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       BLOOD_VERSION: "0.0.26"
       VERSION: ${{ needs.prepare.outputs.version }}
-      XWIN_VERSION: "0.10.0"
-      XWIN_SHA256: "d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88"
     steps:
       - name: Enable Git parallel checkout
         run: git config --global checkout.workers 0
@@ -580,106 +385,26 @@ jobs:
       - name: Fetch Blood packages
         run: blood pkg fetch
 
-      - name: Cache apt package archives
-        uses: actions/cache@v5
+      - uses: ./.github/actions/cross-windows
+
+  smoke-windows:
+    name: Run Windows x64 artifact
+    needs: [prepare, build-windows]
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Enable Git parallel checkout
+        run: git config --global checkout.workers 0
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
-          path: /var/cache/apt/archives
-          key: apt-${{ runner.os }}-clang-lld-v1
-
-      - name: Install clang and lld
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld
-          clang --version | head -n 2
-          command -v lld-link
-
-      - name: Install xwin and download MSVC CRT / Windows SDK
+          name: ci-perf-lint-win32-x64.exe
+          path: ${{ runner.temp }}/smoke
+      - name: Check version, self-audit and nested includes
+        shell: pwsh
         env:
-          XWIN_ACCEPT_LICENSE: "true"
-        run: |
-          archive="$RUNNER_TEMP/xwin.tar.gz"
-          curl --fail --location --silent --show-error \
-            --retry 4 --retry-delay 2 --retry-max-time 120 \
-            --connect-timeout 15 --max-time 180 \
-            "https://github.com/Jake-Shadle/xwin/releases/download/${XWIN_VERSION}/xwin-${XWIN_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
-            --output "$archive"
-          echo "${XWIN_SHA256}  $archive" | sha256sum --check
-          mkdir -p "$RUNNER_TEMP/xwin-bin"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/xwin-bin" --strip-components=1
-          "$RUNNER_TEMP/xwin-bin/xwin" --version
-          "$RUNNER_TEMP/xwin-bin/xwin" --arch x86_64 --arch aarch64 --cache-dir "$RUNNER_TEMP/xwin-cache" splat --output "$RUNNER_TEMP/xwin"
-          find "$RUNNER_TEMP/xwin" -maxdepth 3 -type d | head -30
-
-      - name: Create xwin clang wrapper
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/xwin-cc"
-          cat > "$RUNNER_TEMP/xwin-cc/clang" <<'EOF'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          xwin="$RUNNER_TEMP/xwin"
-          arch="${XWIN_ARCH:-x86_64}"
-          triple="${XWIN_TRIPLE:-x86_64-pc-windows-msvc}"
-          args=()
-          skip_next=0
-          for arg in "$@"; do
-            if [ "$skip_next" = 1 ]; then
-              skip_next=0
-              continue
-            fi
-            case "$arg" in
-              --target=*windows*|-target=*windows*) ;;
-              --target|-target) skip_next=1 ;;
-              *) args+=("$arg") ;;
-            esac
-          done
-          includes=()
-          for dir in \
-            "$xwin/crt/include" \
-            "$xwin/sdk/include/ucrt" \
-            "$xwin/sdk/include/shared" \
-            "$xwin/sdk/include/um" \
-            "$xwin/sdk/include/winrt"; do
-            if [ -d "$dir" ]; then includes+=("-isystem" "$dir"); fi
-          done
-          libs=()
-          for dir in \
-            "$xwin/crt/lib/$arch" \
-            "$xwin/sdk/lib/um/$arch" \
-            "$xwin/sdk/lib/ucrt/$arch"; do
-            if [ -d "$dir" ]; then libs+=("-L$dir"); fi
-          done
-          exec clang --target="$triple" "${includes[@]}" "${libs[@]}" "${args[@]}"
-          EOF
-          chmod +x "$RUNNER_TEMP/xwin-cc/clang"
-          "$RUNNER_TEMP/xwin-cc/clang" --version | head -n 3
-
-      - name: Build release binary
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p dist/npm-bin/win32-arm64
-          XWIN_ARCH=aarch64 XWIN_TRIPLE=aarch64-pc-windows-msvc \
-            BLOOD_CC="$RUNNER_TEMP/xwin-cc/clang" \
-            blood build --release --lto full --strip-blame --target windows-arm64 \
-              -o dist/npm-bin/win32-arm64/ci-perf-lint-win32-arm64.exe
-
-      - name: Verify binary architecture
-        shell: bash
-        run: |
-          set -euo pipefail
-          bin="dist/npm-bin/win32-arm64/ci-perf-lint-win32-arm64.exe"
-          file "$bin"
-          file "$bin" | grep -qi "PE32+ executable.*AArch64"
-
-      - name: Upload npm binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: ci-perf-lint-win32-arm64.exe
-          path: dist/npm-bin/win32-arm64/ci-perf-lint-win32-arm64.exe
-          archive: false
-          retention-days: 1
-          if-no-files-found: error
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: node scripts/smoke-binary.mjs "$env:RUNNER_TEMP/smoke/ci-perf-lint-win32-x64.exe" "$env:VERSION"
 
   publish:
     name: Publish npm package
@@ -687,7 +412,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' &&
       needs.build-unix.result == 'success' && needs.build-darwin.result == 'success' &&
-      needs.build-windows.result == 'success' && needs.build-windows-arm.result == 'success' &&
+      needs.build-windows.result == 'success' && needs.smoke-windows.result == 'success' &&
       (github.event_name == 'push' || needs.verify.result == 'success') }}
     needs:
       - prepare
@@ -695,7 +420,7 @@ jobs:
       - build-unix
       - build-darwin
       - build-windows
-      - build-windows-arm
+      - smoke-windows
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: npm

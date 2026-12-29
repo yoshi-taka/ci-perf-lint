@@ -326,7 +326,7 @@ pub fn cargo_build_script_reads_history(
     scan: RepositoryScanContext,
     directory: str,
 ) -> bool needs { std.sys.Fs } {
-    let root = std.sys.Fs.resolve(scan.repo_root) ?? mbc_posix_normalize(scan.repo_root)
+    let root = repository_real_path(scan.repo_root) ?? mbc_posix_normalize(scan.repo_root)
     let requested = scan.resolve(directory)
     let dir_stat = try std.sys.Fs.stat(requested)
     match dir_stat {
@@ -337,7 +337,7 @@ pub fn cargo_build_script_reads_history(
         }
         .Err(_) => return false
     }
-    let canonical_dir = std.sys.Fs.resolve(requested) ?? ""
+    let canonical_dir = repository_real_path(requested) ?? ""
     if canonical_dir.len() == 0 {
         return false
     }
@@ -354,7 +354,7 @@ pub fn cargo_build_script_reads_history(
         }
         .Err(_) => return false
     }
-    let manifest_real = std.sys.Fs.resolve(manifest_abs) ?? ""
+    let manifest_real = repository_real_path(manifest_abs) ?? ""
     if manifest_real.len() == 0 {
         return false
     }
@@ -377,7 +377,7 @@ pub fn cargo_build_script_reads_history(
         }
         .Err(_) => return false
     }
-    let build_real = std.sys.Fs.resolve(build_abs) ?? ""
+    let build_real = repository_real_path(build_abs) ?? ""
     if build_real.len() == 0 {
         return false
     }

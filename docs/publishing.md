@@ -122,7 +122,7 @@ git push origin v<version>
 `v*` tag が push されると `.github/workflows/publish.yml` が発火する:
 
 1. `prepare`: `src/cli.blood` の version と tag の一致を検証し、dist-tag を決定
-2. `build-unix` / `build-darwin` / `build-windows` / `build-windows-arm`: native Linux runner で `linux-x64` / `linux-arm64`、Linux 上の Zig で `darwin-arm64`、native Windows で `win32-x64`、Linux + Clang/xwin で `win32-arm64` をビルド。Linux/Windows は `--version` と self-audit、cross ビルドは Mach-O/PE アーキテクチャを確認
+2. `build-unix` / `build-darwin` / `build-windows`: 全5種を Linux でビルド。Linux x64 / arm64 は各 CPU のランナーで実行し、macOS arm64 は Zig（LTO 無効）、Windows x64 / arm64 は Clang と xwin でクロスビルドして Mach-O / PE のアーキテクチャを確認する。`smoke-windows` は公開対象の x64 バイナリを Windows で実行し、バージョン、自己診断、GitLab の include とワークスペース探索を検証する。
 3. `publish`: artifact をステージし、`scripts/package-npm.sh` → `scripts/check-package-contents.ts` で tarball 内容・manifest・README を検証
 4. `ci-perf-lint@<version>` が未公開なら `npm publish --access public --tag <dist-tag>` を実行（stable は `latest`、prerelease は `alpha`）
 5. stable の tag のみ GitHub Release を作成

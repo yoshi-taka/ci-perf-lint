@@ -1,5 +1,16 @@
 namespace actions_performance_lint
 
+test "repository paths compare native Windows resolutions with slash-separated keys" {
+    let root = repository_path_separators("D:\\work tree\\repo", true)
+    let file = repository_path_separators("D:\\work tree\\repo\\ci\\build.yml", true)
+    assert file == rsc_canonical_join(root, "ci/build.yml")
+    assert std.path.relative(root, file) == "ci/build.yml"
+    assert gli_path_inside(root, file)
+    assert !gli_path_inside(root, repository_path_separators("D:\\work tree\\repo-other\\build.yml", true))
+    assert !gli_path_inside(root, repository_path_separators("E:\\work tree\\repo\\build.yml", true))
+    assert repository_path_separators("/repo/a\\b", false) == "/repo/a\\b"
+}
+
 test "repository scan context resolves paths and parses package json" {
     let scan = RepositoryScanContext.new("./repo/")
     assert scan.repo_root == "./repo"

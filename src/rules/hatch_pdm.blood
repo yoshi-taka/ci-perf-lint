@@ -108,12 +108,12 @@ fn hp_check_workflow_directories(
                 }
                 let _ = checked.insert(directory.clone())
                 if root.len() == 0 {
-                    root = std.sys.Fs.resolve(scan.repo_root) ?? ""
+                    root = repository_real_path(scan.repo_root) ?? ""
                 }
                 let absolute = scan.resolve(directory)
                 let st = try std.sys.Fs.stat(absolute)
                 let owned = if st is .Ok(entry) && entry.kind == .Dir && root.len() > 0 {
-                    let resolved = std.sys.Fs.resolve(absolute) ?? ""
+                    let resolved = repository_real_path(absolute) ?? ""
                     resolved == rsc_canonical_join(root, directory)
                 } else {
                     false

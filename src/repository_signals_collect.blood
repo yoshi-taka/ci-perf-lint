@@ -3329,8 +3329,8 @@ fn rsc_probe_one(repo_root: str, rel: str) -> RscProbeResult needs { std.sys.Fs 
     let text: Option<str> = .None
     if rsc_text_preload_eager_matches(rel, base) {
         if base == "nextest.toml" || base == "Cargo.toml" || rsc_is_python_config_candidate(rel) {
-            let root = std.sys.Fs.resolve(repo_root) ?? ""
-            let resolved = std.sys.Fs.resolve(disk) ?? ""
+            let root = repository_real_path(repo_root) ?? ""
+            let resolved = repository_real_path(disk) ?? ""
             if root.len() == 0 || resolved != rsc_canonical_join(root, rel) {
                 return RscProbeResult { rel: rel.clone(), len, text }
             }

@@ -15,7 +15,7 @@ pub fn source_config_loader_new(
     scan: RepositoryScanContext,
     inventory: Set<str>,
 ) -> SourceConfigLoader needs { std.sys.Fs } {
-    let canonical = std.path.resolve(scan.repo_root) ?? { "" }
+    let canonical = repository_real_path(scan.repo_root) ?? { "" }
     let root_opt: Option<str> = if canonical.len() > 0 { .Some(canonical) } else { .None }
     SourceConfigLoader {
         inventory: inventory.clone(),
@@ -78,7 +78,7 @@ pub fn SourceConfigLoader.safe_file(
     if stat_result.kind != .File {
         return .None
     }
-    let canonical = std.path.resolve(abs) ?? { return .None }
+    let canonical = repository_real_path(abs) ?? { return .None }
     let root = match loader.root_canonical {
         .Some(value) => value,
         .None => return .None

@@ -19,7 +19,7 @@ fn preload_docker_input(mut scan: RepositoryScanContext, root: str, path: str) -
     let relative = docker_repository_relative(path, root) ?? return false
     if scan.cached_has_text(path) { return true }
     let disk = rsc_canonical_join(root, relative)
-    let resolved = std.sys.Fs.resolve(disk) ?? return false
+    let resolved = repository_real_path(disk) ?? return false
     if !cgh_within(root, resolved) { return false }
     let stat = std.sys.Fs.stat(resolved) ?? return false
     if stat.kind == .Dir {
@@ -43,7 +43,7 @@ fn preload_compose_inputs(mut scan: RepositoryScanContext, workflows: Vec<Workfl
                 let run = step.run ?? ""
                 if !run.contains("compose") { continue }
                 if root.is_none() {
-                    root = .Some(std.sys.Fs.resolve(scan.repo_root) ?? return)
+                    root = .Some(repository_real_path(scan.repo_root) ?? return)
                 }
                 let .Some(canonical_root) = root else { return }
                 for invocation in parse_compose_invocations(step) {

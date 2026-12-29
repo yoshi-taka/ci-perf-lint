@@ -976,7 +976,7 @@ priv fn ws_collect_manifest_files(
     for item in ignored_extra {
         let _ = ignored.insert(item.clone())
     }
-    let real_root = std.sys.Fs.resolve(scan.repo_root) ?? scan.repo_root.clone()
+    let real_root = repository_real_path(scan.repo_root) ?? scan.repo_root.clone()
     let candidates: Vec<str> = Vec.new()
     let root_set: Set<str> = Set.new()
     for pattern in positive.clone() {
@@ -1014,7 +1014,7 @@ priv fn ws_collect_manifest_files(
                 continue
             }
             let abs_dir = scan.resolve(directory)
-            let resolved = std.sys.Fs.resolve(abs_dir) ?? ""
+            let resolved = repository_real_path(abs_dir) ?? ""
             if resolved.len() == 0 {
                 continue
             }
@@ -1278,11 +1278,11 @@ pub fn ws_discover_package_json_paths(scan: RepositoryScanContext) -> WorkspaceD
         )
         return WorkspaceDiscoveryResult { paths: result, warnings }
     }
-    let real_root = std.sys.Fs.resolve(scan.repo_root) ?? scan.repo_root.clone()
+    let real_root = repository_real_path(scan.repo_root) ?? scan.repo_root.clone()
     let mut_paths = result.clone()
     for file in candidates {
         let abs = scan.resolve(file)
-        let resolved = std.sys.Fs.resolve(abs) ?? ""
+        let resolved = repository_real_path(abs) ?? ""
         if resolved.len() == 0 {
             ws_warn(mut warnings, file, "Workspace discovery incomplete: could not resolve package manifest.")
             continue
@@ -1318,7 +1318,7 @@ fn ws_resolve_existing(path: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 fn ws_resolve_target(path: str, kind: std.sys.FileKind) -> Option<str> needs { std.sys.Fs } {
-    let resolved = std.sys.Fs.resolve(path) ?? { return .None }
+    let resolved = repository_real_path(path) ?? { return .None }
     if kind == .Symlink {
         let target = std.sys.Fs.stat(resolved) ?? { return .None }
         if target.kind == .Symlink {
@@ -1332,7 +1332,7 @@ pub fn rsc_read_python_text(scan: RepositoryScanContext, relative: str) -> Optio
     if scan.cached_text(relative) is .Some(text) {
         return .Some(text)
     }
-    let root = std.sys.Fs.resolve(scan.repo_root) ?? { return .None }
+    let root = repository_real_path(scan.repo_root) ?? { return .None }
     let resolved = ws_resolve_existing(scan.resolve(relative)) ?? { return .None }
     if ws_path_outside(root, std.path.relative(root, resolved)) {
         return .None
@@ -1372,7 +1372,7 @@ fn rsc_path_ownership(
     if !exists {
         return (false, false)
     }
-    let resolved = std.sys.Fs.resolve(abs) ?? ""
+    let resolved = repository_real_path(abs) ?? ""
     let expected = rsc_canonical_join(canonical_root, relative)
     (true, resolved.len() > 0 && resolved == expected)
 }
@@ -1504,7 +1504,7 @@ fn rsc_collect_unowned_paths(mut scan: RepositoryScanContext, canonical_root: st
 fn ws_prepare_python_config_cache(
     move scan: RepositoryScanContext,
 ) -> RepositoryScanContext needs { std.sys.Fs } {
-    let real_root = std.sys.Fs.resolve(scan.repo_root) ?? scan.repo_root.clone()
+    let real_root = repository_real_path(scan.repo_root) ?? scan.repo_root.clone()
     rsc_collect_unowned_paths(mut scan, real_root)
     let dirs_opt = scan.python_project_dirs.clone()
     let dirs = match dirs_opt {
@@ -1576,7 +1576,7 @@ pub fn ws_discover_python_project_dirs(scan: RepositoryScanContext) -> Workspace
     let warnings: Vec<AnalysisWarning> = Vec.new()
     let result: Vec<str> = Vec.new()
     result.push(".")
-    let real_root = std.sys.Fs.resolve(scan.repo_root) ?? scan.repo_root.clone()
+    let real_root = repository_real_path(scan.repo_root) ?? scan.repo_root.clone()
     let root_text_opt = match ws_resolve_existing(scan.resolve("pyproject.toml")) {
         .Some(root_manifest) => {
             if ws_path_outside(real_root, std.path.relative(real_root, root_manifest)) {

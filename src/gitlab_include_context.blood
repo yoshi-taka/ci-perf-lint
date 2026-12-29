@@ -235,7 +235,7 @@ fn gli_process_include_item(
         )
         return
     }
-    let resolved = std.path.resolve(target) ?? ""
+    let resolved = repository_real_path(target) ?? ""
     if resolved.len() == 0 {
         gli_warn(
             mut warnings,
@@ -337,7 +337,7 @@ pub fn collect_gitlab_local_includes(
     repo_root: str,
     mut warnings: Vec<AnalysisWarning>,
 ) -> Vec<str> needs { std.sys.Fs } {
-    let root_canonical = std.path.resolve(repo_root) ?? mbc_posix_normalize(repo_root)
+    let root_canonical = repository_real_path(repo_root) ?? mbc_posix_normalize(repo_root)
     let root_display = if repo_root.starts_with("/") {
         mbc_posix_normalize(repo_root)
     } else {
@@ -346,7 +346,7 @@ pub fn collect_gitlab_local_includes(
     let entry = if entry_path.starts_with("/") {
         mbc_posix_normalize(entry_path)
     } else {
-        std.path.resolve(entry_path) ?? mbc_posix_normalize(entry_path)
+        repository_real_path(entry_path) ?? mbc_posix_normalize(entry_path)
     }
     let files: Vec<str> = Vec.new()
     let active: Vec<str> = Vec.new()

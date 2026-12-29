@@ -1029,13 +1029,13 @@ priv fn cli_scan_paths(
                     workflows,
                     mut target_warnings,
                 )
-                let canonical_root = std.sys.Fs.resolve(scan.repo_root) ?? ""
+                let canonical_root = repository_real_path(scan.repo_root) ?? ""
                 preload_docker_target_inputs(mut scan, mut targets, canonical_root)
                 for target in targets {
                     let dir = target.context
                     if canonical_root.is_empty() { continue }
                     if !scan.docker_context_entries.contains(dir.clone()) {
-                        let resolved = std.sys.Fs.resolve(scan.resolve(dir)) ?? continue
+                        let resolved = repository_real_path(scan.resolve(dir)) ?? continue
                         if !cgh_within(canonical_root, resolved) { continue }
                         let _ = scan.docker_context_entries.insert(dir.clone(), cli_directory_names(resolved))
                     }
@@ -1153,7 +1153,7 @@ fn cli_make_render_options(options: CliOptions, allow_tty: bool) -> RenderOption
     if allow_tty && cli_tty_formatting_enabled() {
         render_options.colors = true
         render_options.hyperlinks = true
-        let cwd = std.sys.Fs.resolve(".") ?? ""
+        let cwd = repository_real_path(".") ?? ""
         if !cwd.is_empty() {
             render_options.cwd = .Some(cwd)
         }
@@ -1245,6 +1245,10 @@ fn cli_basename(path: str) -> str {
 }
 
 fn cli_dirname(path: str) -> str {
+    if std.os.target() is .Windows {
+        let parent = std.path.parent_in(.Windows, path) ?? return path.clone()
+        return parent.replace("\\", "/")
+    }
     let end = path.len()
     while end > 1 && path.byte(end - 1) == 47 {
         end -= 1
@@ -1937,7 +1941,7 @@ fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         std.sys.Stdio.eprintln("Target path not found: ${cli_display_target_path(opts.target_path)}")
         return 2
     }
-    let resolved_target = std.sys.Fs.resolve(opts.target_path) ?? opts.target_path.clone()
+    let resolved_target = repository_real_path(opts.target_path) ?? opts.target_path.clone()
     opts.target_path = resolved_target
     if opts.show_workflows {
         let show_timer = std.time.Timer.start()

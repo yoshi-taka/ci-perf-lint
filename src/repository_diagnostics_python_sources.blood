@@ -754,8 +754,8 @@ fn rds_pyramid_unwanted_dirs(scan: RepositoryScanContext, target_rel: str) -> Ve
         target_rel[..cut].clone()
     }
     // An empty tests/ or docs/ directory has no entry in the file inventory.
-    let root = std.sys.Fs.resolve(scan.repo_root) ?? ""
-    let target = std.sys.Fs.resolve(scan.resolve(normalized_target)) ?? ""
+    let root = repository_real_path(scan.repo_root) ?? ""
+    let target = repository_real_path(scan.resolve(normalized_target)) ?? ""
     if root.len() > 0 && target.len() > 0 {
         if ws_path_outside(root, std.path.relative(root, target)) {
             return out
