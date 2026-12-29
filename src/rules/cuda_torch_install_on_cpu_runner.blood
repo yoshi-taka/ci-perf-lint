@@ -425,20 +425,8 @@ fn ctc_skip_command_for_torch(command: DependencyInstall) -> bool {
     false
 }
 
-fn ctc_collect_torch_packages(
-    workflow: WorkflowDocument,
-    job: WorkflowJob,
-    step: WorkflowStep,
-    persisted: Map<str, str>,
-) -> Vec<str> {
-    let run = step.run ?? ""
-    if run.is_empty() || ctc_step_if_excludes_linux(step) {
-        return Vec.new()
-    }
-
-    let environment = ctc_merge_env(persisted, ctc_step_env_strings(workflow, job, step))
-    let packages: Vec<str> = Vec.new()
-    for command in dependency_install_commands(run, environment) {
+fn ctc_collect_torch_packages(commands: Vec<DependencyInstall>, mut packages: Vec<str>) {
+    for command in commands {
         if !command.python {
             continue
         }
@@ -456,11 +444,10 @@ fn ctc_collect_torch_packages(
             }
         }
     }
-    packages
 }
 
-fn ctc_dependency_has_cuda_intent(run: str, environment: Map<str, str>) -> bool {
-    for command in dependency_install_commands(run, environment) {
+fn ctc_dependency_has_cuda_intent(commands: Vec<DependencyInstall>) -> bool {
+    for command in commands {
         if ctc_env_has_cuda_intent(command.environment) {
             return true
         }
@@ -483,15 +470,9 @@ fn ctc_dependency_has_cuda_intent(run: str, environment: Map<str, str>) -> bool 
 }
 
 fn ctc_step_has_cuda_intent(
-    workflow: WorkflowDocument,
-    job: WorkflowJob,
     step: WorkflowStep,
-    cuda_environment: Map<str, str>,
+    environment: Map<str, str>,
 ) -> bool {
-    let environment = ctc_merge_env(
-        cuda_environment,
-        ctc_step_env_strings(workflow, job, step),
-    )
     let uses = step.uses ?? ""
     let run = step.run ?? ""
     if ctc_build_signal(uses) || ctc_env_has_cuda_intent(environment) {
@@ -508,7 +489,7 @@ fn ctc_step_has_cuda_intent(
             return true
         }
     }
-    ctc_dependency_has_cuda_intent(run, environment)
+    false
 }
 
 pub fn check_cuda_torch_install_on_cpu_runner(
@@ -524,42 +505,27 @@ pub fn check_cuda_torch_install_on_cpu_runner(
             continue
         }
 
-        let cuda_environment: Map<str, str> = Map.new()
-        let has_cuda_work = for step in job.steps {
-            let has_intent = ctc_step_has_cuda_intent(workflow, job, step, cuda_environment)
-            let run = step.run ?? ""
-            cuda_environment = ctc_merge_env(cuda_environment, github_environment_values(run))
-            if has_intent {
-                break true
-            }
-        } else { false }
-        if has_cuda_work {
-            continue
-        }
-
         let packages: Vec<str> = Vec.new()
         let persisted: Map<str, str> = Map.new()
         let anchor_index: Option<u64> = .None
-        let i: u64 = 0
-        while i < job.steps.len() {
+        // Later GPU evidence suppresses the entire job, including earlier installs.
+        let has_cuda_work = for i in 0..job.steps.len() {
             let step = job.steps[i]
-            let step_packages = ctc_collect_torch_packages(workflow, job, step, persisted)
+            let environment = ctc_merge_env(persisted, ctc_step_env_strings(workflow, job, step))
+            if ctc_step_has_cuda_intent(step, environment) { break true }
             let run = step.run ?? ""
-            persisted = ctc_merge_env(persisted, github_environment_values(run))
-            if step_packages.len() == 0 {
-                i += 1
-                continue
-            }
-            for pkg in step_packages {
-                if !packages.contains(pkg) {
-                    packages.push(pkg.clone())
+            if run.is_empty() { continue }
+            let commands = dependency_install_commands(run, environment)
+            if ctc_dependency_has_cuda_intent(commands) { break true }
+            if !ctc_step_if_excludes_linux(step) {
+                ctc_collect_torch_packages(commands, mut packages)
+                if anchor_index.is_none() && packages.len() > 0 {
+                    anchor_index = .Some(i)
                 }
             }
-            if anchor_index.is_none() {
-                anchor_index = .Some(i)
-            }
-            i += 1
-        }
+            persisted = ctc_merge_env(persisted, github_environment_values(run))
+        } else { false }
+        if has_cuda_work { continue }
 
         let .Some(anchor_at) = anchor_index else { continue }
         if packages.len() == 0 {

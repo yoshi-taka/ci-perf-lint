@@ -56,6 +56,7 @@ pub struct WorkflowDocument {
     pub jobs: Vec<WorkflowJob>
     pub facts_cache: Option<WorkflowFacts>
     pub trigger_facts_cache: Option<TriggerFacts>
+    pub semantic_steps_cache: Option<Vec<SemanticStep>> = .None
     /// Expanded local composite action steps by action path for caller-specific
     /// side-effect checks (without re-reading files in rules).
     pub local_action_steps: Map<str, Vec<WorkflowStep>>

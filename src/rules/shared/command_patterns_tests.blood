@@ -1,5 +1,11 @@
 namespace actions_performance_lint
 
+test "shell segments preserve quoted separators and comments after continuations" {
+    assert shell_command_segments("echo 'é;#' && foo\\\n#tag | echo \\\n# omit\nnext")
+        == ["echo 'é;#'", "foo#tag", "echo", "next"]
+    assert shell_command_segments("echo \\;x; echo 終\\") == ["echo \\;x", "echo 終\\"]
+}
+
 test "simple npm run matches Unicode padding and rejects multiline passthrough" {
     let .Some(command) = detect_simple_npm_run_from_text("\u{00a0}npm run lint -- --fix\u{202f}")
         else { assert false; return }

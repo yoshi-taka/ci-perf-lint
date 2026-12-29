@@ -26,3 +26,17 @@ test "semantic-adapter groups steps by job" {
     assert (groups.get("build") ?? Vec.new()).len() == 5
     assert (groups.get("deploy") ?? Vec.new()).len() == 1
 }
+
+test "shared workflow steps keep the same classification and locations" {
+    let wf = sem_workflow()?
+    let original = extract_semantic_steps(wf)
+    wf.semantic_steps_cache = .Some(sem_collect_steps(wf))
+    let cached = extract_semantic_steps(wf)
+    assert cached.len() == original.len()
+    for i in 0..cached.len() {
+        assert cached[i].command_type == original[i].command_type
+        assert cached[i].text == original[i].text
+        assert cached[i].node == original[i].node
+        assert cached[i].working_directory == original[i].working_directory
+    }
+}

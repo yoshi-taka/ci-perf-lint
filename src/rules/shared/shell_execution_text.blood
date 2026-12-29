@@ -32,29 +32,30 @@ fn compute_shell_execution_texts(text: str, depth: u64) -> Vec<str> {
     }
     let nested: Vec<str> = Vec.new()
     let outer = ""
+    // Copy unchanged spans only at comments and command substitutions.
+    let start_copy: u64 = 0
     let quote: u8 = 0
     let i: u64 = 0
     while i < text.len() {
         let c = text.byte(i)
         if c == 92 && quote != 39 {
-            push_char_at(mut outer, text, i)
             i += 1
             if i < text.len() {
-                let end = set_char_end(text, i)
-                outer.push(text[i..end].clone())
-                i = end
+                i = set_char_end(text, i)
             }
             continue
         }
         if c == 35 && quote == 0 && shell_comment_start(text, i) {
+            outer.push(text[start_copy..i].clone())
             let j = i
             while j < text.len() && text.byte(j) != 10 {
                 j += 1
             }
             if j >= text.len() {
+                start_copy = j
                 break
             }
-            outer.push("\n")
+            start_copy = j
             i = j + 1
             continue
         }
@@ -112,8 +113,10 @@ fn compute_shell_execution_texts(text: str, depth: u64) -> Vec<str> {
             for x in extracted {
                 nested.push(x.clone())
             }
+            outer.push(text[start_copy..i].clone())
             outer.push("__shell_substitution__")
             i = end + 1
+            start_copy = i
             continue
         }
         if quote != 0 {
@@ -123,14 +126,13 @@ fn compute_shell_execution_texts(text: str, depth: u64) -> Vec<str> {
         } else if c == 39 || c == 34 {
             quote = c
         }
-        let end = set_char_end(text, i)
-        outer.push(text[i..end].clone())
-        i = end
+        i = set_char_end(text, i)
     }
     if quote != 0 {
         return Vec.new()
     }
     let result = Vec.new()
+    outer.push(text[start_copy..].clone())
     result.push(outer)
     for x in nested {
         result.push(x.clone())

@@ -1087,6 +1087,10 @@ priv fn cli_scan_paths(
         context.source_prefetch = .Some(SaPrefetchResult { plan, results: prefetched_results })
     }
     let eval_order: Vec<u64> = Vec.new()
+    if !repository_only && workflows.len() > 0 {
+        let uses_gradle = rd_context_uses_gradle(context, workflows)
+        context.workflow_gradle_cache = .Some(uses_gradle)
+    }
     let eval_push: u64 = 0
     while eval_push < workflows.len() {
         eval_order.push(eval_push)
@@ -1102,10 +1106,15 @@ priv fn cli_scan_paths(
         else { .Equal }
     }
     for eval_i in eval_order {
-        let wf = workflows[eval_i]
+        // Populate after composite expansion and the graph snapshots. Both
+        // regular and precheck rules use the same command classifications.
+        if !repository_only {
+            let steps = sem_collect_steps(workflows[eval_i])
+            workflows[eval_i].semantic_steps_cache = .Some(steps)
+        }
         let eval_timer = std.time.Timer.start()
         let workflow_findings = evaluate_workflow_non_precheck_rules(
-            mut wf,
+            mut workflows[eval_i],
             mut context,
             repository_only,
         )

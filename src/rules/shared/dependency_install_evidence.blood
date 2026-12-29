@@ -101,10 +101,15 @@ pub fn dependency_install_commands(
 
             for words in tool_invocations(segment) {
                 let tool = if words.len() > 0 { words[0] } else { "" }
+                let pip = die_is_pip(tool) || tool == "pipx"
+                if !pip && !in_strs(
+                    ["uv", "poetry", "npm", "pnpm", "yarn", "bun", "apt", "apt-get", "apk", "dnf", "yum"],
+                    tool,
+                ) { continue }
                 let operands = invocation_operands(words, die_option_names())
                 let count: u64 = 1
                 let python = false
-                if die_is_pip(tool) || tool == "pipx" {
+                if pip {
                     python = true
                     if operands.len() == 0 || operands[0] != "install" {
                         continue
@@ -123,16 +128,7 @@ pub fn dependency_install_commands(
                     {
                         continue
                     }
-                } else if in_strs(
-                    "npm pnpm yarn bun apt apt-get apk dnf yum".split(" "),
-                    tool,
-                ) {
-                    if operands.len() == 0
-                        || !in_strs("install ci add i".split(" "), operands[0])
-                    {
-                        continue
-                    }
-                } else {
+                } else if operands.len() == 0 || !in_strs(["install", "ci", "add", "i"], operands[0]) {
                     continue
                 }
 

@@ -744,54 +744,46 @@ pub fn line_column_for_index(text: str, index: u64) -> (u64, u64) {
 pub fn shell_command_segments(text: str) -> Vec<str> {
     let commands = Vec.new()
     let command = ""
-    let quote = ""
+    let quote: u8 = 0
     let index: u64 = 0
+    let start: u64 = 0
     while index < text.len() {
         let b = text.byte(index)
-        if b == 92 && quote != "'" {
-            let start = index
+        if b == 92 && quote != 39 {
             index += 1
             if index < text.len() {
                 if text.byte(index) != 10 {
-                    let end = utf8_char_end(text, index)
-                    command.push(text[start..end].clone())
-                    index = end
+                    index = utf8_char_end(text, index)
                 } else {
+                    command.push(text[start..index - 1].clone())
                     index += 1
+                    start = index
                 }
-            } else {
-                push_char_at(mut command, text, start)
             }
             continue
         }
-        if !quote.is_empty() {
-            let end = utf8_char_end(text, index)
-            command.push(text[index..end].clone())
-            if (b == 39 || b == 34 || b == 96) && text[index..end] == quote {
-                quote = ""
+        if quote != 0 {
+            if b == quote { quote = 0 }
+        } else if b == 39 || b == 34 || b == 96 {
+            quote = b
+        } else if b == 35 {
+            // A continuation can put the preceding whitespace in an earlier span.
+            command.push(text[start..index].clone())
+            start = index
+            if command.is_empty() || ecmascript_whitespace_before(command, command.len()) {
+                while index < text.len() && text.byte(index) != 10 { index += 1 }
+                start = index
+                continue
             }
-            index = end
-            continue
-        }
-        if b == 39 || b == 34 || b == 96 {
-            quote = text[index..index + 1].clone()
-            push_char_at(mut command, text, index)
-            index += 1
-        } else if b == 35 && (command.is_empty() || ecmascript_whitespace_before(command, command.len())) {
-            while index + 1 < text.len() && text.byte(index + 1) != 10 {
-                index += 1
-            }
-            index += 1
         } else if b == 10 || b == 59 || b == 38 || b == 124 {
+            command.push(text[start..index].clone())
             push_segment(mut commands, command)
             command = ""
-            index += 1
-        } else {
-            let end = utf8_char_end(text, index)
-            command.push(text[index..end].clone())
-            index = end
+            start = index + 1
         }
+        index += 1
     }
+    command.push(text[start..].clone())
     push_segment(mut commands, command)
     commands
 }

@@ -858,3 +858,27 @@ was nearly flat (61.0 → 60.4 MiB); workflow-only fell from 56.3 to 43.6 MiB.
 
 Full JSON excluding `scannedAt`, stderr and exit status matched across
 25 pinned OSS archives and the working checkout in all three scopes.
+
+### Shared workflow analysis
+
+A temporary instrumented build identified repeated Gradle discovery and
+command classification across workflow rules. The CLI now checks Gradle
+usage once for the workflow rules and shares semantic steps across seven
+consumers. Shell parsing copies spans between substitutions, comments and
+separators. The CUDA rule checks install commands once per step and still
+honors GPU evidence appearing later in the job.
+
+Same protocol as above, with `602b49b` as the new baseline. Compare within
+each row because host load varied between runs.
+
+| Input | Default | Workflow only | Repository only |
+| --- | ---: | ---: | ---: |
+| Working checkout | 128.7 → 92.1 | 100.2 → 74.6 | 70.5 → 65.4 |
+| fast-cache-action `a8d350b` | 281.5 → 204.5 | 250.2 → 184.4 | 100.9 → 92.4 |
+| blood `0b1897c` | 945.4 → 620.4 | 895.9 → 515.3 | 364.2 → 312.6 |
+| setup-node `ebcb37d` | 77.1 → 67.4 | 66.8 → 58.0 | 46.9 → 44.4 |
+
+The same 78 report comparisons passed. With `CI_PERF_LINT_DUMP_STATE=1`,
+all 12 comparisons on these four inputs also matched. Peak RSS on the
+Blood archive was 59.5 → 59.6 MiB for default scans and 43.8 → 39.2 MiB
+for workflow-only scans.

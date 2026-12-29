@@ -72,6 +72,11 @@ fn sem_copy_step(step: SemanticStep) -> SemanticStep {
 }
 
 pub fn extract_semantic_steps(workflow: WorkflowDocument) -> Vec<SemanticStep> {
+    if workflow.semantic_steps_cache is .Some(steps) { return steps.clone() }
+    sem_collect_steps(workflow)
+}
+
+fn sem_collect_steps(workflow: WorkflowDocument) -> Vec<SemanticStep> {
     let steps = Vec.new()
     for entry in collect_command_entries(workflow) {
         steps.push(SemanticStep {

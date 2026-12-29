@@ -40,6 +40,12 @@ test "comments are dropped" {
     assert exec_label("echo a # $(nvm install 22)\necho b") == "echo a \necho b"
 }
 
+test "execution spans retain escapes and unicode between comments and substitutions" {
+    assert exec_label("echo é\\# $(date) # one\r\n# two\necho `pwd` 終 # end")
+        == "echo é\\# __shell_substitution__ \n\necho __shell_substitution__ 終  | date | pwd"
+    assert exec_label("echo \\$(literal)\\") == "echo \\$(literal)\\"
+}
+
 test "strip display commands keeps surrounding commands" {
     assert strip_display_commands("echo hello && npm test") == "&& npm test"
     assert strip_display_commands("/bin/echo x | npm test") == "| npm test"

@@ -107,15 +107,15 @@ fn rd_context_uses_gradle_for_rule(
     context: RuleContext,
     workflow: WorkflowDocument,
 ) -> bool {
+    if context.workflow_gradle_cache is .Some(uses_gradle) { return uses_gradle }
     if context.frameworks.uses_gradle {
         return true
     }
     let .Some(scan) = context.scan_context else { return false }
-    let mut_all = context.all_workflows.clone()
-    if mut_all.len() == 0 {
-        mut_all.push(workflow.clone())
+    if context.all_workflows.len() == 0 {
+        return rd_workflows_use_gradle(scan, [workflow.clone()])
     }
-    rd_workflows_use_gradle(scan, mut_all)
+    rd_workflows_use_gradle(scan, context.all_workflows)
 }
 
 fn rd_strip_gradle_comments(text: str) -> str {
@@ -9403,8 +9403,7 @@ fn rd_gradle_block_has_content_filter(block: str) -> bool {
 
 pub fn collect_gradle_repositories_without_content_filter(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let all_workflows = context.all_workflows.clone()
-    if !rd_context_uses_gradle(context, all_workflows) {
+    if !rd_context_uses_gradle(context, context.all_workflows) {
         return findings
     }
     let .Some(scan) = context.scan_context else { return findings }

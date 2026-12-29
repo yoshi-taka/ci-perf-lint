@@ -161,6 +161,8 @@ pub struct RuleContext {
     pub package_scripts: Map<str, str>
     pub npm_npmrc_present: bool
     pub all_workflows: Vec<WorkflowDocument>
+    /// Gradle evidence across the current scan's full set of GitHub workflows.
+    pub workflow_gradle_cache: Option<bool> = .None
     pub scan_context: Option<RepositoryScanContext>
     pub repository_visibility: Option<str>
     pub inner_loop_activity: Option<Map<str, IlActivity>>
