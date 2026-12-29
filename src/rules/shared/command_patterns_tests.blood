@@ -24,6 +24,22 @@ test "line continuations join before tokenizing" {
     assert tokens[0].text.as_str() == "a" && tokens[1].text.as_str() == "b"
 }
 
+test "shell command streaming keeps CRLF boundaries and joined byte offsets" {
+    let text = "a\\\r\nb # ignore\r\nc 'd e' && f\\"
+    let tokens = shell_tokens(text)
+    assert tokens[1].index == 2
+    assert tokens[4].index == 12
+    assert tokens[4].text.as_str() == "\n"
+    let commands = shell_commands(text)
+    assert commands.len() == 4
+    assert commands[0] == ["a", "b"]
+    assert commands[1] == ["c", "d e"]
+    assert commands[2].len() == 0
+    assert commands[3] == ["f"]
+    assert shell_commands("a # ignored\r\nb")[1] == ["b"]
+    assert !has_shell_input_document("cat <\\\n<EOF")
+}
+
 test "shell commands split on separators and keep quotes stripped" {
     let cmds = shell_commands("npm ci\nnpm test")
     assert cmds.len() == 2

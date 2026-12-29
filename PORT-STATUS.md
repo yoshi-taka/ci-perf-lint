@@ -833,3 +833,28 @@ scope-aware snapshots, SFC scripts, JSX props).
   repo corpus 11/13 matched (2 pre-existing repo-level mismatches before this
   perf pass: ddcostopsaas nested Vitest manifest and actions-performance-lint
   fixture Dockerfiles).
+
+## CLI performance (2026-12-29)
+
+Compared with `2caa450` on Apple M1, macOS 27.3.1, Blood 0.0.26. Both
+binaries were built locally with `--release --lto off --strip-blame`.
+Median wall time in ms for `--findings-only --format json`, one warm-up
+and seven measured runs per binary, alternating which binary ran first:
+
+| Input | Default | Workflow only | Repository only |
+| --- | ---: | ---: | ---: |
+| Working checkout | 151.6 → 112.1 | 127.4 → 90.9 | 86.8 → 61.4 |
+| fast-cache-action `a8d350b` | 286.0 → 207.7 | 249.2 → 178.3 | 132.3 → 89.6 |
+| blood `0b1897c` | 1564.5 → 1054.1 | 1209.9 → 805.2 | 1006.0 → 732.1 |
+| setup-node `ebcb37d` | 133.9 → 107.0 | 170.7 → 89.5 | 100.6 → 74.1 |
+
+The CLI reuses the inventory for the 80,000-file fallback and skips file
+size collection and JS source audit prefetch in workflow-only mode.
+Workflow scoring shares ASCII folding, and command parsing consumes token
+ranges directly. On the Blood archive, `blood profile --release --alloc`
+before and after the shell changes alone reported 2330.6 → 1530.8 MiB
+of cumulative allocations. Default-mode peak RSS for the entire change
+was nearly flat (61.0 → 60.4 MiB); workflow-only fell from 56.3 to 43.6 MiB.
+
+Full JSON excluding `scannedAt`, stderr and exit status matched across
+25 pinned OSS archives and the working checkout in all three scopes.

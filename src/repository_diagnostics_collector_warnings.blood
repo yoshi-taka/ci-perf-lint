@@ -131,15 +131,6 @@ struct RdApplicableCollector {
     score: u64
 }
 
-fn rd_tracker_skip_gate(mut context: RuleContext, rule_id: str) {
-    let tracker_opt = context.measure_completeness.clone()
-    if tracker_opt is .Some(t) {
-        let tracker = t.clone()
-        let _ = tracker.skipped_gates.insert(rule_id.clone())
-        context.measure_completeness = .Some(tracker)
-    }
-}
-
 pub fn rd_emit_collector_warnings(
     mut context: RuleContext,
     findings: Vec<Diagnostic>,
@@ -181,7 +172,7 @@ fn rd_emit_collector_warnings_with_gates(
         if mut_applicable {
             applicable_ids.push(id.clone())
         } else {
-            rd_tracker_skip_gate(mut context, id)
+            registry_tracker_skip_gate(mut context, id)
             let message = match mut_skipped_reason {
                 .Some(reason) => "Collector ${id} was not run: ${reason}".clone(),
                 .None => "Collector ${id} was not run because its gate resolved false.".clone()

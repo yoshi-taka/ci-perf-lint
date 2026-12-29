@@ -1,5 +1,16 @@
 namespace actions_performance_lint
 
+test "large repository fallback applies only above the limit and without an explicit scope" {
+    let opts = cli_default_options()
+    assert !cli_large_repo_fallback(opts, 80000)
+    assert cli_large_repo_fallback(opts, 80001)
+    opts.repository_only = true
+    assert !cli_large_repo_fallback(opts, 80001)
+    opts.repository_only = false
+    opts.workflow_only = true
+    assert !cli_large_repo_fallback(opts, 80001)
+}
+
 test "CLI sorts workflow file names by base letters before case" {
     assert compare_file_names("a.yml", "A2.yml") == .Less
     assert compare_file_names("a.yml", "A.yml") == .Less

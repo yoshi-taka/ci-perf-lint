@@ -26,9 +26,8 @@ fn abstain(
     reason: AbstentionReason,
     detail: Option<str>,
 ) {
-    let tracker_opt = context.measure_completeness.clone()
-    if tracker_opt is .Some(t) {
-        let tracker = t.clone()
+    let tracker_opt = std.mem.replace<Option<MeasureCompletenessTracker>>(mut context.measure_completeness, .None)
+    if tracker_opt is .Some(tracker) {
         tracker.abstain_known(rule_id, job_id, reason, detail)
         context.measure_completeness = .Some(tracker)
     }

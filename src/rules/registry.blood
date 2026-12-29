@@ -428,27 +428,24 @@ fn registry_add_warning(mut context: RuleContext, warning: AnalysisWarning) {
 }
 
 fn registry_tracker_skip_gate(mut context: RuleContext, rule_id: str) {
-    let tracker_opt = context.measure_completeness.clone()
-    if tracker_opt is .Some(t) {
-        let tracker = t.clone()
+    let tracker_opt = std.mem.replace<Option<MeasureCompletenessTracker>>(mut context.measure_completeness, .None)
+    if tracker_opt is .Some(tracker) {
         let _ = tracker.skipped_gates.insert(rule_id.clone())
         context.measure_completeness = .Some(tracker)
     }
 }
 
 fn registry_tracker_max_findings(mut context: RuleContext, rule_id: str) {
-    let tracker_opt = context.measure_completeness.clone()
-    if tracker_opt is .Some(t) {
-        let tracker = t.clone()
+    let tracker_opt = std.mem.replace<Option<MeasureCompletenessTracker>>(mut context.measure_completeness, .None)
+    if tracker_opt is .Some(tracker) {
         let _ = tracker.max_findings_hit_rules.insert(rule_id.clone())
         context.measure_completeness = .Some(tracker)
     }
 }
 
 fn registry_tracker_evaluated_workflow(mut context: RuleContext, workflow_path: str) {
-    let tracker_opt = context.measure_completeness.clone()
-    if tracker_opt is .Some(t) {
-        let tracker = t.clone()
+    let tracker_opt = std.mem.replace<Option<MeasureCompletenessTracker>>(mut context.measure_completeness, .None)
+    if tracker_opt is .Some(tracker) {
         let _ = tracker.evaluated_workflow_paths.insert(workflow_path.clone())
         context.measure_completeness = .Some(tracker)
     }
@@ -762,12 +759,7 @@ pub fn evaluate_workflow_non_precheck_rules(
     registry_non_precheck_rules(mut workflow, mut context, repository_only, checkout_results)
 }
 
-fn registry_precheck_source_has_ci(source: str, needle: str) -> bool {
-    ascii_lower(source).contains(ascii_lower(needle))
-}
-
-fn registry_source_matches_docker_build(source: str) -> bool {
-    let lower = ascii_lower(source)
+fn registry_source_matches_docker_build(lower: str) -> bool {
     if lower.contains("docker build") || lower.contains("docker buildx build") {
         return true
     }
@@ -832,14 +824,12 @@ fn registry_source_has_word_at(lower: str, start: u64, word: str) -> bool {
     end >= lower.len() || !wa_is_word_byte(lower.byte(end))
 }
 
-fn registry_precheck_score(rule_id: str, workflow: WorkflowDocument) -> u64 {
-    let source = workflow.doc.src.clone()
-    let lower = ascii_lower(source)
+fn registry_precheck_score(rule_id: str, source: str, lower: str) -> u64 {
     match rule_id {
         "docker-build-without-layer-cache" => {
-            if registry_precheck_source_has_ci(source, "docker/build-push-action")
-                || registry_precheck_source_has_ci(source, "--push")
-                || registry_source_matches_docker_build(source)
+            if lower.contains("docker/build-push-action")
+                || lower.contains("--push")
+                || registry_source_matches_docker_build(lower)
             {
                 1
             } else {
@@ -858,10 +848,10 @@ fn registry_precheck_score(rule_id: str, workflow: WorkflowDocument) -> u64 {
                 || wa_has_word(lower, "pnpx")
                 || wa_has_word(lower, "bunx")
                 || wa_has_word(lower, "uvx")
-                || registry_precheck_source_has_ci(source, "npm bootstrap")
-                || registry_precheck_source_has_ci(source, "pnpm dlx")
-                || registry_precheck_source_has_ci(source, "yarn dlx")
-                || registry_precheck_source_has_ci(source, "uv tool run")
+                || lower.contains("npm bootstrap")
+                || lower.contains("pnpm dlx")
+                || lower.contains("yarn dlx")
+                || lower.contains("uv tool run")
             {
                 1
             } else {
@@ -899,9 +889,9 @@ pub fn evaluate_precheck_rules_across_workflows(
     if workflows.len() == 0 {
         return Vec.new()
     }
-    let workflow_paths: Vec<str> = Vec.new()
-    for workflow in workflows.clone() {
-        workflow_paths.push(workflow.relative_path.clone())
+    let lower_sources: Vec<str> = Vec.new()
+    for workflow in workflows {
+        lower_sources.push(ascii_lower(workflow.doc.src))
     }
     let results: Vec<Vec<Diagnostic>> = Vec.new()
     let init_i: u64 = 0
@@ -944,8 +934,7 @@ pub fn evaluate_precheck_rules_across_workflows(
                 let order: Vec<(u64, u64)> = Vec.new()
                 let wi: u64 = 0
                 while wi < workflows.len() {
-                    let wf = workflows[wi]
-                    let score = registry_precheck_score(id, wf)
+                    let score = registry_precheck_score(id, workflows[wi].doc.src, lower_sources[wi])
                     order.push((score, wi))
                     wi += 1
                 }
@@ -965,7 +954,7 @@ pub fn evaluate_precheck_rules_across_workflows(
                 for pair in order {
                     let index = pair.1
                     let workflow = workflows[index]
-                    let workflow_path = workflow_paths[index].clone()
+                    let workflow_path = workflow.relative_path.clone()
                     registry_tracker_evaluated_workflow(mut context, workflow_path)
                     if registry_pole_quarantined(context, id, workflow_path) {
                         registry_tracker_skip_gate(mut context, id)

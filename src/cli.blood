@@ -887,6 +887,7 @@ fn cli_primary_path(current: Option<str>, candidate: str) -> Option<str> {
 priv fn cli_scan_paths(
     paths: Vec<str>,
     repo_root: str,
+    move scan0: RepositoryScanContext,
     other_ci_paths: Vec<str>,
     visibility: Option<str>,
     workflow_only: bool,
@@ -955,16 +956,19 @@ priv fn cli_scan_paths(
         let relative = relative_workflow_path(other_path, repo_root)
         primary_path = cli_primary_path(primary_path, relative)
     }
-    let scan_root = if repo_root.trim().len() == 0 { "." } else { repo_root.clone() }
     scope {
-    let (context0, scan0, prefetch_plan) = build_repository_context_prefix(
-        scan_root,
-        workflow_count,
-        heavy_count,
-        reusable_count,
-        primary_path,
-    )
-    let prefetch_task = fork { sa_run_disk_plan(prefetch_plan) }
+    let context0 = RuleContext.new()
+    rsc_load_inventory(mut scan0, !workflow_only)
+    // Only repository diagnostics consume the JS/component source audit.
+    let prefetch_plan: Option<SaDiskPlan> = if workflow_only { .None } else {
+        .Some(source_audit_disk_plan(scan0, rd_source_retain_needles()))
+    }
+    let prefetch_task = fork {
+        match prefetch_plan {
+            .Some(plan) => sa_run_disk_plan(plan),
+            .None => Vec<SaDiskResult>.new(),
+        }
+    }
     preload_compose_inputs(mut scan0, workflows)
     context0.all_workflows = workflows.clone()
     scan0.circleci_docs = circleci_docs.clone()
@@ -987,7 +991,7 @@ priv fn cli_scan_paths(
     for w in parse_warnings.clone() {
         context.analysis_warnings.push(w.clone())
     }
-    match context.scan_context.clone() {
+    match context.scan_context {
         .Some(existing_scan) => {
             for w in existing_scan.warnings.clone() {
                 context.analysis_warnings.push(w.clone())
@@ -1009,13 +1013,13 @@ priv fn cli_scan_paths(
         let _ = tracker.parser_failures.insert(p.clone())
     }
     if !repository_only {
-        for doc in circleci_docs.clone() {
+        for doc in circleci_docs {
             let _ = tracker.evaluated_workflow_paths.insert(doc.relative_path.clone())
         }
-        for doc in gitlab_docs.clone() {
+        for doc in gitlab_docs {
             let _ = tracker.evaluated_workflow_paths.insert(doc.relative_path.clone())
         }
-        for doc in buildkite_docs.clone() {
+        for doc in buildkite_docs {
             let _ = tracker.evaluated_workflow_paths.insert(doc.relative_path.clone())
         }
     }
@@ -1079,10 +1083,9 @@ priv fn cli_scan_paths(
     context.repository.similar_workflows = collect_similar_workflow_signals(workflows)
     context.repository.repo_precedents = collect_repository_precedent_signals(workflows)
     let prefetched_results = prefetch_task.join_ok()
-    context.source_prefetch = .Some(SaPrefetchResult {
-        plan: prefetch_plan,
-        results: prefetched_results,
-    })
+    if prefetch_plan is .Some(plan) {
+        context.source_prefetch = .Some(SaPrefetchResult { plan, results: prefetched_results })
+    }
     let eval_order: Vec<u64> = Vec.new()
     let eval_push: u64 = 0
     while eval_push < workflows.len() {
@@ -1112,7 +1115,7 @@ priv fn cli_scan_paths(
     if !repository_only {
         let precheck_timer = std.time.Timer.start()
         let prechecked = evaluate_precheck_rules_across_workflows(
-            workflows.clone(),
+            workflows,
             mut context,
         )
         eval_ms += precheck_timer.elapsed_ms()
@@ -1544,6 +1547,10 @@ fn cli_run_workspace(options: CliOptions, repos: Vec<str>) -> ReportData needs {
     )
 }
 
+fn cli_large_repo_fallback(opts: CliOptions, file_count: u64) -> bool {
+    !opts.workflow_only && !opts.repository_only && file_count > 80000u64
+}
+
 fn cli_analyze_target(opts: CliOptions) -> ReportData needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Env, std.tasks.Tasks } {
     let workspace_repos = cli_discover_workspace_repositories(opts.target_path)
     if workspace_repos.len() > 0 {
@@ -1556,20 +1563,14 @@ fn cli_analyze_target(opts: CliOptions) -> ReportData needs { std.sys.Fs, std.sy
     let buildkite_file_count = buildkite_paths.len()
     let circleci_paths = resolved.circleci_paths.clone()
     let repo_root = resolved.repo_root.clone()
-    let mut_workflow_only = opts.workflow_only
-    if !opts.repository_only && !mut_workflow_only {
-        let scan_root_for_count = if repo_root.trim().len() == 0 { "." } else { repo_root.clone() }
-        let count_scan = RepositoryScanContext.new(scan_root_for_count)
-        match count_scan.estimate_visible_file_count() {
-            .Some(file_count) => {
-                if file_count > 80000u64 {
-                    mut_workflow_only = true
-                    let approximate_k = (file_count + 500u64) / 1000u64
-                    std.sys.Stdio.eprintln("[repo] Large repository detected (~${approximate_k}k files). Falling back to workflow-only analysis. Use --repository-only to force repository-wide diagnostics.")
-                }
-            }
-            .None => {}
-        }
+    let scan_root = if repo_root.trim().len() == 0 { "." } else { repo_root.clone() }
+    let inventory = rsc_inventory(scan_root)
+    let file_count = inventory.inventory_files.len()
+    let fallback = cli_large_repo_fallback(opts, file_count)
+    let mut_workflow_only = opts.workflow_only || fallback
+    if fallback {
+        let approximate_k = (file_count + 500u64) / 1000u64
+        std.sys.Stdio.eprintln("[repo] Large repository detected (~${approximate_k}k files). Falling back to workflow-only analysis. Use --repository-only to force repository-wide diagnostics.")
     }
 
     let analysis_warnings: Vec<AnalysisWarning> = Vec.new()
@@ -1634,6 +1635,7 @@ fn cli_analyze_target(opts: CliOptions) -> ReportData needs { std.sys.Fs, std.sy
     let scan = cli_scan_paths(
         paths,
         repo_root,
+        move inventory,
         other_ci_paths,
         opts.assume_visibility,
         mut_workflow_only,
@@ -1642,26 +1644,25 @@ fn cli_analyze_target(opts: CliOptions) -> ReportData needs { std.sys.Fs, std.sy
         gitlab_docs,
         buildkite_docs,
     )
-    let repo_ctx = scan.context.clone()
     let gitlab_scan = cli_scan_gitlab_docs(
         gitlab_docs,
         repo_root,
         has_bake_file,
-        repo_ctx,
+        scan.context,
         gitlab_parse_ms,
     )
     let buildkite_scan = cli_scan_buildkite_docs(
         buildkite_docs,
         repo_root,
         has_bake_file,
-        repo_ctx,
+        scan.context,
         buildkite_parse_ms,
     )
     let circleci_scan = cli_scan_circleci_docs(
         circleci_docs,
         repo_root,
         has_bake_file,
-        repo_ctx,
+        scan.context,
         circleci_parse_ms,
     )
     let gitlab_findings_for_drift = gitlab_scan.findings.clone()

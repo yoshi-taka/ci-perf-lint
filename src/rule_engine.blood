@@ -389,12 +389,7 @@ pub fn should_evaluate_rule(
         .None => false
     }
     if quarantined {
-        let tracker_opt = context.measure_completeness.clone()
-        if tracker_opt is .Some(t) {
-            let tracker = t.clone()
-            let _ = tracker.skipped_gates.insert(rule.id.clone())
-            context.measure_completeness = .Some(tracker)
-        }
+        registry_tracker_skip_gate(mut context, rule.id)
         push_analysis_warning(
             mut warnings,
             AnalysisWarning.new(
@@ -418,12 +413,7 @@ pub fn should_evaluate_rule_filtered(
     filter: (RuleMeta) -> bool,
 ) -> bool {
     if !filter(rule) {
-        let tracker_opt = context.measure_completeness.clone()
-        if tracker_opt is .Some(t) {
-            let tracker = t.clone()
-            let _ = tracker.skipped_gates.insert(rule.id.clone())
-            context.measure_completeness = .Some(tracker)
-        }
+        registry_tracker_skip_gate(mut context, rule.id)
         push_analysis_warning(
             mut warnings,
             AnalysisWarning.new(

@@ -3321,10 +3321,12 @@ fn rsc_probe_read_text(path: str) -> Option<str> needs { std.sys.Fs } {
     .Some(text)
 }
 
-fn rsc_probe_one(repo_root: str, rel: str) -> RscProbeResult needs { std.sys.Fs } {
+fn rsc_probe_one(repo_root: str, rel: str, collect_sizes: bool) -> RscProbeResult needs { std.sys.Fs } {
     let disk = rsc_probe_disk_path(repo_root, rel)
-    let stat_res = std.sys.Fs.stat(disk) ?? { std.sys.Stat { kind: .File, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0 } }
-    let len = stat_res.len
+    let len: u64 = 0
+    if collect_sizes {
+        if (try std.sys.Fs.stat(disk)) is .Ok(st) { len = st.len }
+    }
     let base = rsc_text_basename(rel)
     let text: Option<str> = .None
     if rsc_text_preload_eager_matches(rel, base) {
@@ -3348,6 +3350,7 @@ fn rsc_probe_one(repo_root: str, rel: str) -> RscProbeResult needs { std.sys.Fs 
 fn rsc_probe_inventory_files(
     repo_root: str,
     files: Vec<str>,
+    collect_sizes: bool,
 ) -> Vec<RscProbeResult> needs { std.sys.Fs, std.tasks.Tasks } {
     let n = files.len()
     if n == 0 {
@@ -3362,7 +3365,7 @@ fn rsc_probe_inventory_files(
             if i >= n {
                 break
             }
-            let result = rsc_probe_one(root.clone(), files[i].clone())
+            let result = rsc_probe_one(root, files[i], collect_sizes)
             claimed.push(ParallelIndexed { index: i, value: result })
         }
         claimed
@@ -3370,15 +3373,9 @@ fn rsc_probe_inventory_files(
     parallel_index_merge(n, move parts)
 }
 
-pub fn build_repository_context_prefix(
+fn rsc_inventory(
     repo_root: str,
-    workflow_count: u64,
-    heavy_workflow_count: u64,
-    reusable_workflow_job_count: u64,
-    primary_workflow_path: Option<str>,
-) -> (RuleContext, RepositoryScanContext, SaDiskPlan) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-
-    let context = RuleContext.new()
+) -> RepositoryScanContext needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let scan = RepositoryScanContext.new(repo_root)
     let ref_scan = scan.clone()
     scope {
@@ -3386,14 +3383,15 @@ pub fn build_repository_context_prefix(
     let inventory = scan.inventory_and_tracked()
     let all_files = inventory.0
     scan.tracked_paths = inventory.1
-    rsc_prime_inventory(mut scan, all_files.clone())
-    scan.estimated_files = scan.estimate_visible_file_count()
-    if scan.estimated_files.is_none() {
-        match scan.tracked_paths.clone() {
-            .Some(files) => scan.estimated_files = .Some(files.len()),
-            .None => scan.estimated_files = .Some(all_files.len())
-        }
+    rsc_prime_inventory(mut scan, all_files)
+    scan.estimated_files = .Some(all_files.len())
+    scan.estimated_refs = ref_task.join_ok()
+    scan
     }
+}
+
+// File sizes are only used by repository diagnostics (large files and CDK assets).
+fn rsc_load_inventory(mut scan: RepositoryScanContext, collect_sizes: bool) needs { std.sys.Fs, std.tasks.Tasks } {
     let root_entries = std.sys.Fs.list(scan.repo_root) ?? { Vec.new() }
     for entry in root_entries {
         match entry.kind {
@@ -3405,11 +3403,11 @@ pub fn build_repository_context_prefix(
             }
         }
     }
-    let probes = rsc_probe_inventory_files(scan.repo_root, all_files)
+    let probes = rsc_probe_inventory_files(scan.repo_root, scan.inventory_files, collect_sizes)
     for probe in move probes {
         let rel = probe.rel
         let _ = scan.known_paths.insert(rel.clone())
-        let _ = scan.file_sizes.insert(rel.clone(), probe.len)
+        if collect_sizes { let _ = scan.file_sizes.insert(rel.clone(), probe.len) }
         let slash = rel.rfind("/") ?? rel.len()
         if slash < rel.len() {
             let dir = rel[..slash].clone()
@@ -3421,10 +3419,6 @@ pub fn build_repository_context_prefix(
             }
             .None => {}
         }
-    }
-    let prefetch_plan = source_audit_disk_plan(scan, rd_source_retain_needles())
-    scan.estimated_refs = ref_task.join_ok()
-    (context, scan, prefetch_plan)
     }
 }
 
@@ -3619,13 +3613,10 @@ pub fn build_repository_context(
     reusable_workflow_job_count: u64,
     primary_workflow_path: Option<str>,
 ) -> RuleContext needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    let (context0, scan0, prefetch_plan) = build_repository_context_prefix(
-        repo_root,
-        workflow_count,
-        heavy_workflow_count,
-        reusable_workflow_job_count,
-        primary_workflow_path,
-    )
+    let context0 = RuleContext.new()
+    let scan0 = rsc_inventory(repo_root)
+    rsc_load_inventory(mut scan0, true)
+    let prefetch_plan = source_audit_disk_plan(scan0, rd_source_retain_needles())
     scope {
         let prefetch_task = fork { sa_run_disk_plan(prefetch_plan) }
         let context = finish_repository_context(
