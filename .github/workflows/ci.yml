@@ -84,6 +84,12 @@ jobs:
       - name: Blood check
         run: blood check --all-errors
 
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5
+          no-cache: true
+
       - name: Blood lint
         run: bash scripts/check-blood.sh lint
 
@@ -575,6 +581,12 @@ jobs:
 
       - name: Blood check
         run: blood check --all-errors
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5
+          no-cache: true
 
       - name: Blood lint
         run: bash scripts/check-blood.sh lint
