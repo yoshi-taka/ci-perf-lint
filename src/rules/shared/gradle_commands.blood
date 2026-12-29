@@ -104,6 +104,73 @@ fn gc_words_env(env: Map<str, YamlValue>, key: str) -> Option<str> {
     }
 }
 
+fn gc_task_is_lifecycle(task: str) -> bool {
+    for prefix in ["build", "check", "test", "assemble", "publish"] {
+        if task == prefix {
+            return true
+        }
+        if task.starts_with(prefix) && task.len() > prefix.len() {
+            let rest = task[prefix.len()..]
+            let first = rest.byte(0)
+            if first >= 65 && first <= 90 {
+                let valid = true
+                let i: u64 = 0
+                while i < rest.len() {
+                    let b = rest.byte(i)
+                    let word = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+                        || (b >= 48 && b <= 57) || b == 95
+                    if !word {
+                        valid = false
+                    }
+                    i += 1
+                }
+                if valid {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+fn gc_has_word_ci(text: str, word: str) -> bool {
+    let lower = ascii_lower(text)
+    let needle = ascii_lower(word)
+    let mut_pos: u64 = 0
+    while mut_pos < lower.len() {
+        let rel = lower[mut_pos..].find(needle) ?? lower.len()
+        if rel >= lower.len() {
+            return false
+        }
+        let idx = mut_pos + rel
+        let before_ok = if idx == 0 {
+            true
+        } else {
+            let b = lower.byte(idx - 1)
+            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+        }
+        let after = idx + needle.len()
+        let after_ok = if after >= lower.len() {
+            true
+        } else {
+            let b = lower.byte(after)
+            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+        }
+        if before_ok && after_ok {
+            return true
+        }
+        mut_pos = idx + 1
+    }
+    false
+}
+
+fn gc_strip_bom(text: str) -> str {
+    if text.len() >= 3 && text.byte(0) == 239 && text.byte(1) == 187 && text.byte(2) == 191 {
+        return text[3..].clone()
+    }
+    text.clone()
+}
+
 fn gc_is_env_assignment(token: str) -> bool {
     mbc_is_env_assignment(token)
 }
@@ -313,11 +380,7 @@ pub fn collect_gradle_commands(
                 } else {
                     word.clone()
                 }
-                if task == "build" || task == "check" || task == "test" || task == "assemble"
-                    || task == "publish" || task.starts_with("build") || task.starts_with("check")
-                    || task.starts_with("test") || task.starts_with("assemble")
-                    || task.starts_with("publish")
-                {
+                if gc_task_is_lifecycle(task) {
                     mut_lifecycle = true
                 }
                 if word.contains("$") || word.contains("`") {
@@ -354,7 +417,7 @@ pub fn gradle_build_cache_configured_at(
         let p = mbc_posix_join(root, name)
         match scan.cached_text(p) {
             .Some(text) => {
-                if ascii_lower(text).contains("buildcache") {
+                if gc_has_word_ci(text, "buildCache") {
                     return true
                 }
             }
@@ -367,11 +430,14 @@ pub fn gradle_build_cache_configured_at(
             for line in props.split("\n") {
                 let trimmed = line.trim()
                 if trimmed.starts_with("org.gradle.caching") {
-                    let rest = trimmed[18..].trim()
-                    if rest.starts_with("=") {
-                        let v = rest[1..].trim()
-                        if v == "true" {
-                            return true
+                    let key_len: u64 = 18
+                    if trimmed.len() >= key_len {
+                        let rest = trimmed[key_len..].trim()
+                        if rest.starts_with("=") {
+                            let v = ascii_lower(rest[1..].trim().clone())
+                            if v == "true" {
+                                return true
+                            }
                         }
                     }
                 }
@@ -427,30 +493,41 @@ pub fn find_gradle_build_root(
     fallback
 }
 
-pub fn gradle_parallel_property(text: str) -> str {
+pub fn gradle_parallel_property(text_in: str) -> str {
     let state = "absent"
-    let lines = text.replace("\\\n", "").split("\n")
+    let cleaned = gc_strip_bom(text_in)
+        .replace("\\\r\n", "")
+        .replace("\\\n", "")
+    let lines = cleaned.split("\n")
     for raw in lines {
-        let trimmed = raw.trim().clone()
-        if trimmed.starts_with("org.gradle.parallel") || trimmed.starts_with("systemProp.org.gradle.parallel") {
-            let is_system = trimmed.starts_with("systemProp.")
-            let rest = if is_system { trimmed[11..].clone() } else { trimmed.clone() }
-            let body = rest[19..].clone() // after "org.gradle.parallel"
-            let b0 = if body.len() > 0 { body.byte(0) } else { 0 }
-            // accept end, whitespace, ':' or '='
-            if body.len() == 0 || b0 == 32 || b0 == 9 || b0 == 58 || b0 == 61 {
-                let mut_value = body.trim().clone()
-                if mut_value.starts_with(":") || mut_value.starts_with("=") {
-                    mut_value = mut_value[1..].trim().clone()
-                }
-                let lower = ascii_lower(mut_value)
-                if lower == "true" {
-                    state = "enabled"
-                } else if lower == "false" {
-                    state = "disabled"
-                } else {
-                    state = "unknown"
-                }
+        let raw_trimmed = raw.trim().clone()
+        let trimmed = if raw_trimmed.starts_with("systemProp.org.gradle.parallel") {
+            raw_trimmed[11..].clone()
+        } else {
+            raw_trimmed
+        }
+        if !trimmed.starts_with("org.gradle.parallel") {
+            continue
+        }
+        let key_len: u64 = 19
+        if trimmed.len() < key_len {
+            continue
+        }
+        let body = trimmed[key_len..].clone() // after "org.gradle.parallel"
+        let b0 = if body.len() > 0 { body.byte(0) } else { 0 }
+        // accept end, whitespace, ':' or '='
+        if body.len() == 0 || b0 == 32 || b0 == 9 || b0 == 58 || b0 == 61 {
+            let mut_value = body.trim().clone()
+            if mut_value.starts_with(":") || mut_value.starts_with("=") {
+                mut_value = mut_value[1..].trim().clone()
+            }
+            let lower = ascii_lower(mut_value)
+            if lower == "true" {
+                state = "enabled"
+            } else if lower == "false" {
+                state = "disabled"
+            } else {
+                state = "unknown"
             }
         }
     }

@@ -38,6 +38,15 @@ test "missing dependency cache accepts built-in or manual cache coverage" {
     assert check_missing_dependency_cache(global_only).len() == 0
 }
 
+test "missing dependency cache skips python -m twine publication steps" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non:\n  push:\n    branches: [main]\n    tags: [v*]\n  pull_request:\njobs:\n  checks:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: oven-sh/setup-bun@v2\n      - run: bun install --frozen-lockfile\n      - run: python -m twine upload dist/*\n",
+    )?
+    assert check_missing_dependency_cache(w).len() == 0
+}
+
 test "missing dependency cache skips release-like workflows and jobs" {
     let release = parse_workflow(
         "wf.yml",

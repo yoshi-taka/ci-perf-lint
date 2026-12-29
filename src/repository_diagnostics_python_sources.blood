@@ -47,6 +47,36 @@ fn rds_parallel_value(value: str, supports_auto: bool) -> bool {
     true
 }
 
+fn rds_is_ws_byte(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn rds_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn rds_assignment_word(word: str) -> bool {
+    if word.len() == 0 {
+        return false
+    }
+    let first = word.byte(0)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95) {
+        return false
+    }
+    let i: u64 = 1
+    while i < word.len() {
+        let b = word.byte(i)
+        if b == 61 {
+            return true
+        }
+        if !rds_is_word_byte(b) {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
 fn rds_config_enables_parallel(scan: RepositoryScanContext, supports_auto: bool) -> bool {
     for file_name in ["mypy.ini", ".mypy.ini", "pyproject.toml", "setup.cfg"] {
         if !rds_has_file(scan, file_name) {
@@ -55,48 +85,62 @@ fn rds_config_enables_parallel(scan: RepositoryScanContext, supports_auto: bool)
         let text = rds_cached(scan, file_name) ?? ""
         let in_mypy = false
         let has_mypy = false
-        for line in text.split("\n") {
-            let trimmed = line.trim().clone()
-            if trimmed.starts_with("[") && trimmed.contains("]") {
-                let close = trimmed.find("]") ?? trimmed.len()
-                let section = trimmed[1..close].trim().clone()
-                in_mypy = section == "mypy" || section == "tool.mypy"
-                if in_mypy {
-                    has_mypy = true
-                }
+        for raw_line in text.split("\n") {
+            let line = raw_line.replace("\r", "").clone()
+            let mut_i: u64 = 0
+            while mut_i < line.len() && rds_is_ws_byte(line.byte(mut_i)) {
+                mut_i += 1
             }
-            if in_mypy {
-                let lower = ascii_lower(trimmed)
-                if lower.starts_with("num_workers") {
-                    let eq = lower.find("=") ?? lower.len()
-                    if eq < lower.len() {
-                        let raw = trimmed[eq + 1..].trim().clone()
-                        let raw = if raw.starts_with("\"") || raw.starts_with("'") {
-                            raw[1..].clone()
-                        } else {
-                            raw
-                        };
-                        let end = {
-                            let mut_end = 0
-                            while mut_end < raw.len() {
-                                let b = raw.byte(mut_end)
-                                if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
-                                    || b == 95
-                                {
-                                    mut_end += 1
-                                } else {
-                                    break
-                                }
-                            }
-                            mut_end
-                        };
-                        let value = raw[..end].clone()
-                        if value.len() > 0 {
-                            return rds_parallel_value(value, supports_auto)
-                        }
+            if mut_i < line.len() && line.byte(mut_i) == 91 {
+                let close_rel = line[mut_i + 1..].find("]") ?? line.len()
+                if close_rel > 0 && mut_i + 1 + close_rel < line.len() + 1 {
+                    let section = line[mut_i + 1..mut_i + 1 + close_rel].clone()
+                    in_mypy = section == "mypy" || section == "tool.mypy"
+                    if in_mypy {
+                        has_mypy = true
                     }
                 }
             }
+            if !in_mypy {
+                continue
+            }
+            let mut_j: u64 = 0
+            while mut_j < line.len() && rds_is_ws_byte(line.byte(mut_j)) {
+                mut_j += 1
+            }
+            if !starts_with_at(line, mut_j, "num_workers") {
+                continue
+            }
+            mut_j += 11
+            while mut_j < line.len() && rds_is_ws_byte(line.byte(mut_j)) {
+                mut_j += 1
+            }
+            if mut_j >= line.len() || line.byte(mut_j) != 61 {
+                continue
+            }
+            mut_j += 1
+            while mut_j < line.len() && rds_is_ws_byte(line.byte(mut_j)) {
+                mut_j += 1
+            }
+            if mut_j < line.len() && (line.byte(mut_j) == 34 || line.byte(mut_j) == 39) {
+                mut_j += 1
+            }
+            let start = mut_j
+            if starts_with_at(line, mut_j, "auto") {
+                mut_j += 4
+            } else {
+                while mut_j < line.len() && line.byte(mut_j) >= 48 && line.byte(mut_j) <= 57 {
+                    mut_j += 1
+                }
+            }
+            if mut_j <= start {
+                continue
+            }
+            if mut_j < line.len() && rds_is_word_byte(line.byte(mut_j)) {
+                continue
+            }
+            let value = line[start..mut_j].clone()
+            return rds_parallel_value(value, supports_auto)
         }
         if has_mypy {
             return false
@@ -105,90 +149,128 @@ fn rds_config_enables_parallel(scan: RepositoryScanContext, supports_auto: bool)
     false
 }
 
-priv fn rds_mypy_untuned_in_segment(
-    segment: str,
+fn rds_yaml_env_string(value: YamlValue) -> str {
+    match value {
+        .Str(s) => s.clone(),
+        .Bool(b) => if b { "true" } else { "false" },
+        .Int(i) => "${i}",
+        .Float(f) => "${f}",
+        .Null => "null",
+        .Seq(_) => "[object Array]",
+        .Map(_) => "[object Object]"
+    }
+}
+
+fn rds_mypy_value_options() -> Vec<str> {
+    [
+        "--num-workers",
+        "-n",
+        "--follow-imports",
+        "--cache-dir",
+        "--exclude",
+        "--module",
+        "-m",
+        "--package",
+        "--python-executable",
+        "--python-version",
+        "--custom-typeshed-dir",
+        "--config-file",
+        "--junit-xml",
+        "--txt-report",
+        "--html-report",
+        "--linecount-report",
+        "--json-report",
+    ].to_vec()
+}
+
+priv fn rds_mypy_untuned_in_source(
+    source: str,
+    start_worker_env: Option<str>,
     supports_auto: bool,
     configured: bool,
-    persisted_env: Option<str>,
-) -> (bool, Option<str>) {
-    let commands = shell_commands(segment)
-    let words = if commands.len() > 0 { commands[0].clone() } else { Vec.new() }
-    if words.len() == 0 {
-        return (false, persisted_env.clone())
-    }
-    let mut_inline: Option<str> = .None
-    let mut_index: u64 = 0
-    if words[0] == "env" {
-        mut_index = 1
-    }
-    while mut_index < words.len() && words[mut_index].contains("=")
-        && !words[mut_index].starts_with("-")
-    {
-        let token = words[mut_index].clone()
-        let eq = token.find("=") ?? token.len()
-        if token[..eq] == "MYPY_NUM_WORKERS" {
-            mut_inline = .Some(token[eq + 1..].clone())
+) -> bool {
+    let worker_env = start_worker_env.clone()
+    for command in shell_command_segments(source) {
+        let bindings = declared_shell_environment_values(command)
+        let names = declared_shell_environment_names(command)
+        let inline_workers: Option<str> = if bindings.contains("MYPY_NUM_WORKERS") {
+            .Some(bindings.get("MYPY_NUM_WORKERS") ?? "")
+        } else if names.contains("MYPY_NUM_WORKERS") {
+            .Some("$$__unknown_environment__")
+        } else {
+            .None
         }
-        mut_index += 1
-    }
-    // export/readonly assignments update persisted env.
-    if words[0] == "export" || words[0] == "readonly"
-        || (mut_index == words.len() && words.len() > 0 && words[0].contains("="))
-    {
-        let mut_next = persisted_env.clone()
-        for token in words {
-            if token.starts_with("MYPY_NUM_WORKERS=") {
-                let eq = token.find("=") ?? token.len()
-                mut_next = .Some(token[eq + 1..].clone())
+        let commands = shell_commands(command)
+        let raw = if commands.len() > 0 { commands[0].clone() } else { Vec.new() }
+        let first = if raw.len() > 0 { raw[0].clone() } else { "" }
+        let all_assignments = {
+            let all = true
+            for word in raw.clone() {
+                if !rds_assignment_word(word) {
+                    all = false
+                }
+            }
+            all
+        }
+        if first == "export" || first == "readonly" || all_assignments {
+            match inline_workers.clone() {
+                .Some(v) => { worker_env = .Some(v) }
+                .None => {}
             }
         }
-        return (false, mut_next)
-    }
-    if mut_index >= words.len() {
-        return (false, persisted_env.clone())
-    }
-    let tool = words[mut_index].clone()
-    if tool != "mypy" {
-        return (false, persisted_env.clone())
-    }
-    let args = words[mut_index + 1..].to_vec()
-    let flag_value: Option<str> = .None
-    let mut_i: u64 = 0
-    while mut_i < args.len() {
-        let arg = args[mut_i].clone()
-        if arg == "--help" || arg == "-h" || arg == "--version" || arg == "-V" {
-            return (false, persisted_env.clone())
-        }
-        if arg == "--num-workers" || arg == "-n" {
-            if mut_i + 1 < args.len() {
-                flag_value = .Some(args[mut_i + 1].clone())
-                mut_i += 2
+        let untuned = for words in tool_invocations(command) {
+            if words.len() == 0 || words[0] != "mypy" {
                 continue
             }
-        }
-        if arg.starts_with("--num-workers=") {
-            flag_value = .Some(arg["--num-workers=".len()..].clone())
-        } else if arg.starts_with("-n=") {
-            flag_value = .Some(arg[3..].clone())
-        }
-        mut_i += 1
-    }
-    let value_opt: Option<str> = match flag_value {
-        .Some(v) => .Some(v),
-        .None => match mut_inline {
-            .Some(v) => .Some(v),
-            .None => persisted_env.clone()
-        }
-    }
-    match value_opt {
-        .Some(v) => {
-            if v.contains("$") || v.contains("`") {
-                return (false, persisted_env.clone())
+            let flags = invocation_options(words, rds_mypy_value_options())
+            let skip = false
+            let flag_found = false
+            let flag_value: Option<str> = .None
+            for option in flags {
+                if option.name == "--help" || option.name == "-h" || option.name == "--version"
+                    || option.name == "-V"
+                {
+                    skip = true
+                }
+                if option.name == "--num-workers" || option.name == "-n" {
+                    flag_found = true
+                    flag_value = option.value.clone()
+                }
             }
-            return (!rds_parallel_value(v, supports_auto), persisted_env.clone())
+            if skip {
+                continue
+            }
+            let value_opt: Option<str> = if flag_found {
+                flag_value
+            } else {
+                match inline_workers.clone() {
+                    .Some(v) => .Some(v)
+                    .None => worker_env.clone()
+                }
+            }
+            match value_opt {
+                .Some(v) => {
+                    if v.contains("$") || v.contains("`")
+                        || v.contains("__shell_substitution__")
+                    {
+                        continue
+                    }
+                    if !rds_parallel_value(v, supports_auto) {
+                        break true
+                    }
+                }
+                .None => {
+                    if !configured {
+                        break true
+                    }
+                }
+            }
+        } else { false }
+        if untuned {
+            return true
         }
-        .None => (!configured, persisted_env.clone())
     }
+    false
 }
 
 pub fn collect_prefer_mypy_num_workers_repository(
@@ -237,24 +319,34 @@ pub fn collect_prefer_mypy_num_workers_repository(
         "docs/rules/prefer-mypy-num-workers.md",
     )
     for workflow in workflows {
-        for job in workflow.jobs.clone() {
-            let persisted_env: Option<str> = .None
-            for step in job.steps.clone() {
+        for job in workflow.jobs {
+            let persisted: Map<str, str> = Map.new()
+            for step in job.steps {
                 let run = step.run ?? ""
-                if run.len() == 0 {
-                    continue
+                let effective = workflow_step_env(workflow, job, step)
+                let persisted_worker: Option<str> = if persisted.contains("MYPY_NUM_WORKERS") {
+                    .Some(persisted.get("MYPY_NUM_WORKERS") ?? "")
+                } else {
+                    .None
                 }
-                let untuned = for segment in shell_command_segments(run) {
-                    let res = rds_mypy_untuned_in_segment(
-                        segment,
+                let start_worker: Option<str> = match effective.lookup("MYPY_NUM_WORKERS") {
+                    .Some(value) => Option<str>.Some(rds_yaml_env_string(value)),
+                    .None => persisted_worker
+                }
+                let untuned = for source in shell_execution_texts(run, 0) {
+                    if rds_mypy_untuned_in_source(
+                        source,
+                        start_worker,
                         supports_auto,
                         configured,
-                        persisted_env,
-                    )
-                    if res.0 {
+                    ) {
                         break true
                     }
                 } else { false }
+                let updates = github_environment_values(run)
+                updates.for_each { name, value =>
+                    let _ = persisted.insert(name.clone(), value.clone())
+                }
                 if !untuned {
                     continue
                 }
@@ -648,7 +740,7 @@ pub fn collect_python_top_level_heavy_client_init_repository_with_cache(
     findings
 }
 
-fn rds_pyramid_unwanted_dirs(scan: RepositoryScanContext, target_rel: str) -> Vec<str> {
+fn rds_pyramid_unwanted_dirs(scan: RepositoryScanContext, target_rel: str) -> Vec<str> needs { std.sys.Fs } {
     let unwanted = "tests|test|scripts|batch|jobs|tasks|cron|migrations|alembic|frontend|client|assets|static|dist|build|node_modules|docs|examples|fixtures|__fixtures__"
         .split("|")
     let out: Vec<str> = Vec.new()
@@ -660,6 +752,17 @@ fn rds_pyramid_unwanted_dirs(scan: RepositoryScanContext, target_rel: str) -> Ve
             cut -= 1
         }
         target_rel[..cut].clone()
+    }
+    // An empty tests/ or docs/ directory has no entry in the file inventory.
+    let root = std.sys.Fs.resolve(scan.repo_root) ?? ""
+    let target = std.sys.Fs.resolve(scan.resolve(normalized_target)) ?? ""
+    if root.len() > 0 && (target == root || target.starts_with("$root/")) {
+        let entries = std.sys.Fs.list(target) ?? Vec.new()
+        for entry in entries {
+            if entry.kind == .Dir && unwanted.contains(entry.name.clone()) {
+                out.push(entry.name.clone())
+            }
+        }
     }
     for path in scan.cached_paths() {
         let rest = if normalized_target.len() == 0 {

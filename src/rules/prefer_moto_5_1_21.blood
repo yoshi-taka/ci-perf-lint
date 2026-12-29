@@ -10,7 +10,7 @@ fn moto_image_version(image: str) -> Option<str> {
     } else if image.starts_with("docker.io/motoserver/moto:") {
         rest = image[26..].clone()
     } else if image.starts_with("ghcr.io/getmoto/motoserver:") {
-        rest = image[28..].clone()
+        rest = image[27..].clone()
     } else {
         return .None
     }

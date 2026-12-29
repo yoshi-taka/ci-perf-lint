@@ -6,6 +6,21 @@ fn dbio_workflow(jobs: str) -> WorkflowDocument fails { WorkflowParseError } {
     parse_workflow("wf.yml", "", "on: push\njobs:\n$jobs")?
 }
 
+fn dbio_scan_ctx(files: Vec<(str, str)>) -> RuleContext {
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    for pair in files {
+        let _ = scan.known_paths.insert(pair.0.clone())
+        let _ = scan.text_cache.insert(pair.0.clone(), pair.1.clone())
+    }
+    ctx.scan_context = .Some(scan.clone())
+    ctx
+}
+
+fn dbio_compose_check(wf: WorkflowDocument, files: Vec<(str, str)>) -> Vec<Diagnostic> {
+    check_db_io_reduce_with_context(wf, dbio_scan_ctx(files))
+}
+
 test "db-io-reduce flags unoptimized service containers" {
     let w = dbio_workflow(
         "  test:\n    runs-on: ubuntu-latest\n    services:\n      postgres:\n        image: postgres:17\n        env:\n          POSTGRES_PASSWORD: postgres\n    steps:\n      - run: npm test\n",
@@ -88,4 +103,81 @@ test "db-io-reduce compose text hint fallback" {
         "  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker compose up -d web\n",
     )?
     assert check_db_io_reduce(ignored).len() == 0
+}
+
+test "db-io-reduce compose resolves -f through working-directory" {
+    let wf = dbio_workflow(
+        "  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker compose -f db.yml up -d\n        working-directory: infra\n",
+    )?
+    let findings = dbio_compose_check(
+        wf,
+        [("infra/db.yml", "services:\n  mongo:\n    image: mongo:8\n")],
+    )
+    assert findings.len() == 1
+    assert findings[0].message.contains("MongoDB")
+    assert findings[0].message.contains("mongo")
+    assert findings[0].suggestion.contains("infra/db.yml")
+    assert findings[0].suggestion.contains("tmpfs: /data/db")
+}
+
+test "db-io-reduce compose ignores extends on an unrelated service but keeps db hints" {
+    let unrelated = dbio_workflow(
+        "  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker compose up -d postgres\n",
+    )?
+    assert dbio_compose_check(
+        unrelated,
+        [
+            (
+                "compose.yml",
+                "services:\n  db:\n    image: postgres:17\n    tmpfs:\n      - /var/lib/postgresql/data\n  app:\n    extends: base\n",
+            ),
+        ],
+    ).len() == 0
+
+    let unresolved_db = dbio_workflow(
+        "  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker compose up -d postgres\n",
+    )?
+    let hint = dbio_compose_check(
+        unresolved_db,
+        [(
+            "compose.yml",
+            "services:\n  db:\n    image: postgres:17\n    extends: base\n  app:\n    image: node:22\n",
+        )],
+    )
+    assert hint.len() == 1
+    assert hint[0].message.contains("docker compose")
+    assert hint[0].score == 40
+}
+
+test "db-io-reduce compose merges override files" {
+    let wf = dbio_workflow(
+        "  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker compose -f compose.yml -f override.yml up -d\n",
+    )?
+    let findings = dbio_compose_check(
+        wf,
+        [
+            ("compose.yml", "services:\n  db:\n    image: postgres:17\n"),
+            (
+                "override.yml",
+                "services:\n  db:\n    tmpfs:\n      - /var/lib/postgresql/data\n",
+            ),
+        ],
+    )
+    assert findings.len() == 0
+}
+
+test "db-io-reduce compose reads step COMPOSE_FILE" {
+    let wf = dbio_workflow(
+        "  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker compose up -d\n        env:\n          COMPOSE_FILE: docker-compose.ci.yml\n",
+    )?
+    let findings = dbio_compose_check(
+        wf,
+        [(
+            "docker-compose.ci.yml",
+            "services:\n  db:\n    image: mysql:8\n    environment:\n      MYSQL_ALLOW_EMPTY_PASSWORD: \"yes\"\n",
+        )],
+    )
+    assert findings.len() == 1
+    assert findings[0].message.contains("MySQL")
+    assert findings[0].suggestion.contains("docker-compose.ci.yml")
 }

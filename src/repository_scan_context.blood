@@ -61,6 +61,9 @@ pub struct RepositoryScanContext {
     pub python_project_dirs: Option<Vec<str>>
     pub python_workspace_warnings: Vec<AnalysisWarning>
     pub python_escaped_paths: Set<str>
+    /// Existing paths whose real path is not the repository-owned path (symlinks
+    /// or paths reached through linked directories). Rules must not read them.
+    pub unowned_paths: Set<str>
     pub python_config_warnings: Vec<AnalysisWarning>
     /// Root package.json dependency name -> declared spec.
     pub package_dep_specs: Map<str, str>
@@ -134,6 +137,7 @@ pub fn RepositoryScanContext.new(repo_root: str) -> RepositoryScanContext {
         python_project_dirs: .None,
         python_workspace_warnings: Vec.new(),
         python_escaped_paths: Set.new(),
+        unowned_paths: Set.new(),
         python_config_warnings: Vec.new(),
         package_dep_specs: Map.new(),
         package_dep_specs_ready: false,
@@ -247,7 +251,7 @@ pub fn parse_package_json_strict_object(text: str) -> (Option<YamlValue>, Option
             if trimmed == "null" {
                 return ( .None, .Some("Expected a JSON object while collecting repository signals.") )
             }
-            let detail = if trimmed.len() == 0 || trimmed == "[" {
+            let detail = if trimmed.len() == 0 || trimmed == "[" || trimmed.ends_with(":") {
                 "JSON Parse error: Unexpected EOF"
             } else if trimmed.starts_with("{") {
                 "JSON Parse error: Expected '}'"
@@ -421,7 +425,7 @@ fn rsc_git_file_list(
 }
 
 fn rsc_walk_fs_inventory(scan: RepositoryScanContext) -> Vec<str> needs { std.sys.Fs } {
-    let opts = walk.Options.new([scan.repo_root.clone()])
+    let opts = walk.Options.from_strs([scan.repo_root.clone()])
     opts.hidden = true
     opts.sorted = false
     opts.enter_git = false
@@ -431,10 +435,11 @@ fn rsc_walk_fs_inventory(scan: RepositoryScanContext) -> Vec<str> needs { std.sy
     loop {
         match w.next() {
             .Some(entry) => {
-                if entry.kind is std.sys.FileKind.File
-                    && !rsc_path_has_ignored_dir(entry.rel)
-                {
-                    files.push(entry.rel.clone())
+                if entry.kind is std.sys.FileKind.File {
+                    let rel = entry.rel.to_str() ?? { continue }
+                    if !rsc_path_has_ignored_dir(rel) {
+                        files.push(rel)
+                    }
                 }
             }
             .None => break
@@ -504,12 +509,12 @@ fn rsc_walk_shallow(
     abs: str,
     prefix: str,
 ) -> (Vec<str>, Vec<RscWalkTask>) needs { std.sys.Fs } {
-    let opts = walk.Options.new([abs.clone()])
+    let opts = walk.Options.from_strs([abs.clone()])
     opts.hidden = true
     opts.sorted = false
     opts.enter_git = false
     opts.gitignore = walk.GitIgnorePolicy.RepoOnly
-    opts.max_depth = 1
+    opts.max_depth = .Some(1)
     let w = walk.Walk.new(opts)
     let files: Vec<str> = Vec.new()
     let children: Vec<RscWalkTask> = Vec.new()
@@ -517,15 +522,18 @@ fn rsc_walk_shallow(
         match w.next() {
             .Some(entry) => {
                 if entry.kind is std.sys.FileKind.Dir {
-                    if !rsc_is_ignored_dir(entry.name) {
-                        let child_prefix = rsc_walk_join_rel(prefix, entry.name)
+                    let name = entry.name.to_str() ?? { continue }
+                    if !rsc_is_ignored_dir(name) {
+                        let child_prefix = rsc_walk_join_rel(prefix, name)
+                        let path = entry.path.to_str() ?? { continue }
                         children.push(RscWalkTask {
-                            abs: entry.path.clone(),
+                            abs: path,
                             prefix: child_prefix,
                         })
                     }
                 } else if entry.kind is std.sys.FileKind.File {
-                    let full = rsc_walk_join_rel(prefix, entry.rel)
+                    let rel = entry.rel.to_str() ?? { continue }
+                    let full = rsc_walk_join_rel(prefix, rel)
                     if !rsc_path_has_ignored_dir(full) {
                         files.push(full)
                     }
@@ -542,7 +550,7 @@ fn rsc_walk_subtree(
     prefix: str,
     mut out: Vec<str>,
 ) needs { std.sys.Fs } {
-    let opts = walk.Options.new([abs.clone()])
+    let opts = walk.Options.from_strs([abs.clone()])
     opts.hidden = true
     opts.sorted = false
     opts.enter_git = false
@@ -552,7 +560,8 @@ fn rsc_walk_subtree(
         match w.next() {
             .Some(entry) => {
                 if entry.kind is std.sys.FileKind.File {
-                    let full = rsc_walk_join_rel(prefix, entry.rel)
+                    let rel = entry.rel.to_str() ?? { continue }
+                    let full = rsc_walk_join_rel(prefix, rel)
                     if !rsc_path_has_ignored_dir(full) {
                         out.push(full)
                     }
@@ -1286,6 +1295,11 @@ fn ws_scan_read(scan: RepositoryScanContext, relative: str) -> Option<str> needs
         .Some(text) => return .Some(text),
         .None => {}
     }
+    let canonical_root = std.sys.Fs.resolve(scan.repo_root) ?? scan.repo_root.clone()
+    let (exists, owned) = rsc_path_ownership(scan, relative, canonical_root)
+    if exists && !owned {
+        return .None
+    }
     let res_opt: Option<str> = try { .Some(std.sys.Fs.read_text(scan.resolve(relative))?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
     res_opt
 }
@@ -1298,28 +1312,205 @@ fn ws_python_join(dir: str, name: str) -> str {
     }
 }
 
+fn rsc_canonical_join(root: str, relative: str) -> str {
+    if relative == "." || relative.len() == 0 {
+        return root.clone()
+    }
+    if root.ends_with("/") {
+        return "${root}${relative}"
+    }
+    "${root}/${relative}"
+}
+
+fn rsc_path_ownership(
+    scan: RepositoryScanContext,
+    relative: str,
+    canonical_root: str,
+) -> (bool, bool) needs { std.sys.Fs } {
+    let abs = scan.resolve(relative)
+    let stat_res = try std.sys.Fs.stat(abs)
+    let exists = match stat_res {
+        .Ok(_) => true,
+        .Err(_) => false
+    }
+    if !exists {
+        return (false, false)
+    }
+    let resolved = std.sys.Fs.resolve(abs) ?? ""
+    let expected = rsc_canonical_join(canonical_root, relative)
+    (true, resolved.len() > 0 && resolved == expected)
+}
+
+fn rsc_dir_path_ignored(path: str) -> bool {
+    for part in path.split("/") {
+        if rsc_is_ignored_dir(part.trim().clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn rsc_add_candidate_dir(mut dirs: Set<str>, dir: str) {
+    let mut_dir = dir.trim().clone()
+    if mut_dir.len() == 0 {
+        mut_dir = "."
+    }
+    while mut_dir != "." && !dirs.contains(mut_dir.clone()) {
+        let _ = dirs.insert(mut_dir.clone())
+        if !mut_dir.contains("/") {
+            break
+        }
+        let slash = mut_dir.rfind("/") ?? mut_dir.len()
+        if slash >= mut_dir.len() {
+            break
+        }
+        mut_dir = mut_dir[..slash].clone()
+    }
+    let _ = dirs.insert(".")
+}
+
+fn rsc_is_python_config_candidate(path: str) -> bool {
+    let slash = path.rfind("/") ?? path.len()
+    let base = if slash < path.len() {
+        path[slash + 1..]
+    } else {
+        path
+    }
+    if base == "setup.py" || base == ".pdm.toml" {
+        return true
+    }
+    for candidate in pws_all_config_file_names() {
+        if base == candidate {
+            return true
+        }
+    }
+    false
+}
+
+fn rsc_is_cargo_manifest_candidate(path: str) -> bool {
+    path == "Cargo.toml" || path.ends_with("/Cargo.toml")
+}
+
+fn rsc_candidate_parent_dir(path: str) -> str {
+    let slash = path.rfind("/") ?? path.len()
+    if slash < path.len() {
+        path[..slash].clone()
+    } else {
+        "."
+    }
+}
+
+fn rsc_add_config_dirs(mut dirs: Set<str>, path: str) {
+    if rsc_is_python_config_candidate(path) {
+        rsc_add_candidate_dir(mut dirs, rsc_candidate_parent_dir(path))
+    } else if rsc_is_cargo_manifest_candidate(path) {
+        let parent = rsc_candidate_parent_dir(path)
+        rsc_add_candidate_dir(mut dirs, parent)
+        let _ = dirs.insert(if parent == "." { ".config" } else { "${parent}/.config" })
+    }
+}
+
+fn rsc_collect_unowned_paths(mut scan: RepositoryScanContext, canonical_root: str) needs { std.sys.Fs } {
+    let dirs: Set<str> = Set.new()
+    match scan.python_project_dirs.clone() {
+        .Some(values) => {
+            for dir in values {
+                rsc_add_candidate_dir(mut dirs, dir)
+            }
+        }
+        .None => {}
+    }
+    scan.known_paths.for_each { path =>
+        rsc_add_config_dirs(mut dirs, path)
+    }
+    for path in scan.inventory_files {
+        if !scan.known_paths.contains(path.clone()) { rsc_add_config_dirs(mut dirs, path) }
+    }
+    let ordered: Vec<str> = Vec.new()
+    dirs.for_each { dir => ordered.push(dir.clone()) }
+    ordered.sort()
+    for dir in ordered {
+        if dir != "." && rsc_dir_path_ignored(dir) {
+            continue
+        }
+        let abs_dir = scan.resolve(dir)
+        if dir != "." {
+            let (exists, owned) = rsc_path_ownership(scan, dir, canonical_root)
+            if exists && !owned {
+                let _ = scan.unowned_paths.insert(dir.clone())
+                continue
+            }
+        }
+        let entries = std.sys.Fs.list(abs_dir) ?? { continue }
+        for entry in entries {
+            if entry.kind != .Symlink {
+                continue
+            }
+            let relative = if dir == "." || dir.len() == 0 {
+                entry.name.clone()
+            } else {
+                "${dir}/${entry.name}".clone()
+            }
+            if entry.name == "nextest.toml" {
+                if dir == "." || dir.len() == 0 || dir == ".config" || dir.ends_with("/.config") {
+                    let _ = scan.unowned_paths.insert(relative)
+                    continue
+                }
+            }
+            let (exists, owned) = rsc_path_ownership(scan, relative, canonical_root)
+            if exists && !owned {
+                let _ = scan.unowned_paths.insert(relative)
+            }
+        }
+    }
+}
+
 fn ws_prepare_python_config_cache(
     move scan: RepositoryScanContext,
 ) -> RepositoryScanContext needs { std.sys.Fs } {
+    let real_root = std.sys.Fs.resolve(scan.repo_root) ?? scan.repo_root.clone()
+    rsc_collect_unowned_paths(mut scan, real_root)
     let dirs_opt = scan.python_project_dirs.clone()
     let dirs = match dirs_opt {
         .Some(values) => values.clone(),
         .None => ["."].to_vec()
     }
-    let real_root = std.sys.Fs.resolve(scan.repo_root) ?? scan.repo_root.clone()
     for dir in dirs {
         for name in pws_all_config_file_names() {
             let relative = ws_python_join(dir, name)
             let abs = scan.resolve(relative)
-            let exists = {
+            let stat_exists = {
                 let res = try std.sys.Fs.stat(abs)
                 match res {
                     .Ok(_) => true,
-                    .Err(_) => scan.cached_has(relative) || scan.cached_text(relative).is_some()
+                    .Err(_) => false
                 }
             }
+            let exists = stat_exists || scan.cached_has(relative)
+                || scan.cached_text(relative).is_some()
             if !exists {
                 continue
+            }
+            if stat_exists {
+                let (_, owned) = rsc_path_ownership(scan, relative, real_root)
+                if !owned {
+                    let _ = scan.unowned_paths.insert(relative.clone())
+                    if dir != "." {
+                        let resolved = std.sys.Fs.resolve(abs) ?? ""
+                        if resolved.len() > 0 {
+                            let rel_check = std.path.relative(real_root, resolved)
+                            if ws_path_outside(real_root, rel_check) {
+                                let _ = scan.python_escaped_paths.insert(relative.clone())
+                                scan.python_config_warnings.push(AnalysisWarning.new(
+                                    .ScanWarning,
+                                    relative,
+                                    "Python configuration outside the repository was skipped.",
+                                ))
+                            }
+                        }
+                    }
+                    continue
+                }
             }
             if dir != "." {
                 let resolved = std.sys.Fs.resolve(abs) ?? ""
@@ -1567,10 +1758,7 @@ pub fn RepositoryScanContext.cached_text(
     scan: RepositoryScanContext,
     relative: str,
 ) -> Option<str> {
-    match scan.cached_text_view(relative) {
-        .Some(v) => .Some(v.to_owned()),
-        .None => .None
-    }
+    scan.cached_text_view(relative).cloned()
 }
 
 fn rsc_text_basename(path: str) -> str {
@@ -1622,6 +1810,8 @@ fn rsc_text_preload_candidate(rel: str, base: str) -> bool {
         || base == "vercel.json" || base == "wrangler.toml"
         || base == "docker-compose.yml" || base == "docker-compose.yaml"
         || base == "compose.yml" || base == "compose.yaml"
+        || ((base.starts_with("compose.") || base.starts_with("docker-compose."))
+            && (base.ends_with(".yml") || base.ends_with(".yaml")))
         || base.ends_with(".sh") || base.ends_with(".bash")
         || base == "amplify.yml" || base == "amplify.yaml"
         || rel == ".circleci/config.yml" || rel == ".circleci/config.yaml"
@@ -1664,6 +1854,9 @@ fn rsc_text_preload_candidate(rel: str, base: str) -> bool {
         || base == "playwright.config.js" || base == "playwright.config.ts"
         || base == "playwright.config.mjs" || base == "playwright.config.mts"
         || base == "pytest.ini" || base == "setup.cfg" || base == "tox.ini"
+        || base == "mypy.ini" || base == ".mypy.ini"
+        || base == "bunfig.toml" || base == ".yarnrc"
+        || (rel.starts_with(".buildkite/") && (base.ends_with(".yml") || base.ends_with(".yaml")))
         || base == "nextest.toml" || base == ".npmrc" || base == ".yarnrc.yml" || base == ".yarnrc.yaml"
         || ((base == "config" || base == "config.toml")
             && (rel.starts_with(".cargo/") || rel.contains("/.cargo/")))
@@ -1841,10 +2034,7 @@ pub fn RepositoryScanContext.lazy_text_read_cached(
     mut cache: RepositoryTextCache,
     relative: str,
 ) -> Option<str> needs { std.sys.Fs } {
-    match scan.lazy_text_read_cached_view(mut cache, relative) {
-        .Some(text) => .Some(text.to_owned()),
-        .None => .None
-    }
+    scan.lazy_text_read_cached_view(mut cache, relative).cloned()
 }
 
 struct RscFilteredRead {

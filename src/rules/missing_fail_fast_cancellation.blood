@@ -363,6 +363,7 @@ pub fn check_missing_fail_fast_cancellation(workflow: WorkflowDocument) -> Vec<D
     }
     let plural_gates = gate_hits.len() > 1
     let gate_word = if plural_gates { "jobs" } else { "job" }
+    let gate_noun = if plural_gates { "gates" } else { "gate" }
     let fail_word = if plural_gates { "fail" } else { "fails" }
     let them = if plural_gates { "them" } else { "it" }
     let details = LegacyWorkflowDiagnosticDetails.new(
@@ -370,7 +371,7 @@ pub fn check_missing_fail_fast_cancellation(workflow: WorkflowDocument) -> Vec<D
         "Once a gate has failed, the run's verdict cannot change, yet lanes that do not need it keep occupying runners until they finish — capacity that other queued pull requests are waiting for. Cancelling preserves the verdict at a fraction of the burn. The tradeoff is real: cancelled lanes lose their partial failure signal, so a team that reads every lane's failures in one pass may prefer to keep them running.",
         "Consider a small job with a needs-and-failure condition on the early gate that cancels the run on pull_request events, or accept the extra runner cost deliberately when reading all lanes' failures at once matters. Keep branch-protection required checks reporting from the pull_request runs.",
         "Compare runner minutes of failed runs and the queue wait of other pull requests before and after adding the cancellation job. Confirm required checks still complete on pull_request runs.",
-        "Review ${workflow.relative_path}: the gate $gate_word $gate_names can fail while heavy lanes keep running. If capacity matters more than complete failure signal, add a needs-and-failure cancellation job for the gate; otherwise document the deliberate choice.",
+        "Review ${workflow.relative_path}: the gate $gate_word $gate_names can fail while heavy lanes keep running. If capacity matters more than complete failure signal, add a needs-and-failure cancellation job for the $gate_noun; otherwise document the deliberate choice.",
         38,
     )
     let findings = Vec.new()

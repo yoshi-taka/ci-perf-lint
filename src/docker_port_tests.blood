@@ -1,0 +1,436 @@
+namespace actions_performance_lint
+
+fn dpt_ctx(files: Vec<(str, str)>) -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.primary_workflow_path = .Some(".github/workflows/docker.yml")
+    let scan = RepositoryScanContext.new(".")
+    for pair in files {
+        let _ = scan.known_paths.insert(pair.0.clone())
+        let _ = scan.text_cache.insert(pair.0.clone(), pair.1.clone())
+    }
+    ctx.scan_context = .Some(scan.clone())
+    ctx
+}
+
+fn dpt_workflow(source: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(".github/workflows/docker.yml", "", source)?
+}
+
+fn dpt_docker_workflow(run: str) -> WorkflowDocument fails { WorkflowParseError } {
+    dpt_workflow(
+        "name: docker\non: push\njobs:\n  image:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          context: .\n      - run: $run\n",
+    )?
+}
+
+test "docker port: package cache cleanup modes and stage inheritance" {
+    let ctx = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM node:22 AS base\nENV npm_config_cache=/cache/npm\nRUN npm ci || rm -rf /cache/npm\n",
+        ),
+    ])
+    let f = rd_docker_package_cache_collect(ctx)
+    assert f.len() == 1
+    assert f[0].rule_id == "dockerfile-npm-install-without-cleanup-or-cache-mount"
+
+    let inherited = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM node:22 AS base\nENV npm_config_cache=/cache/npm\nFROM base\nRUN --mount=type=cache,target=/cache/npm npm ci\n",
+        ),
+    ])
+    assert rd_docker_package_cache_collect(inherited).len() == 0
+
+    let configured = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM node:22 AS base\nRUN npm config set cache /cache/npm\nRUN --mount=type=cache,target=/cache/npm npm ci\n",
+        ),
+    ])
+    assert rd_docker_package_cache_collect(configured).len() == 0
+
+    let same_run = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM node:22 AS base\nRUN npm ci && npm cache clean --force\n",
+        ),
+    ])
+    assert rd_docker_package_cache_collect(same_run).len() == 0
+
+    let failure_cleanup_again = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM node:22 AS base\nENV npm_config_cache=/cache/npm\nRUN npm ci || rm -rf /cache/npm\n",
+        ),
+    ])
+    assert rd_docker_package_cache_collect(failure_cleanup_again).len() == 1
+}
+
+test "docker port: package cache config files and stage inheritance" {
+    let bun = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM node:22 AS base\nRUN --mount=type=cache,target=/cache/bun bun ci\n",
+        ),
+        ("bunfig.toml", "[install.cache]\ndir = \"/cache/bun\"\n"),
+    ])
+    assert rd_docker_package_cache_collect(bun).len() == 0
+
+    let yarn = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM node:22 AS base\nRUN --mount=type=cache,target=/cache/yarn yarn install\n",
+        ),
+        (".yarnrc", "cache-folder \"/cache/yarn\"\n"),
+    ])
+    assert rd_docker_package_cache_collect(yarn).len() == 0
+
+    let pnpm = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM node:22 AS base\nRUN --mount=type=cache,target=/store pnpm install\n",
+        ),
+        ("pnpm-workspace.yaml", "storeDir: /store\n"),
+    ])
+    assert rd_docker_package_cache_collect(pnpm).len() == 0
+
+    let virtual_store = dpt_ctx([
+        ("Dockerfile", "FROM node:22 AS base\nRUN pnpm install\n"),
+        ("pnpm-workspace.yaml", "enableGlobalVirtualStore: true\n"),
+    ])
+    assert rd_docker_package_cache_collect(virtual_store).len() == 0
+
+    let reset = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM node:22 AS base\nENV npm_config_cache=/cache/npm\nFROM node:22\nRUN --mount=type=cache,target=/cache/npm npm ci\n",
+        ),
+    ])
+    let reset_findings = rd_docker_package_cache_collect(reset)
+    assert reset_findings.len() == 1
+    assert reset_findings[0].rule_id == "dockerfile-npm-install-without-cleanup-or-cache-mount"
+}
+
+test "docker port: package cache later cleanup evidence is reported" {
+    let ctx = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM node:22 AS base\nENV npm_config_cache=/cache/npm\nRUN npm ci \\\n  --prefer-offline\nRUN echo done\nRUN rm -rf /cache/npm\n",
+        ),
+    ])
+    let f = rd_docker_package_cache_collect(ctx)
+    assert f.len() == 1
+    assert f[0].message.contains("RUN line 3 -> RUN line 6 (/cache/npm)")
+    assert !f[0].message.contains("(/root/.npm)")
+
+    let conditional = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM node:22 AS base\nRUN npm ci\nRUN if true; then rm -rf /root/.npm; fi\n",
+        ),
+    ])
+    let cf = rd_docker_package_cache_collect(conditional)
+    assert cf.len() == 1
+    assert !cf[0].message.contains("Later cleanup")
+}
+
+test "docker port: pip cache parity matches package cache semantics" {
+    let no_cache_env = dpt_ctx([
+        ("Dockerfile", "FROM python:3.12-slim AS base\nENV PIP_NO_CACHE_DIR true\nRUN pip install requests\n"),
+        (".dockerignore", ".git\n"),
+    ])
+    assert collect_dockerfile_pip_install_without_no_cache_or_cache_mount(no_cache_env).len() == 0
+
+    let false_env = dpt_ctx([
+        ("Dockerfile", "FROM python:3.12-slim AS base\nENV PIP_NO_CACHE_DIR=false\nRUN pip install requests\n"),
+    ])
+    assert collect_dockerfile_pip_install_without_no_cache_or_cache_mount(false_env).len() == 0
+
+    let mounted = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM python:3.12-slim AS base\nRUN --mount=type=cache,target=/root/.cache/pip pip install requests\n",
+        ),
+    ])
+    assert collect_dockerfile_pip_install_without_no_cache_or_cache_mount(mounted).len() == 0
+
+    let tmpfs = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM python:3.12-slim AS base\nRUN --mount=type=tmpfs,destination=/root/.cache/pip pip3 install requests\n",
+        ),
+    ])
+    assert collect_dockerfile_pip_install_without_no_cache_or_cache_mount(tmpfs).len() == 0
+
+    let cache_override = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM python:3.12-slim AS base\nRUN pip install --no-cache-dir --cache-dir=/cache/pip requests\n",
+        ),
+    ])
+    let co = collect_dockerfile_pip_install_without_no_cache_or_cache_mount(cache_override)
+    assert co.len() == 1
+    assert co[0].rule_id == "dockerfile-pip-install-without-no-cache-or-cache-mount"
+
+    let conditional = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM python:3.12-slim AS base\nRUN pip install requests || rm -rf /root/.cache/pip\n",
+        ),
+    ])
+    assert collect_dockerfile_pip_install_without_no_cache_or_cache_mount(conditional).len() == 1
+
+    let cleanup = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM python:3.12-slim AS base\nRUN pip install requests\nRUN rm -rf /root/.cache/pip\n",
+        ),
+    ])
+    let cf = collect_dockerfile_pip_install_without_no_cache_or_cache_mount(cleanup)
+    assert cf.len() == 1
+    assert cf[0].message.contains("RUN line 2 -> RUN line 3 (/root/.cache/pip)")
+}
+
+test "docker port: context compose target resolution and dockerignore" {
+    let wf = dpt_workflow(
+        "name: docker\non: push\njobs:\n  image:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker compose build\n",
+    )?
+    let wfs: Vec<WorkflowDocument> = Vec.new()
+    wfs.push(wf.clone())
+    let scan = RepositoryScanContext.new(".")
+    let files = [
+        (
+            "compose.yml",
+            "services:\n  web:\n    build:\n      context: ./apps/web\n      dockerfile: Dockerfile.prod\n",
+        ),
+        ("apps/web/Dockerfile.prod", "FROM node:22\nCOPY package*.json ./\nRUN npm install\n"),
+        ("apps/web/package-lock.json", "{\"lockfileVersion\":3,\"packages\":{}}"),
+        ("apps/web/package.json", "{\"name\":\"web\"}"),
+    ]
+    for pair in files {
+        let _ = scan.known_paths.insert(pair.0.clone())
+        let _ = scan.text_cache.insert(pair.0.clone(), pair.1.clone())
+    }
+    let _ = scan.known_dirs.insert("apps/web")
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    let targets = rdcx_collect_scan_targets(scan, wfs, mut warnings)
+    assert targets.len() == 1
+    assert targets[0].context == "apps/web"
+    assert targets[0].dockerfile == "apps/web/Dockerfile.prod"
+    scan.docker_build_targets = .Some(targets.clone())
+    let ctx = RuleContext.new()
+    ctx.primary_workflow_path = .Some(".github/workflows/docker.yml")
+    ctx.scan_context = .Some(scan.clone())
+    let ignore_findings = collect_dockerignore_diagnostics(ctx, wfs)
+    assert ignore_findings.len() == 1
+    assert ignore_findings[0].rule_id == "missing-dockerignore-for-build-context"
+    assert ignore_findings[0].location.path == "apps/web/Dockerfile.prod"
+}
+
+test "docker port: context copy link classification" {
+    let wf = dpt_docker_workflow("docker build .")?
+    let wfs: Vec<WorkflowDocument> = Vec.new()
+    wfs.push(wf.clone())
+    let bad = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM node:22 AS builder\nWORKDIR /app\nCOPY --link package.json ./\nRUN npm ci\nCOPY --link src/ ./src/\nRUN npm run build\n\nFROM nginx:alpine\nCOPY --link dist/ /usr/share/nginx/html/\nRUN chmod -R 755 /usr/share/nginx/html",
+        ),
+    ])
+    let bad_scan = bad.scan_context.clone() ?? RepositoryScanContext.new(".")
+    bad_scan.docker_build_targets = .Some(rdcx_collect_scan_targets(bad_scan, wfs, mut Vec.new<AnalysisWarning>()))
+    let bad_ctx = RuleContext.new()
+    bad_ctx.primary_workflow_path = .Some(".github/workflows/docker.yml")
+    bad_ctx.scan_context = .Some(bad_scan.clone())
+    let findings = collect_dockerfile_copy_order_diagnostics(bad_ctx, wfs)
+    let link_findings = findings.filter { f => f.rule_id == "dockerfile-copy-link-without-cache-benefit" }
+    assert link_findings.len() == 3
+    assert link_findings[0].severity == .Error
+
+    let ok = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM node:22 AS builder\nWORKDIR /app\nCOPY package.json package-lock.json ./\nRUN npm ci\nCOPY . .\nRUN npm run build\n\nFROM nginx:alpine\nCOPY --link dist/ /usr/share/nginx/html/",
+        ),
+    ])
+    let ok_scan = ok.scan_context.clone() ?? RepositoryScanContext.new(".")
+    ok_scan.docker_build_targets = .Some(rdcx_collect_scan_targets(ok_scan, wfs, mut Vec.new<AnalysisWarning>()))
+    let ok_ctx = RuleContext.new()
+    ok_ctx.primary_workflow_path = .Some(".github/workflows/docker.yml")
+    ok_ctx.scan_context = .Some(ok_scan.clone())
+    let ok_findings = collect_dockerfile_copy_order_diagnostics(ok_ctx, wfs)
+    assert ok_findings.filter { f => f.rule_id == "dockerfile-copy-link-without-cache-benefit" }.len() == 0
+}
+
+test "docker port: buildkite persistent docker state targets" {
+    let source = "cache:\n  paths:\n    - /var/lib/docker\nenv:\n  BUILDX_BUILDER: default\nsteps:\n  - command: docker buildx build .\n"
+    let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
+    let scan = RepositoryScanContext.new("/repo")
+    scan.buildkite_docs.push(doc.clone())
+    let _ = scan.text_cache.insert(".buildkite/pipeline.yml", source.clone())
+    let warnings: Vec<AnalysisWarning> = Vec.new()
+    let targets = rdcx_collect_scan_targets(scan, Vec.new(), mut warnings)
+    assert targets.len() == 1
+    assert targets[0].cache_mount_persistence == .Some("buildkite-docker-state")
+
+    let plugin_source = "steps:\n  - command: docker buildx build --builder default .\n    cache: /var/lib/docker\n    plugins:\n      - docker#v5.13.0: {}\n"
+    let plugin_doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", plugin_source)?
+    let plugin_scan = RepositoryScanContext.new("/repo")
+    plugin_scan.buildkite_docs.push(plugin_doc)
+    let _ = plugin_scan.text_cache.insert(".buildkite/pipeline.yml", plugin_source.clone())
+    let warnings2: Vec<AnalysisWarning> = Vec.new()
+    let plugin_targets = rdcx_collect_scan_targets(plugin_scan, Vec.new(), mut warnings2)
+    assert plugin_targets.len() == 1
+    assert plugin_targets[0].cache_mount_persistence.is_none()
+}
+
+test "docker port: blacksmith metadata shell grammar" {
+    assert blacksmith_shell_preserves_builder("cat <<EOF > .env\nDATABASE_URL=$${{ secrets.DATABASE_URL }}\nEOF")
+    assert blacksmith_shell_preserves_builder("echo \"DATE_STAMP=$$(date +'%Y-%m-%d_%H-%M-%S')\" > \"$$GITHUB_ENV\"")
+    assert blacksmith_shell_preserves_builder("if [ \"$${{ github.ref_name }}\" = \"main\" ]; then\n  echo \"ENV_TAG=production\" > $$GITHUB_ENV\nelse\n  echo \"ENV_TAG=staging\" > $$GITHUB_ENV\nfi;")
+    assert !blacksmith_shell_preserves_builder("echo \"DOCKER_HOST=tcp://remote\" >> $$GITHUB_ENV")
+    assert !blacksmith_shell_preserves_builder("date +%s")
+}
+
+test "docker port: blacksmith missing builder with metadata steps" {
+    let wf = parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "name: Build\non: push\njobs:\n  build:\n    runs-on: blacksmith-4vcpu-ubuntu-2404\n    steps:\n      - uses: actions/checkout@v4\n      - run: |-\n          cat <<EOF > .env\n          DATABASE_URL=$${{ secrets.DATABASE_URL }}\n          EOF\n      - run: echo \"DATE_STAMP=$$(date +'%Y-%m-%d_%H-%M-%S')\" > \"$$GITHUB_ENV\"\n      - run: |-\n          if [ \"$${{ github.ref_name }}\" = \"main\" ]; then\n            echo \"ENV_TAG=production\" > $$GITHUB_ENV\n          else\n            echo \"ENV_TAG=staging\" > $$GITHUB_ENV\n          fi;\n      - uses: docker/login-action@v3\n      - uses: useblacksmith/build-push-action@v2\n        with:\n          push: true\n",
+    )?
+    let findings = check_blacksmith_docker_builder_missing(wf)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "blacksmith-docker-builder-missing"
+}
+
+test "docker port: load true unnecessary consumes package runner images" {
+    let npm_wf = parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "name: CI\non: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          load: true\n          tags: app:test\n      - run: npm run test:image\n",
+    )?
+    assert check_docker_build_load_true_unnecessary(npm_wf).len() == 0
+
+    let uv_wf = parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "name: CI\non: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          load: true\n          tags: app:test\n      - run: uv run tests.py\n",
+    )?
+    assert check_docker_build_load_true_unnecessary(uv_wf).len() == 0
+
+    let unused_wf = parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "name: CI\non: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: docker/build-push-action@v6\n        with:\n          load: true\n          tags: app:test\n      - run: echo done\n",
+    )?
+    assert check_docker_build_load_true_unnecessary(unused_wf).len() == 1
+}
+
+test "docker port: add without clear need handles ONBUILD JSON and archives" {
+    let normal = dpt_ctx([
+        ("Dockerfile", "FROM alpine:3.22\nONBUILD ADD [\"file.zip\", \"/app/\"]"),
+    ])
+    assert collect_dockerfile_add_without_clear_need(normal).len() == 1
+
+    let onbuild = dpt_ctx([
+        ("Dockerfile", "FROM alpine:3.22\nONBUILD ADD file.txt /app/"),
+    ])
+    assert collect_dockerfile_add_without_clear_need(onbuild).len() == 1
+
+    let tgz = dpt_ctx([
+        ("Dockerfile", "FROM alpine:3.22\nADD [\"file.tar.gz\", \"/app/\"]"),
+    ])
+    assert collect_dockerfile_add_without_clear_need(tgz).len() == 0
+
+    let tbz = dpt_ctx([
+        ("Dockerfile", "FROM alpine:3.22\nADD file.tbz /app/"),
+    ])
+    assert collect_dockerfile_add_without_clear_need(tbz).len() == 0
+
+    let remote = dpt_ctx([
+        ("Dockerfile", "FROM alpine:3.22\nADD https://example.com/file.txt /app/"),
+    ])
+    assert collect_dockerfile_add_without_clear_need(remote).len() == 0
+}
+
+test "docker port: chown after copy expands ARG ENV and sorts directories first" {
+    let arg_ctx = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM alpine:3.22\nARG APP_INSTALL_DIRECTORY=/opt/app\nADD _build/deploy/rel $$APP_INSTALL_DIRECTORY\nRUN chown -R app:app $${APP_INSTALL_DIRECTORY}",
+        ),
+    ])
+    let arg_findings = collect_avoid_chown_after_copy_add(arg_ctx)
+    assert arg_findings.len() == 1
+    assert arg_findings[0].confidence == .High
+    assert arg_findings[0].suggestion.contains("--chown=")
+
+    let multi = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM alpine:3.22\nENV APP_INSTALL_DIRECTORY \"/opt/app\"\nCOPY rel/start.sh /start.sh\nRUN chown -R app:app /start.sh\nADD _build/deploy/rel $$APP_INSTALL_DIRECTORY\nRUN chown -R app:app \"$$APP_INSTALL_DIRECTORY\"",
+        ),
+    ])
+    let multi_findings = collect_avoid_chown_after_copy_add(multi)
+    assert multi_findings.len() == 2
+    assert multi_findings[0].message.contains("_build/deploy/rel")
+    assert multi_findings[0].message.contains("/opt/app")
+    assert multi_findings[1].message.contains("rel/start.sh")
+
+    let already = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM alpine:3.22\nADD --chown=app:app _build/deploy/rel /opt/app\nRUN echo ready",
+        ),
+    ])
+    assert collect_avoid_chown_after_copy_add(already).len() == 0
+}
+
+test "docker port: run cd parity handles quoting shells and stage inheritance" {
+    let quoted = dpt_ctx([
+        ("Dockerfile", "FROM alpine:3.22 AS base\nRUN cd \"/app source\" && make"),
+    ])
+    let qf = collect_dockerfile_run_cd_instead_of_workdir(quoted)
+    assert qf.len() == 1
+    assert qf[0].rule_id == "dockerfile-run-cd-instead-of-workdir"
+    assert qf[0].severity == .Suggestion
+    assert qf[0].message.contains("line 2: /app source")
+
+    let multi = dpt_ctx([
+        ("Dockerfile", "FROM alpine:3.22 AS base\nRUN cd /app && make && cd /other && make"),
+    ])
+    assert collect_dockerfile_run_cd_instead_of_workdir(multi).len() == 0
+
+    let powershell_inherited = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM alpine:3.22 AS base\nSHELL [\"powershell\", \"-command\"]\nFROM base\nRUN cd /app && make",
+        ),
+    ])
+    assert collect_dockerfile_run_cd_instead_of_workdir(powershell_inherited).len() == 0
+
+    let reset_shell = dpt_ctx([
+        (
+            "Dockerfile",
+            "FROM alpine:3.22 AS base\nSHELL [\"powershell\", \"-command\"]\nFROM alpine:3.22\nRUN cd /app && make",
+        ),
+    ])
+    assert collect_dockerfile_run_cd_instead_of_workdir(reset_shell).len() == 1
+}
+
+test "docker port: runtime heavy base suppresses JSON build commands and builder aliases" {
+    let build_cmd = RepositoryScanContext.new(".")
+    let _ = build_cmd.known_paths.insert("Dockerfile")
+    let _ = build_cmd.text_cache.insert("Dockerfile", "FROM golang:1.24\nCMD [\"go\", \"build\", \".\"]\n")
+    assert rdrt_has_runtime_separation(build_cmd, "Dockerfile")
+
+    let builder_alias = RepositoryScanContext.new(".")
+    let _ = builder_alias.known_paths.insert("Dockerfile")
+    let _ = builder_alias.text_cache.insert("Dockerfile", "FROM node:22 AS builder\nCMD [\"node\", \"app.js\"]\n")
+    assert rdrt_has_runtime_separation(builder_alias, "Dockerfile")
+
+    let runtime = RepositoryScanContext.new(".")
+    let _ = runtime.known_paths.insert("Dockerfile")
+    let _ = runtime.text_cache.insert("Dockerfile", "FROM node:22\nCMD [\"node\", \"app.js\"]\n")
+    assert !rdrt_has_runtime_separation(runtime, "Dockerfile")
+}

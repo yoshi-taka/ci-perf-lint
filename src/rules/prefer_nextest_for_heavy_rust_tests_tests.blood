@@ -13,6 +13,11 @@ fn pnx_ctx(cargo_toml: str) -> RuleContext {
     let scan = RepositoryScanContext.new(".")
     let _ = scan.text_cache.insert("Cargo.toml", cargo_toml.clone())
     let _ = scan.known_paths.insert("Cargo.toml")
+    for member in ["a", "b"] {
+        let path = "$member/Cargo.toml"
+        let _ = scan.text_cache.insert(path.clone(), "[package]\nname = \"$member\"\n")
+        let _ = scan.known_paths.insert(path)
+    }
     ctx.scan_context = .Some(scan.clone())
     ctx
 }
@@ -72,4 +77,51 @@ test "nextest flags integration-heavy job names and matrix jobs" {
     )?
     let mf = check_prefer_nextest_for_heavy_rust_tests(matrix, pnx_ctx("[package]\nname=\"a\"\n"))
     assert mf.len() == 1
+}
+
+test "unowned nextest config symlink leaves project unclassified" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  config:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo test --workspace\n        working-directory: configured\n",
+    )?
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert(
+        "configured/Cargo.toml",
+        "[package]\nname=\"app\"\nversion=\"0.1.0\"\n[workspace]\nmembers=[]\n",
+    )
+    let _ = scan.known_paths.insert("configured/Cargo.toml")
+    let _ = scan.unowned_paths.insert("configured/nextest.toml")
+    ctx.scan_context = .Some(scan)
+    assert check_prefer_nextest_for_heavy_rust_tests(w, ctx).len() == 0
+}
+
+test "dangling nextest config symlink leaves child unclassified" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.tasks.PoolTasks,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-nextest-symlink")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/configured")?
+        std.sys.write_text(
+            "$root/configured/Cargo.toml",
+            "[package]\nname=\"app\"\nversion=\"0.1.0\"\n[workspace]\nmembers=[]\n",
+        )?
+        let _ = std.sys.Fs.symlink(
+            "/tmp/apl-missing-external-nextest.toml",
+            "$root/configured/nextest.toml",
+        ) ?? { () }
+        let ctx = build_repository_context(root, 0, 0, 0, .None)
+        let w = parse_workflow(
+            "wf.yml",
+            "",
+            "on: push\njobs:\n  config:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo test --workspace\n        working-directory: configured\n",
+        )?
+        assert check_prefer_nextest_for_heavy_rust_tests(w, ctx).len() == 0
+    }
 }

@@ -1,5 +1,11 @@
 namespace actions_performance_lint
 
+test "GitLab reference path components are excluded from script commands" {
+    let doc = parse_gitlab_ci("ci.yml", "", "build:\n  script:\n    - !reference [\"docker build --no-cache .\", script]\n    - echo safe\n")?
+    assert doc.jobs[0].script.len() == 1
+    assert doc.jobs[0].script[0] == "echo safe"
+}
+
 test "GitLab CI missing timeout finds heavy jobs only" {
     let source = "stages:\n  - test\nbuild:\n  script:\n    - npm ci\n    - npm run build\n"
     let doc = parse_gitlab_ci("/repo/.gitlab-ci.yml", "/repo", source)?

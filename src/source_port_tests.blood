@@ -1,0 +1,450 @@
+namespace actions_performance_lint
+
+// Parity tests for the source-level analyzers behind Nock/MSW/Testcontainers
+// repository diagnostics, mirroring the TypeScript oxc/masked-regex fixtures.
+
+fn spt_scan(files: Vec<(str, str)>) -> RepositoryScanContext {
+    let scan = RepositoryScanContext.new(".")
+    for entry in files {
+        let _ = scan.known_paths.insert(entry.0.clone())
+        let _ = scan.text_cache.insert(entry.0.clone(), entry.1.clone())
+    }
+    scan
+}
+
+fn spt_package_json(dep: str, spec: str) -> str {
+    "{\"name\":\"fixture\",\"scripts\":{\"test\":\"node --test\"},\"devDependencies\":{\"$dep\":\"$spec\"}}\n"
+}
+
+fn spt_npm_lock(dep: str, spec: str, locked: str) -> str {
+    "{\"name\":\"fixture\",\"lockfileVersion\":3,\"packages\":{\"\":{\"devDependencies\":{\"$dep\":\"$spec\"}},\"node_modules/$dep\":{\"version\":\"$locked\"}}}\n"
+}
+
+fn spt_pnpm_lock(dep: str, spec: str, locked: str) -> str {
+    "lockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies:\n      $dep:\n        specifier: $spec\n        version: $locked\npackages:\n  $dep@$locked:\n    resolution: {}\nsnapshots:\n  $dep@$locked: {}\n"
+}
+
+fn spt_nock_warns(nock_spec: str, lock: Option<(str, str)>) -> bool {
+    let files: Vec<(str, str)> = Vec.new()
+    files.push(("package.json", spt_package_json("nock", nock_spec)))
+    match lock {
+        .Some(pair) => {
+            if pair.0 == "package-lock.json" {
+                files.push((pair.0.clone(), spt_npm_lock("nock", nock_spec, pair.1)))
+            } else {
+                files.push((pair.0.clone(), spt_pnpm_lock("nock", nock_spec, pair.1)))
+            }
+        }
+        .None => {}
+    }
+    let scan = spt_scan(files)
+    let text = scan.cached_text("package.json") ?? { return false }
+    let pkg = parse_package_json_object_text(text) ?? { return false }
+    let spec = effective_dependency_version_spec_for_manifest(scan, pkg, "nock".split("|"), "package.json") ?? { return false }
+    let major_opt = rsc_parse_spec3(spec).0
+    let .Some(major) = major_opt else { return false }
+    let target: (u64, u64, u64) = if major == 13 {
+        (13, 5, 5)
+    } else if major == 14 {
+        (14, 0, 11)
+    } else {
+        return false
+    }
+    version_spec_is_below(spec, target) == .Some(true)
+}
+
+test "Nock memory-fix version evidence matches TypeScript" {
+    let warn_specs = [
+        "13.0.0",
+        "13.5.4",
+        "~13.4.0",
+        "14.0.0",
+        "14.0.10",
+        "npm:nock@14.0.10"
+    ]
+    for spec in warn_specs {
+        assert spt_nock_warns(spec, .None)
+    }
+    let abstain_specs = [
+        "13.5.5",
+        "13.5.6",
+        "14.0.11",
+        "14.0.17",
+        "15.0.5",
+        "16.0.0",
+        "12.0.0",
+        "^13.5.0",
+        "~13.5.0",
+        "^14.0.0",
+        "~14.0.0",
+        "13",
+        "14",
+        "latest",
+        "*",
+        ">=13",
+        "14.0.10-beta.1",
+        "npm:other@14.0.10",
+        "file:../14.0.10",
+        "https://example.com/nock-14.0.10.tgz"
+    ]
+    for spec in abstain_specs {
+        assert !spt_nock_warns(spec, .None)
+    }
+    for file in ["package-lock.json", "pnpm-lock.yaml"] {
+        assert spt_nock_warns("^14.0.0", .Some((file.clone(), "14.0.10")))
+        assert !spt_nock_warns("^14.0.0", .Some((file.clone(), "14.0.11")))
+    }
+    assert !spt_nock_warns("^13.5.0", .Some(("package-lock.json", "13.5.5")))
+    assert spt_nock_warns("^13.5.0", .Some(("package-lock.json", "13.5.4")))
+    assert !spt_nock_warns("^14.0.11", .Some(("package-lock.json", "14.0.10")))
+}
+
+fn spt_msw_warns(msw_spec: str, lock: Option<(str, str)>) -> bool {
+    let files: Vec<(str, str)> = Vec.new()
+    files.push(("package.json", spt_package_json("msw", msw_spec)))
+    match lock {
+        .Some(pair) => {
+            if pair.0 == "package-lock.json" {
+                files.push((pair.0.clone(), spt_npm_lock("msw", msw_spec, pair.1)))
+            } else {
+                files.push((pair.0.clone(), spt_pnpm_lock("msw", msw_spec, pair.1)))
+            }
+        }
+        .None => {}
+    }
+    let scan = spt_scan(files)
+    let text = scan.cached_text("package.json") ?? { return false }
+    let pkg = parse_package_json_object_text(text) ?? { return false }
+    let spec = effective_dependency_version_spec_for_manifest(scan, pkg, "msw".split("|"), "package.json") ?? { return false }
+    if version_spec_is_below(spec, (2, 10, 2)) != .Some(false) {
+        return false
+    }
+    version_spec_is_below(spec, (2, 12, 8)) == .Some(true)
+}
+
+test "MSW version evidence matches TypeScript" {
+    for spec in ["2.10.2", "2.10.4", "~2.10.2", "2.11.0", "2.12.0", "2.12.7", "npm:msw@2.10.4"] {
+        assert spt_msw_warns(spec, .None)
+    }
+    for spec in [
+        "2.1.5",
+        "2.10.1",
+        "2.12.8",
+        "2.14.3",
+        "2.15.0",
+        "3.0.0",
+        "1.3.0",
+        "^2.10.2",
+        "~2.12.0",
+        "2",
+        "latest",
+        "*",
+        ">=2.10.2",
+        "2.12.7-beta.1",
+        "npm:other@2.10.4",
+        "file:../msw"
+    ] {
+        assert !spt_msw_warns(spec, .None)
+    }
+    for file in ["package-lock.json", "pnpm-lock.yaml"] {
+        assert spt_msw_warns("^2.10.0", .Some((file.clone(), "2.10.4")))
+        assert !spt_msw_warns("^2.10.0", .Some((file.clone(), "2.12.8")))
+        assert !spt_msw_warns("^2.12.8", .Some((file.clone(), "2.10.4")))
+        assert !spt_msw_warns("^2.0.0", .Some((file.clone(), "2.1.5")))
+    }
+}
+
+test "MSW Node setupServer import evidence matches oxc" {
+    let positives = [
+        "import { setupServer } from \"msw/node\"; const server = setupServer();",
+        "import { setupServer as createServer } from \"msw/node\"; createServer();",
+        "import * as msw from \"msw/node\"; msw.setupServer();"
+    ]
+    for source in positives {
+        assert source_js_msw_node_import_evidence("test/setup.ts", source)
+    }
+    let negatives = [
+        "import { setupWorker } from \"msw/browser\";",
+        "import { http } from \"msw\";",
+        "import type { setupServer } from \"msw/node\";",
+        "import { type setupServer } from \"msw/node\";",
+        "// import { setupServer } from \"msw/node\";",
+        "const example = 'import { setupServer } from \"msw/node\";';",
+        "import { somethingElse } from \"msw/node\";",
+        "const { setupServer } = require(\"msw/node\");",
+        "import { setupServer } from \"msw/node\"; syntax error !",
+        "export { setupServer } from \"msw/node\";",
+        ""
+    ]
+    for source in negatives {
+        assert !source_js_msw_node_import_evidence("test/setup.ts", source)
+    }
+}
+
+test "MSW candidate path priority and generated directories match TypeScript" {
+    assert source_js_is_source("src/a.ts")
+    assert source_js_is_source("src/a.mts")
+    assert !source_js_is_source("types.d.ts")
+    assert !source_js_is_source("types.d.mts")
+    assert source_js_msw_priority("packages/test-utils/src/server/index.ts") == 0
+    assert source_js_msw_priority("src/msw.cjs") == 0
+    assert source_js_msw_priority("test/setup.ts") == 1
+    assert source_js_msw_priority("src/main.ts") == 2
+    assert source_js_ignored_generated_path("dist/setup.ts")
+    assert source_js_ignored_generated_path("__snapshots__/server.ts")
+    assert source_js_ignored_generated_path("build.snapshot/generated.ts")
+    assert source_js_ignored_generated_path("example.snapshot/server.ts")
+    assert !source_js_ignored_generated_path("example.snapshot.ts")
+    assert !source_js_ignored_generated_path("src/server.ts")
+}
+
+fn spt_tc_source(body: str, preamble: str) -> str {
+    let out = preamble.clone()
+    out.push("\nasync function setup() {\n")
+    out.push(body)
+    out.push("\n}\n")
+    out
+}
+
+fn spt_tc_imports() -> str {
+    "import { GenericContainer } from \"testcontainers\";\nimport { setTimeout as delay } from \"node:timers/promises\";"
+}
+
+fn spt_tc_start() -> str {
+    "const container = await new GenericContainer(\"redis:7\").start();"
+}
+
+test "Testcontainers Node fixed startup sleeps match TypeScript fixtures" {
+    let imports = spt_tc_imports()
+    let start = spt_tc_start()
+    let positive: Vec<(str, str, u64)> = Vec.new()
+    positive.push(("basic.ts", spt_tc_source("${start}\nawait delay(5000);".clone(), imports), 5000))
+    positive.push(("alias.ts", spt_tc_source(
+        "await new Container(\"redis:7\").start(); await sleep(1);",
+        imports.replace("GenericContainer", "GenericContainer as Container").replace("as delay", "as sleep"),
+    ), 1))
+    positive.push(("chain.ts", spt_tc_source(
+        "const container = await new GenericContainer(\"redis:7\").withExposedPorts(6379).withStartupTimeout(60000).start(); await delay(5_000);",
+        imports,
+    ), 5000))
+    positive.push(("module.ts", spt_tc_source(
+        "const pg = await new PostgreSqlContainer(\"postgres:16\").start(); await delay(1000);",
+        imports.replace("import { GenericContainer } from \"testcontainers\";", "import { PostgreSqlContainer } from \"@testcontainers/postgresql\";"),
+    ), 1000))
+    positive.push(("comments.ts", spt_tc_source(
+        "${start} /* comment */\n// padding\nawait delay(5000);".clone(), imports,
+    ), 5000))
+    positive.push(("inline.ts", spt_tc_source(
+        "${start}\nawait new Promise(resolve => setTimeout(resolve, 5000));".clone(), imports,
+    ), 5000))
+    positive.push(("inline-block.ts", spt_tc_source(
+        "${start}\nawait new Promise((done) => { setTimeout(done, 5000); });".clone(), imports,
+    ), 5000))
+    positive.push(("timer-bare.ts", spt_tc_source(
+        "${start}\nawait delay(5000);".clone(),
+        imports.replace("node:timers/promises", "timers/promises"),
+    ), 5000))
+    positive.push(("javascript.js", spt_tc_source("${start}\nawait delay(5000);".clone(), imports), 5000))
+    positive.push(("setup.mts", "${imports}\n${start}\nawait delay(5000);\n".clone(), 5000))
+    positive.push(("unicode.ts", spt_tc_source("const label = \"🚀日本語\";\n${start}\nawait delay(5000);".clone(), imports), 5000))
+    for case in positive {
+        let hits = source_js_testcontainers_node_sleeps(case.0, case.1)
+        assert hits.len() == 1
+        assert hits[0].millis == case.2
+        assert starts_with_at(case.1, hits[0].offset, "await")
+    }
+
+    let negative: Vec<(str, str)> = Vec.new()
+    negative.push(("no-delay.ts", spt_tc_source(start, imports)))
+    negative.push(("zero.ts", spt_tc_source("${start} await delay(0);".clone(), imports)))
+    negative.push(("negative.ts", spt_tc_source("${start} await delay(-1);".clone(), imports)))
+    negative.push(("fraction.ts", spt_tc_source("${start} await delay(0.5);".clone(), imports)))
+    negative.push(("unsafe.ts", spt_tc_source("${start} await delay(9007199254740992);".clone(), imports)))
+    negative.push(("dynamic.ts", spt_tc_source("${start} await delay(timeout);".clone(), imports)))
+    negative.push(("string-duration.ts", spt_tc_source("${start} await delay(\"5000\");".clone(), imports)))
+    negative.push(("extra-args.ts", spt_tc_source("${start} await delay(5000, \"result\");".clone(), imports)))
+    negative.push(("intervening.ts", spt_tc_source("${start} verifyReady(); await delay(5000);".clone(), imports)))
+    negative.push(("not-awaited-start.ts", spt_tc_source("new GenericContainer(\"redis:7\").start(); await delay(5000);", imports)))
+    negative.push(("not-awaited-sleep.ts", spt_tc_source("${start} delay(5000);".clone(), imports)))
+    negative.push(("unrelated-start.ts", spt_tc_source("await service.start(); await delay(5000);", imports)))
+    negative.push(("receiver.ts", spt_tc_source("const builder = new GenericContainer(\"redis:7\"); await builder.start(); await delay(5000);", imports)))
+    negative.push(("other-package.ts", spt_tc_source("${start} await delay(5000);".clone(), imports.replace("\"testcontainers\"", "\"other-package\""))))
+    negative.push(("fake-module.ts", spt_tc_source("await new Other(\"redis:7\").start(); await delay(5000);", imports.replace("import { GenericContainer } from \"testcontainers\";", "import { Other } from \"@testcontainers/postgresql\";"))))
+    negative.push(("type-import.ts", spt_tc_source("${start} await delay(5000);".clone(), imports.replace("import { GenericContainer", "import type { GenericContainer"))))
+    negative.push(("type-specifier.ts", spt_tc_source("${start} await delay(5000);".clone(), imports.replace("{ GenericContainer", "{ type GenericContainer"))))
+    negative.push(("shadow-constructor.ts", spt_tc_source("${start} await delay(5000);".clone(), imports).replace("setup()", "setup(GenericContainer)")))
+    negative.push(("shadow-timer.ts", spt_tc_source("${start} await delay(5000);".clone(), imports).replace("setup()", "setup(delay)")))
+    negative.push(("write-constructor.ts", spt_tc_source("GenericContainer = Other; ${start} await delay(5000);".clone(), imports)))
+    negative.push(("write-timer.ts", spt_tc_source("${start} await delay(5000); delay = other;".clone(), imports)))
+    negative.push(("destructure-write.ts", spt_tc_source("({ delay } = other); ${start} await delay(5000);".clone(), imports)))
+    negative.push(("loop-write.ts", spt_tc_source("for (delay of values) {} ${start} await delay(5000);".clone(), imports)))
+    negative.push(("member-write.ts", spt_tc_source("GenericContainer.prototype = other; ${start} await delay(5000);".clone(), imports)))
+    negative.push(("shadow-Promise.ts", spt_tc_source("${start} await new Promise(resolve => setTimeout(resolve, 5000));".clone(), imports).replace("setup()", "setup(Promise)")))
+    negative.push(("shadow-setTimeout.ts", spt_tc_source("${start} await new Promise(resolve => setTimeout(resolve, 5000));".clone(), imports).replace("setup()", "setup(setTimeout)")))
+    negative.push(("shadow-inline.ts", spt_tc_source("${start} await new Promise(setTimeout => setTimeout(setTimeout, 5000));".clone(), imports)))
+    negative.push(("inline-side-effect.ts", spt_tc_source("${start} await new Promise(resolve => { mutate(); setTimeout(resolve, 5000); });".clone(), imports)))
+    negative.push(("inline-wrong-resolve.ts", spt_tc_source("${start} await new Promise(resolve => setTimeout(other, 5000));".clone(), imports)))
+    negative.push(("inline-async.ts", spt_tc_source("${start} await new Promise(async resolve => setTimeout(resolve, 5000));".clone(), imports)))
+    negative.push(("inline-custom-timer.ts", spt_tc_source("${start} await new Promise(resolve => clock.setTimeout(resolve, 5000));".clone(), imports)))
+    negative.push(("inline-unawaited.ts", spt_tc_source("${start} new Promise(resolve => setTimeout(resolve, 5000));".clone(), imports)))
+    negative.push(("unknown-sleep.ts", spt_tc_source("${start} await sleep(5000);".clone(), imports)))
+    negative.push(("unknown-timer.ts", spt_tc_source("${start} await delay(5000);".clone(), imports.replace("\"node:timers/promises\"", "\"custom-timer\""))))
+    negative.push(("comment-only.ts", spt_tc_source("// ${start} await delay(5000);".clone(), imports)))
+    negative.push(("string-only.ts", spt_tc_source("const example = \"${start} await delay(5000);\";".clone(), imports)))
+    negative.push(("invalid.ts", "${imports}\nasync function {\n".clone()))
+    negative.push(("optional-start.ts", spt_tc_source("await new GenericContainer(\"redis:7\").start?.(); await delay(5000);", imports)))
+    negative.push(("unknown-chain.ts", spt_tc_source("await new GenericContainer(\"redis:7\").customize().start(); await delay(5000);", imports)))
+    negative.push(("different-block.ts", spt_tc_source("${start} { await delay(5000); }".clone(), imports)))
+    negative.push(("commonjs.cts", "const { GenericContainer } = require(\"testcontainers\"); async function setup() { const db = await new GenericContainer(\"redis:7\").start(); await new Promise(resolve => setTimeout(resolve, 5000)); }\n"))
+    for case in negative {
+        let hits = source_js_testcontainers_node_sleeps(case.0, case.1)
+        assert hits.len() == 0
+    }
+    assert !source_js_parse_valid("x.ts", "async function {")
+    assert source_js_parse_valid("x.ts", "const x = 1;")
+}
+
+fn spt_java(body: str, field: str, extra: str) -> str {
+    let out = "import org.testcontainers.containers.GenericContainer;\nimport org.testcontainers.junit.jupiter.Container;\nimport org.testcontainers.junit.jupiter.Testcontainers;\nimport org.junit.jupiter.api.Test;\n@Testcontainers\nclass DatabaseTest {\n  "
+    out.push(field)
+    out.push("\n  ")
+    out.push(extra)
+    out.push("\n  @Test void first() throws Exception {\n    ")
+    out.push(body)
+    out.push("\n  }\n  @Test void second() {}\n}\n")
+    out
+}
+
+fn spt_java_default(body: str) -> str {
+    spt_java(
+        body,
+        "@Container private static final GenericContainer<?> database = new GenericContainer<>(\"postgres:16\");",
+        "",
+    )
+}
+
+fn spt_java_instance(body: str) -> str {
+    spt_java(
+        body,
+        "@Container private final GenericContainer<?> database = new GenericContainer<>(\"postgres:16\");",
+        "",
+    )
+}
+
+fn spt_java_sleeps(text: str) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    collect_testcontainers_fixed_sleep(rd_test_ctx([("src/test/java/DatabaseTest.java", text.clone())]))
+}
+
+fn spt_java_shared(text: str) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    collect_consider_testcontainers_shared_lifecycle(rd_test_ctx([("src/test/java/DatabaseTest.java", text.clone())]))
+}
+
+test "Testcontainers Java fixed startup sleeps match TypeScript fixtures" {
+    provide { std.sys.SystemFs } {
+    let positive: Vec<(str, str, u64, str)> = Vec.new()
+    positive.push(("adjacent", spt_java_default("database.start();\n    Thread.sleep(5_000L);"), 5000, "database"))
+    positive.push(("sameLine", spt_java_default("database.start(); Thread.sleep(1);"), 1, "database"))
+    positive.push(("receiver", spt_java_default("this.database.start(); Thread.sleep(1000);"), 1000, "database"))
+    positive.push(("commentsBetween", spt_java_default("database.start(); /* warmup */\n    // wait\n    Thread.sleep(5000);"), 5000, "database"))
+    positive.push(("local", spt_java("GenericContainer<?> redis = new GenericContainer<>(\"redis:7\"); redis.start(); Thread.sleep(1000);", "", ""), 1000, "redis"))
+    for case in positive {
+        let hits = spt_java_sleeps(case.1)
+        assert hits.len() == 1
+        assert hits[0].message.contains("sleeps ${case.2} ms")
+        assert hits[0].message.contains("${case.3}.start()")
+        let thread_at = case.1.find("Thread.sleep") ?? 0
+        let (line, column) = line_column_for_index(case.1, thread_at)
+        assert hits[0].location.line == line
+        assert hits[0].location.column == column
+    }
+
+    let negative: Vec<(str, str)> = Vec.new()
+    negative.push(("ready", spt_java_default("database.start();")))
+    negative.push(("dynamic", spt_java_default("database.start(); Thread.sleep(delay);")))
+    negative.push(("zero", spt_java_default("database.start(); Thread.sleep(0);")))
+    negative.push(("negative", spt_java_default("database.start(); Thread.sleep(-1);")))
+    negative.push(("statementBetween", spt_java_default("database.start(); verifyReady(); Thread.sleep(5000);")))
+    negative.push(("unrelated", spt_java_default("other.start(); Thread.sleep(5000);")))
+    negative.push(("otherOwner", spt_java_default("other.database.start(); Thread.sleep(5000);")))
+    negative.push(("reassigned", spt_java_default("database = getContainer(); database.start(); Thread.sleep(5000);")))
+    negative.push(("parameterShadow", spt_java(
+        "",
+        "@Container private static final GenericContainer<?> database = new GenericContainer<>(\"postgres:16\");",
+        "void setup(GenericContainer<?> database) throws Exception { database.start(); Thread.sleep(5000); }",
+    )))
+    negative.push(("comment", spt_java_default("// database.start(); Thread.sleep(5000);")))
+    negative.push(("blockComment", spt_java_default("/* database.start(); Thread.sleep(5000); */")))
+    negative.push(("quoted", spt_java_default("String example = \"database.start(); Thread.sleep(5000);\";")))
+    negative.push(("textBlock", spt_java_default("String example = \"\"\"\n database.start(); Thread.sleep(5000);\n \"\"\";")))
+    negative.push(("unrelatedType", spt_java(
+        "database.start(); Thread.sleep(5000);",
+        "private static final OtherContainer database = new OtherContainer();",
+        "",
+    )))
+    negative.push(("shadowedThread", spt_java(
+        "database.start(); Thread.sleep(5000);",
+        "@Container private static final GenericContainer<?> database = new GenericContainer<>(\"postgres:16\");",
+        "class Thread {}",
+    )))
+    negative.push(("shadowedThreadField", spt_java(
+        "database.start(); Thread.sleep(5000);",
+        "@Container private static final GenericContainer<?> database = new GenericContainer<>(\"postgres:16\");",
+        "private Sleeper Thread;",
+    )))
+    negative.push(("wildcard", spt_java_default("database.start(); Thread.sleep(5000);").replace(
+        "import org.testcontainers.containers.GenericContainer;",
+        "import org.testcontainers.containers.*;",
+    )))
+    for case in negative {
+        let hits = spt_java_sleeps(case.1)
+        assert hits.len() == 0
+    }
+    }
+}
+
+test "Testcontainers Java shared lifecycle matches TypeScript fixtures" {
+    provide { std.sys.SystemFs } {
+    let positives: Vec<(str, str, str)> = Vec.new()
+    positives.push(("instance", spt_java_instance(""), "database"))
+    positives.push(("importCollision", spt_java_instance("").replace(
+        "import org.junit.jupiter.api.Test;",
+        "import org.junit.jupiter.api.Test;\nimport redis.clients.jedis.Jedis;",
+    ), "database"))
+    positives.push(("typedModule", spt_java("",
+        "@Container private final PostgreSQLContainer<?> database = new PostgreSQLContainer<>(\"postgres:16\");",
+        "",
+    ).replace(
+        "import org.testcontainers.containers.GenericContainer;",
+        "import org.testcontainers.containers.PostgreSQLContainer;",
+    ), "database"))
+    for case in positives {
+        let hits = spt_java_shared(case.1)
+        assert hits.len() == 1
+        assert hits[0].message.contains(case.2)
+    }
+    let shared = spt_java_default("")
+    assert spt_java_shared(shared).len() == 0
+    let single = spt_java_instance("").replace("@Test void second() {}", "")
+    assert spt_java_shared(single).len() == 0
+    let no_annotation = spt_java_instance("").replace("@Container ", "")
+    assert spt_java_shared(no_annotation).len() == 0
+    let no_extension = spt_java_instance("").replace("@Testcontainers\n", "")
+    assert spt_java_shared(no_extension).len() == 0
+    let no_imports = spt_java_instance("").replace("import org.testcontainers.junit.jupiter.Container;\n", "")
+    assert spt_java_shared(no_imports).len() == 0
+    let reuse = spt_java_instance("").replace(");", ").withReuse(true);")
+    assert spt_java_shared(reuse).len() == 0
+    let nested = spt_java("",
+        "@Container private final GenericContainer<?> database = new GenericContainer<>(\"postgres:16\");",
+        "class NestedTests { @Test void nested() {} }",
+    )
+    assert spt_java_shared(nested).len() == 0
+    let parallel = spt_java_instance("").replace("@Testcontainers\n", "@Testcontainers\n@Execution(CONCURRENT)\n")
+    assert spt_java_shared(parallel).len() == 0
+    let static_scan = spt_java("",
+        "@Container static GenericContainer<?> redis = new GenericContainer<>(\"redis:7\");",
+        "",
+    )
+    assert spt_java_shared(static_scan).len() == 0
+    }
+}

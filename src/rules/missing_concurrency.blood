@@ -1,8 +1,7 @@
 namespace actions_performance_lint
 
-// Port of src/rules/missing-concurrency.ts. The TS rule pipes its diagnostic
-// through repository enrichers (precedent/consensus/stacked-diff); those wait
-// for the repository-signals port and are documented here as deferred.
+// Port of src/rules/missing-concurrency.ts, including repository
+// precedent/consensus and stacked-diff enrichment.
 
 pub fn missing_concurrency_meta() -> RuleMeta {
     let m = RuleMeta.new(
@@ -122,6 +121,13 @@ pub fn check_missing_concurrency(
     }
     let findings = Vec.new()
     let diagnostic = build_diagnostic(workflow, missing_concurrency_meta(), node, .Legacy(details))
-    findings.push(enrich_missing_concurrency(diagnostic, context, workflow))
+    let enriched = enrich_missing_concurrency(diagnostic, context, workflow)
+    findings.push(with_stacked_diff_context(
+        enriched,
+        context,
+        10,
+        "For read-only validation, superseded runs from restacks can otherwise keep consuming runner time; this does not justify canceling publication.",
+        "For superseded read-only PR validation only, scope cancellation by workflow and PR/head ref. Keep publication/deployment outside the canceling group and preserve unrelated PRs.",
+    ))
     findings
 }

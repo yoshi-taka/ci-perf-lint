@@ -16,6 +16,7 @@ fn field(name: str, value: str) -> str {
 }
 
 pub fn render_gitlab_code_quality(findings: Vec<Diagnostic>) -> str {
+    if findings.is_empty() { return "[]" }
     let out = "["
     let first = true
     for f in findings {
@@ -32,9 +33,9 @@ pub fn render_gitlab_code_quality(findings: Vec<Diagnostic>) -> str {
         out.push(field("severity", gitlab_severity(f.severity)))
         out.push(",\n    \"location\": {\n      ")
         out.push(field("path", f.location.path))
-        out.push(",\n      \"lines\": { \"begin\": ${f.location.line} }\n    }\n  }")
+        out.push(",\n      \"lines\": {\n        \"begin\": ${f.location.line}\n      }\n    }\n  }")
         first = false
     }
-    out.push("\n]\n")
+    out.push("\n]")
     out
 }

@@ -118,12 +118,18 @@ pub fn collect_docker_build_without_layer_cache_buildkite(
             }
             let line = if step.command_line > 0 { step.command_line } else { step.line }
             let column = if step.command_column > 0 { step.command_column } else { step.column }
+            let index: u64 = 0
             let mut_offending = for text in commands {
                 if cx_command_is_offending_docker_build(text) {
                     break true
                 }
+                index += 1
             } else { false }
             if mut_offending {
+                if index < step.command_locations.len() {
+                    line = step.command_locations[index].0
+                    column = step.command_locations[index].1
+                }
                 cx_push_docker_finding(
                     mut findings,
                     doc.relative_path,
@@ -572,7 +578,7 @@ fn cx_npmrc_relevant_key(line: str) -> Option<str> {
     }
     let key = trimmed[..eq].clone()
     if key == "node-options" || key == "registry" || key == "script-shell"
-        || key == "ignore-scripts" || key.starts_with("//")
+        || key == "ignore-scripts" || key == "//"
         || (key.starts_with("@") && key.ends_with(":registry"))
     {
         return .Some(key)
@@ -721,8 +727,8 @@ pub fn collect_prefer_node_run_over_npm_run_buildkite(
                 let evidence = cx_compatibility_evidence(scan_opt, npm_run.script)
                 let message = "Step \"${label}\" runs package script \"${npm_run.script}\" through npm run.".clone()
                 let ai = "Review ${doc.relative_path} step \"${label}\" running `npm run ${npm_run.script}`. Only replace it with `${npm_run.replacement}` after checking the collected compatibility evidence: ${evidence}".clone()
-                let line = if step.command_line > 0 { step.command_line } else { step.line }
-                let column = if step.command_column > 0 { step.command_column } else { step.column }
+                let line = if step.has_command_key { step.command_line } else { step.line }
+                let column = if step.has_command_key { step.command_column } else { step.column }
                 cx_push_npm_run_finding(
                     mut findings,
                     doc.relative_path,
@@ -849,6 +855,10 @@ pub fn collect_prefer_node_run_over_npm_run_gitlab(
                     message,
                     ai,
                 )
+                // TS anchors every GitLab job finding at scriptNode and then
+                // deduplicates co-located path:line results, so only the
+                // first matching script command per job survives.
+                break
             }
         }
     }

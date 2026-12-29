@@ -56,12 +56,63 @@ fn jsl_join(items: Vec<str>, sep: str) -> str {
     out
 }
 
+fn jsl_has_eslint_evidence(scan: RepositoryScanContext) -> bool {
+    let config_names = "eslint.base.js|eslint.config.js|eslint.config.mjs|eslint.config.cjs|eslint.config.ts|eslint.config.mts|eslint.config.cts|.eslintrc|.eslintrc.json|.eslintrc.jsonc|.eslintrc.yaml|.eslintrc.yml|.eslintrc.js|.eslintrc.cjs|.eslintrc.mjs"
+        .split("|")
+    for name in config_names {
+        if jsl_has(scan, name) {
+            return true
+        }
+    }
+    let .Some(pkg_text) = jsl_cached(scan, "package.json") else { return false }
+    let pkg_opt = parse_package_json_object_text(pkg_text)
+    let pkg = match pkg_opt {
+        .Some(v) => v,
+        .None => return false
+    }
+    for section in "dependencies|devDependencies|peerDependencies|optionalDependencies".split("|") {
+        match pkg.get(section) ?? .Null {
+            .Map(pairs) => {
+                for pair in pairs {
+                    if pair.key == "eslint" && pair.value is .Str(_) {
+                        return true
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    match pkg.get("scripts") ?? .Null {
+        .Map(pairs) => {
+            for pair in pairs {
+                let touches_lint = pair.key.starts_with("lint") || pair.key.starts_with("eslint")
+                if !touches_lint {
+                    continue
+                }
+                match pair.value {
+                    .Str(command) => {
+                        if jsl_find_word_ci(command, "eslint").is_some() {
+                            return true
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    false
+}
+
 pub fn collect_prefer_oxlint_over_eslint_repository(context: RuleContext) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
     if !context.eslint.uses_eslint || context.eslint.uses_oxlint {
         return findings
     }
     let .Some(scan) = context.scan_context else { return findings }
+    if !jsl_has_eslint_evidence(scan) {
+        return findings
+    }
     let compatible: Vec<str> = Vec.new()
     for name in context.eslint.plugin_names.clone() {
         if !context.eslint.unsupported_plugin_names.contains(name.clone()) {

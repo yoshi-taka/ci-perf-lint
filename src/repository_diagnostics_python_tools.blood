@@ -223,7 +223,7 @@ fn rdt_config_from_entries(
     text: str,
     entries: Vec<(str, str)>,
 ) -> Option<RdtPytestConfig> {
-    if entries.len() == 0 {
+    if entries.len() == 0 && !(file_path == "pytest.ini" && text.len() > 0) {
         return .None
     }
     let testpaths = false

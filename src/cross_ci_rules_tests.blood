@@ -29,6 +29,14 @@ test "CircleCI docker build without layer cache" {
 }
 
 test "Buildkite and GitLab docker builds without layer cache" {
+    let commands = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo",
+        "steps:\n  - label: build\n    commands:\n      - npm run build\n      - docker build -t app .\n")?
+    let docker = collect_docker_build_without_layer_cache_buildkite([commands.clone()])
+    assert docker[0].location.line == 5
+    assert docker[0].location.column == 9
+    let npm = collect_prefer_node_run_over_npm_run_buildkite([commands.clone()], .None)
+    assert npm[0].location.line == 2
+    assert npm[0].location.column == 5
     let bk = "steps:\n  - label: build\n    command: docker build -t app .\n"
     let dkb = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", bk)?
     let dkbs = Vec.new()

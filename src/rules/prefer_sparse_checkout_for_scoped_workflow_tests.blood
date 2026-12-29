@@ -23,6 +23,17 @@ test "sparse-checkout flags narrow release job with explicit full history" {
     assert findings[0].message.contains("appears to keep history available")
     assert findings[0].why.contains("\"packages/opencode\"")
     assert findings[0].suggestion.contains("Keep fetch-depth: 0")
+    let peer = psc_workflow(
+        "    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n          sparse-checkout: packages/app\n      - run: git describe --tags --always > packages/app/dist/version.txt\n",
+    )?
+    peer.relative_path = "example.yml"
+    let examples = collect_repository_precedent_signals([peer.clone()])
+    let enriched = psc_check_with_precedents(w, examples.sparse_checkout_scoped)
+    assert enriched[0].why.contains("`example.yml:publish`")
+    assert enriched[0].ai_handoff.contains("existing sparse-checkout pattern")
+    assert rd_workflows_have_sparse_checkout([peer.clone()])
+    let comment = psc_workflow("    steps:\n      - uses: actions/checkout@v4\n        # sparse-checkout\n")?
+    assert !rd_workflows_have_sparse_checkout([comment.clone()])
 }
 
 test "sparse-checkout uses softer wording without explicit full-history signals" {

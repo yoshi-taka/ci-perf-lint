@@ -252,7 +252,7 @@ priv fn parse_doc_body(src: [u8], mut p: Parser, explicit_start: bool) -> bool f
                 let raw_end: u64 = scan_plain_fast(src, item_start, false)
                 if raw_end < n && src[raw_end] == ':' && is_ws_or_eof_at(src, raw_end + 1u64) {
                     if on_same_line && !can_compact {
-                        fail make_err(src, .Syntax, raw_end, "mapping values are not allowed in this context")
+                        fail make_err(src, .Syntax, item_start, "Nested mappings are not allowed in compact mappings")
                     }
                     if had_tab {
                         fail make_err(src, .InvalidTab, tab_off, "tab character cannot be used for indentation")
@@ -521,7 +521,7 @@ priv fn parse_doc_body(src: [u8], mut p: Parser, explicit_start: bool) -> bool f
             let raw_end: u64 = scan_plain_fast(src, ps, false)
             if raw_end < n && src[raw_end] == ':' && is_ws_or_eof_at(src, raw_end + 1u64) {
                 if on_same_line && !can_compact {
-                    fail make_err(src, .Syntax, raw_end, "mapping values are not allowed in this context")
+                    fail make_err(src, .Syntax, ps, "Nested mappings are not allowed in compact mappings")
                 }
                 if had_tab {
                     fail make_err(src, .InvalidTab, tab_off, "tab character cannot be used for indentation")
@@ -720,6 +720,9 @@ priv fn parse_doc_body(src: [u8], mut p: Parser, explicit_start: bool) -> bool f
             if !block_is_plain_start(src, p.pos) {
                 if kc == '%' && p.pos == p.line_start {
                     fail make_err(src, .InvalidDirective, p.pos, "directive must follow '...' document end marker")
+                }
+                if kc == '-' && is_ws_or_eof_at(src, p.pos + 1u64) {
+                    fail make_err(src, .Syntax, p.pos, "Unexpected seq-item-ind at node end")
                 }
                 fail make_err(src, .Syntax, p.pos, "unexpected token in block mapping key")
             }

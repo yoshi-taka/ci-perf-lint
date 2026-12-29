@@ -224,6 +224,12 @@ fn wf_yaml_line_text(source: str, line_no: u64) -> str {
 }
 
 pub fn workflow_yaml_error_detail(source: str, err: yaml.Error) -> str {
+    match err.kind {
+        .BadReference => {
+            return "${err.msg} at line ${err.line}, column ${err.col}".clone()
+        }
+        _ => {}
+    }
     let target_line = if err.line < 1u64 { 1u64 } else { err.line }
     let mut_line = wf_yaml_line_text(source, target_line)
     let mut_first_non_space: u64 = 1

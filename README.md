@@ -160,7 +160,7 @@ See `ci-perf-lint --help` for all options.
 
 ## Development
 
-Requires Blood 0.0.25.
+Requires Blood 0.0.26.
 
 ```sh
 bun install && bun run setup-hooks

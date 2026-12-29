@@ -25,7 +25,7 @@ async function rebuild() {
 }
 if (development) await rebuild();
 else if (!(await Bun.file(path.join(output, "index.html")).exists())) {
-  throw new Error("No site build found. Run bun run docs:build first.");
+  throw new Error("No site build found. Run bun run --cwd site build from the repository root.");
 }
 const watcher = development
   ? watchSiteSources(rootDir, {

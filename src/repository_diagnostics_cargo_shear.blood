@@ -1172,7 +1172,7 @@ fn cs_compute_coverage(
                     }
                 }
                 let run = step.run ?? ""
-                for invocation in shell_invocations(run, false) {
+                for invocation in shell_invocations(run, true) {
                     if invocation.len() == 0 {
                         continue
                     }

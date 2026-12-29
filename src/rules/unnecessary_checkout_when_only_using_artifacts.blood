@@ -411,6 +411,28 @@ fn word_starts_letter(word: str) -> bool {
     (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
 }
 
+/// The TS rule applies its command regexes directly to the whole script text,
+/// so local helper `require`/`import` calls in github-script count as
+/// repository access even though the script is not a shell command.
+fn uco_script_repository_execution(script: str) -> bool {
+    if uco_relative_call(script, "require")
+        || uco_relative_call(script, "import")
+        || uco_from_relative(script)
+    {
+        return true
+    }
+    let lowered = ascii_lower(script)
+    if wa_has_word(lowered, "github_workspace") {
+        return true
+    }
+    for words in shell_invocations(script, false) {
+        if uco_repository_execution_pattern(words) {
+            return true
+        }
+    }
+    false
+}
+
 fn uco_helper_script(words: Vec<str>) -> bool {
     if words.len() < 2 {
         return false
@@ -452,6 +474,9 @@ fn uco_job_has_repository_tooling(workflow: WorkflowDocument, job: WorkflowJob) 
         if uco_uses_starts_with(step, "actions/github-script@") {
             let script = uco_with_string(workflow.doc, step, "script")
             if !script.is_empty() {
+                if uco_script_repository_execution(script) {
+                    return true
+                }
                 for words in repository_invocations(script) {
                     if uco_repository_execution_pattern(words) {
                         return true

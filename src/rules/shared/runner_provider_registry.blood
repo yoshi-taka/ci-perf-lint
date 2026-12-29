@@ -23,21 +23,15 @@ pub fn matches_runner_provider(label: str, provider: str) -> bool {
             return true
         }
         if l.starts_with("namespace-profile-") && l.len() > 18 {
-            let rest = l[18..]
-            let i: u64 = 0
-            while i < rest.len() {
-                let b = rest.byte(i)
-                let ok = (b >= 48 && b <= 57)
-                    || (b >= 97 && b <= 122)
-                    || b == 95
-                    || b == 46
-                    || b == 45
-                if !ok {
-                    return false
-                }
-                i += 1
+            let b = l.byte(18)
+            let ok = (b >= 48 && b <= 57)
+                || (b >= 97 && b <= 122)
+                || b == 95
+                || b == 46
+                || b == 45
+            if ok {
+                return true
             }
-            return true
         }
     }
     false

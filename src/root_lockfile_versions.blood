@@ -1242,6 +1242,13 @@ pub fn rlf_read_root_file_versions(
     rlf_read_versions_for_directory(scan, file_name, manifest, "")
 }
 
+/// Resolve one root manifest dependency from the first matching root lockfile.
+pub fn rlf_read_locked_root_version(scan: RepositoryScanContext, name: str) -> Option<str> {
+    let pkg_text = scan.cached_text("package.json") ?? return .None
+    let pkg = parse_package_json_object_text(pkg_text) ?? return .None
+    rlf_read_locked_version(scan, pkg, "", name)
+}
+
 pub fn read_root_lockfile_versions(
     scan: RepositoryScanContext,
     file_name: str,

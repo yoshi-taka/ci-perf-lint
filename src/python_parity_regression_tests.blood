@@ -1,0 +1,312 @@
+namespace actions_performance_lint
+
+fn ppr_ctx_with(files: Vec<(str, str)>) -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml")
+    let scan = RepositoryScanContext.new(".")
+    for pair in files {
+        let _ = scan.known_paths.insert(pair.0.clone())
+        let _ = scan.text_cache.insert(pair.0.clone(), pair.1.clone())
+    }
+    ctx.scan_context = .Some(scan)
+    ctx
+}
+
+fn ppr_wf(run: str) -> WorkflowDocument fails { WorkflowParseError } {
+    let source = "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n"
+    for line in run.split("\n") {
+        source.push("          ")
+        source.push(line)
+        source.push("\n")
+    }
+    parse_workflow(".github/workflows/ci.yml", "", source)?
+}
+
+test "python parity: mypy num workers shell, env, config and substitution evidence" {
+    let wfs_echo = Vec.new()
+    wfs_echo.push(ppr_wf("echo \"$$(mypy src)\"")?)
+    let ctx_echo = ppr_ctx_with([("requirements.txt", "mypy==2.4.0\n")])
+    assert collect_prefer_mypy_num_workers_repository(ctx_echo, wfs_echo).len() == 1
+
+    let wfs_python_m = Vec.new()
+    wfs_python_m.push(ppr_wf("python -m mypy src")?)
+    let ctx_python_m = ppr_ctx_with([("requirements.txt", "mypy==2.4.0\n")])
+    assert collect_prefer_mypy_num_workers_repository(ctx_python_m, wfs_python_m).len() == 1
+
+    let wfs_n8 = Vec.new()
+    wfs_n8.push(ppr_wf("mypy -n8 src")?)
+    let ctx_n8 = ppr_ctx_with([("requirements.txt", "mypy==2.4.0\n")])
+    assert collect_prefer_mypy_num_workers_repository(ctx_n8, wfs_n8).len() == 0
+
+    let wfs_exclude = Vec.new()
+    wfs_exclude.push(ppr_wf("mypy --exclude '--num-workers=8' src")?)
+    let ctx_exclude = ppr_ctx_with([("requirements.txt", "mypy==2.4.0\n")])
+    assert collect_prefer_mypy_num_workers_repository(ctx_exclude, wfs_exclude).len() == 1
+
+    let wfs_export = Vec.new()
+    wfs_export.push(ppr_wf("export MYPY_NUM_WORKERS=8\nmypy src")?)
+    let ctx_export = ppr_ctx_with([("requirements.txt", "mypy==2.4.0\n")])
+    assert collect_prefer_mypy_num_workers_repository(ctx_export, wfs_export).len() == 0
+
+    let wfs_echo_assign = Vec.new()
+    wfs_echo_assign.push(ppr_wf("MYPY_NUM_WORKERS=8 echo configured\nmypy src")?)
+    let ctx_echo_assign = ppr_ctx_with([("requirements.txt", "mypy==2.4.0\n")])
+    assert collect_prefer_mypy_num_workers_repository(ctx_echo_assign, wfs_echo_assign).len() == 1
+
+    let wfs_ini = Vec.new()
+    wfs_ini.push(ppr_wf("mypy src")?)
+    let ctx_ini = ppr_ctx_with([
+        ("requirements-dev.txt", "mypy==2.0.0\n"),
+        ("mypy.ini", "[mypy]\nnum_workers = 8\n"),
+    ])
+    assert collect_prefer_mypy_num_workers_repository(ctx_ini, wfs_ini).len() == 0
+
+    let wfs_job_env = Vec.new()
+    wfs_job_env.push(parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    env:\n      MYPY_NUM_WORKERS: 8\n    steps:\n      - run: mypy src\n  untuned:\n    runs-on: ubuntu-latest\n    steps:\n      - run: mypy src\n",
+    )?)
+    let ctx_job_env = ppr_ctx_with([("requirements.txt", "mypy==2.4.0\n")])
+    assert collect_prefer_mypy_num_workers_repository(ctx_job_env, wfs_job_env).len() == 1
+
+    let wfs_github_env = Vec.new()
+    wfs_github_env.push(parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \"MYPY_NUM_WORKERS=8\" >> \"$$GITHUB_ENV\"\n      - run: mypy src\n",
+    )?)
+    let ctx_github_env = ppr_ctx_with([("requirements.txt", "mypy==2.4.0\n")])
+    assert collect_prefer_mypy_num_workers_repository(ctx_github_env, wfs_github_env).len() == 0
+}
+
+test "python parity: pandas polars numpy scipy inline tables and comments" {
+    let cases = [
+        ("pandas", "prefer-pandas-3-1", "2.0.0"),
+        ("polars", "prefer-polars-2-1", "2.0.0"),
+        ("numpy", "prefer-numpy-2-5", "2.0.0"),
+        ("scipy", "prefer-scipy-1-18", "1.17.0"),
+    ]
+    for item in cases {
+        let package = item.0
+        let rule = item.1
+        let version = item.2
+        let poetry = "[tool.poetry.group.test.dependencies]\n${package} = { version = \"==${version}\", python = \"<3.12\" }\n"
+        let ctx = ppr_ctx_with([("pyproject.toml", poetry)])
+        let findings = if rule == "prefer-numpy-2-5" {
+            collect_prefer_numpy_2_5(ctx)
+        } else if rule == "prefer-polars-2-1" {
+            collect_prefer_polars_2_1(ctx)
+        } else if rule == "prefer-scipy-1-18" {
+            collect_prefer_scipy_1_18(ctx)
+        } else {
+            collect_prefer_pandas_3_1(ctx)
+        }
+        assert findings.len() == 1
+        assert findings[0].rule_id == rule
+        assert findings[0].location.path == "pyproject.toml"
+        assert findings[0].location.line == 2
+    }
+
+    let pandas_floor = ppr_ctx_with([(
+        "pyproject.toml",
+        "[project]\ndependencies = [\"pandas>=2\"] # \"pandas==1.5.3\"\n",
+    )])
+    let v2 = collect_prefer_pandas_v2_or_polars(pandas_floor)
+    assert v2.len() == 0
+    let ctx_floor = ppr_ctx_with([(
+        "pyproject.toml",
+        "[project]\ndependencies = [\"pandas>=2\"] # \"pandas==1.5.3\"\n",
+    )])
+    let p31 = collect_prefer_pandas_3_1(ctx_floor)
+    assert p31.len() == 1
+    assert p31[0].rule_id == "prefer-pandas-3-1"
+
+    let numpy_comment = ppr_ctx_with([(
+        "pyproject.toml",
+        "[project]\ndescription = \"numpy==1.26.4\"\ndependencies = [\"numpy>=2.5\"] # \"numpy==1.26.4\"\n[tool.example]\nmessage = \"numpy==2.0.0\"\n",
+    )])
+    assert collect_prefer_numpy_2_5(numpy_comment).len() == 0
+
+    let optional_comment = ppr_ctx_with([(
+        "pyproject.toml",
+        "[project.optional-dependencies]\ntest = [\"pytest\"] # \"pandas==1.5.3\"\n",
+    )])
+    assert collect_prefer_pandas_v2_or_polars(optional_comment).len() == 0
+
+    let lock_ctx = ppr_ctx_with([(
+        "poetry.lock",
+        "[[package]]\nname = \"numpy\"\nversion = \"2.4.1\"\n",
+    )])
+    let lock_findings = collect_prefer_numpy_2_5(lock_ctx)
+    assert lock_findings.len() == 1
+    assert lock_findings[0].message.contains("resolves numpy 2.4.1")
+    assert lock_findings[0].location.line == 3
+}
+
+test "python parity: pyright pins handle extras, nested paths, comments and lock records" {
+    provide { std.sys.SystemFs } {
+    let extras = ppr_ctx_with([(
+        "requirements.txt",
+        "pyright[nodejs]==1.1.370.post0 ; python_version >= \"3.10\"\n",
+    )])
+    let f1 = collect_prefer_pyright_performance_milestone(extras)
+    assert f1.len() == 1
+    assert f1[0].message.contains("1.1.370.post0")
+
+    let nested = ppr_ctx_with([(
+        "requirements/dev.txt",
+        "pyright==1.1.371 \\\n    --hash=sha256:abcd\n",
+    )])
+    assert collect_prefer_pyright_performance_milestone(nested).len() == 1
+
+    let comments = ppr_ctx_with([("requirements.txt", "# pyright==1.1.300\nnot-pyright==1.1.300\n")])
+    assert collect_prefer_pyright_performance_milestone(comments).len() == 0
+
+    let group_comment = ppr_ctx_with([(
+        "pyproject.toml",
+        "[dependency-groups]\ndev = [ \"ruff\", # \"pyright==1.1.300\"\n]\n",
+    )])
+    assert collect_prefer_pyright_performance_milestone(group_comment).len() == 0
+
+    let metadata = ppr_ctx_with([("uv.lock", "[metadata]\nname = \"pyright\"\nversion = \"1.1.300\"\n")])
+    assert collect_prefer_pyright_performance_milestone(metadata).len() == 0
+
+    let lock = ppr_ctx_with([(
+        "uv.lock",
+        "version = 1\n\n[[package]]\nname = \"pyright\"\nversion = \"1.1.370\"\n",
+    )])
+    let fl = collect_prefer_pyright_performance_milestone(lock)
+    assert fl.len() == 1
+    assert fl[0].location.line == 5
+
+    let modern = ppr_ctx_with([("requirements.txt", "pyright==1.1.372.post0\n")])
+    assert collect_prefer_pyright_performance_milestone(modern).len() == 0
+    }
+}
+
+test "python parity: mypy production bundle setup.cfg and CDK assets" {
+    let cfg = ppr_ctx_with([(
+        "setup.cfg",
+        "[metadata]\nname = example\n[options]\ninstall_requires =\n    requests\n    mypy\n",
+    )])
+    let f = collect_avoid_mypy_production_bundle(cfg)
+    assert f.len() == 1
+    assert f[0].rule_id == "avoid-mypy-production-bundle"
+    assert f[0].location.path == "setup.cfg"
+    assert f[0].location.line == 6
+    assert f[0].location.column == 5
+    assert f[0].message.contains("(options)")
+
+    let cdk = ppr_ctx_with([
+        (
+            "cdk.out/manifest.json",
+            "{\"version\":\"18.0.0\",\"artifacts\":{\"Asset123\":{\"type\":\"aws:cdk:asset\",\"path\":\"asset123\",\"id\":\"Asset123\",\"packaging\":\"zip\"}}}",
+        ),
+        ("cdk.out/asset123/index.py", "def handler(): pass\n"),
+        ("cdk.out/asset123/mypy/__init__.py", "# mypy package\n"),
+    ])
+    let cf = collect_avoid_mypy_production_bundle(cdk)
+    assert cf.len() == 1
+    assert cf[0].rule_id == "avoid-mypy-production-bundle"
+    assert cf[0].location.path == "cdk.out/manifest.json"
+    assert cf[0].location.line == 1
+    assert cf[0].score == 70
+    assert cf[0].message.contains("CDK asset at cdk.out/asset123")
+    assert cf[0].message.contains("mypy/__init__.py")
+}
+
+test "python parity: pytest-xdist env override and config suppression" {
+    let ctx = RuleContext.new()
+    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml")
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.known_paths.insert("pyproject.toml")
+    let _ = scan.text_cache.insert(
+        "pyproject.toml",
+        "[project]\ndependencies = [\"pytest\", \"pytest-xdist\"]\n",
+    )
+    let i: u64 = 0
+    while i < 30 {
+        let _ = scan.known_paths.insert("tests/test_${i}.py".clone())
+        i += 1
+    }
+    ctx.scan_context = .Some(scan.clone())
+    let wfs = Vec.new()
+    wfs.push(parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "on: push\nenv:\n  PYTEST_ARGS: '-n auto'\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pytest $$PYTEST_ARGS tests\n        env:\n          PYTEST_ARGS: '--tb=native'\n",
+    )?)
+    let findings = collect_pytest_xdist_installed_but_not_used_repository(ctx, wfs)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "pytest-xdist-installed-but-not-used"
+    assert findings[0].message.contains("pytest $$PYTEST_ARGS tests")
+
+    let cfg_ctx = RuleContext.new()
+    cfg_ctx.primary_workflow_path = .Some(".github/workflows/ci.yml")
+    let cfg_scan = RepositoryScanContext.new(".")
+    let _ = cfg_scan.known_paths.insert("pyproject.toml")
+    let _ = cfg_scan.text_cache.insert(
+        "pyproject.toml",
+        "[project]\ndependencies = [\"pytest\", \"pytest-xdist\"]\n[tool.pytest.ini_options]\naddopts = \"-n auto\"\n",
+    )
+    let j: u64 = 0
+    while j < 30 {
+        let _ = cfg_scan.known_paths.insert("tests/test_${j}.py".clone())
+        j += 1
+    }
+    cfg_ctx.scan_context = .Some(cfg_scan)
+    let wfs2 = Vec.new()
+    wfs2.push(parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pytest tests\n",
+    )?)
+    assert collect_pytest_xdist_installed_but_not_used_repository(cfg_ctx, wfs2).len() == 0
+}
+
+test "python parity: gate helper sees non-GitHub rye sync and python commands" {
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    let circle = parse_circleci(
+        "/repo/.circleci/config.yml",
+        "/repo",
+        "version: 2.1\njobs:\n  check:\n    docker:\n      - image: cimg/base:stable\n    steps:\n      - run: rye sync --all-features\nworkflows:\n  ci:\n    jobs: [check]\n",
+    )?
+    let _ = scan.circleci_docs.push(circle)
+    ctx.scan_context = .Some(scan)
+    assert rd_repository_has_python_ecosystem(ctx, Vec.new())
+
+    let gl_ctx = RuleContext.new()
+    let gl_scan = RepositoryScanContext.new(".")
+    let gl = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "check:\n  script:\n    - pip install pydantic\n",
+    )?
+    let _ = gl_scan.gitlab_docs.push(gl)
+    gl_ctx.scan_context = .Some(gl_scan)
+    assert rd_repository_has_python_ecosystem(gl_ctx, Vec.new())
+
+    let bk_ctx = RuleContext.new()
+    let bk_scan = RepositoryScanContext.new(".")
+    let bk = parse_buildkite_pipeline(
+        "/repo/.buildkite/pipeline.yml",
+        "/repo",
+        "steps:\n  - command: \"rye sync --all-features\"\n",
+    )?
+    let _ = bk_scan.buildkite_docs.push(bk)
+    bk_ctx.scan_context = .Some(bk_scan)
+    assert rd_repository_has_python_ecosystem(bk_ctx, Vec.new())
+
+    let none_ctx = RuleContext.new()
+    let none_scan = RepositoryScanContext.new(".")
+    let none_gl = parse_gitlab_ci(
+        "/repo/.gitlab-ci.yml",
+        "/repo",
+        "check:\n  script:\n    - echo ok\n",
+    )?
+    let _ = none_scan.gitlab_docs.push(none_gl)
+    none_ctx.scan_context = .Some(none_scan)
+    assert !rd_repository_has_python_ecosystem(none_ctx, Vec.new())
+}

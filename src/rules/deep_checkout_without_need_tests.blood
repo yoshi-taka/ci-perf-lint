@@ -9,34 +9,153 @@ fn dcwn_test_wf(body: str) -> WorkflowDocument fails { WorkflowParseError } {
 }
 
 test "deep checkout flags unneeded full history" {
-    let w = dcwn_test_wf("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - run: npm test\n")?
-    let findings = check_deep_checkout_without_need(w, RuleContext.new())
-    assert findings.len() == 1
-    assert findings[0].rule_id == "deep-checkout-without-need"
-    assert findings[0].confidence == .Medium
-    assert findings[0].score == 70
-    assert findings[0].message.contains("no history-dependent command")
-    assert findings[0].suggestion.contains("fetch-tags: true")
+    provide { std.sys.SystemFs } {
+        let w = dcwn_test_wf("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - run: npm test\n")?
+        let findings = check_deep_checkout_without_need(w, RuleContext.new())
+        assert findings.len() == 1
+        assert findings[0].rule_id == "deep-checkout-without-need"
+        assert findings[0].confidence == .Medium
+        assert findings[0].score == 70
+        assert findings[0].message.contains("no history-dependent command")
+        assert findings[0].suggestion.contains("fetch-tags: true")
+    }
 }
 
 test "deep checkout skips justified, bounded and nx-set-shas cases" {
-    let history = dcwn_test_wf("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - run: git log -1\n")?
-    assert check_deep_checkout_without_need(history, RuleContext.new()).len() == 0
-    let tags = dcwn_test_wf("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n          fetch-tags: true\n")?
-    assert check_deep_checkout_without_need(tags, RuleContext.new()).len() == 0
-    let bounded = dcwn_test_wf("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 100\n")?
-    assert check_deep_checkout_without_need(bounded, RuleContext.new()).len() == 0
+    provide { std.sys.SystemFs } {
+        let history = dcwn_test_wf("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - run: git log -1\n")?
+        assert check_deep_checkout_without_need(history, RuleContext.new()).len() == 0
+        let tags = dcwn_test_wf("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n          fetch-tags: true\n")?
+        assert check_deep_checkout_without_need(tags, RuleContext.new()).len() == 0
+        let bounded = dcwn_test_wf("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 100\n")?
+        assert check_deep_checkout_without_need(bounded, RuleContext.new()).len() == 0
 
-    let nx = dcwn_test_wf("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - uses: nrwl/nx-set-shas@v4\n")?
-    let nx_findings = check_deep_checkout_without_need(nx, RuleContext.new())
-    assert nx_findings.len() == 1
-    assert nx_findings[0].message.contains("nrwl/nx-set-shas")
-    assert nx_findings[0].suggestion.contains("fetch-depth: 2")
+        let nx = dcwn_test_wf("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - uses: nrwl/nx-set-shas@v4\n")?
+        let nx_findings = check_deep_checkout_without_need(nx, RuleContext.new())
+        assert nx_findings.len() == 1
+        assert nx_findings[0].message.contains("nrwl/nx-set-shas")
+        assert nx_findings[0].suggestion.contains("fetch-depth: 2")
 
-    let mutation_job = parse_workflow(
-        "wf.yml",
-        "",
-        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: write\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - run: npm publish\n",
-    )?
-    assert check_deep_checkout_without_need(mutation_job, RuleContext.new()).len() == 0
+        let mutation_job = parse_workflow(
+            "wf.yml",
+            "",
+            "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: write\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - run: npm publish\n",
+        )?
+        assert check_deep_checkout_without_need(mutation_job, RuleContext.new()).len() == 0
+    }
+}
+
+test "deep checkout respects Cargo build-script git history evidence" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-deep-cargo")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let w = dcwn_test_wf("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - run: cargo test\n")?
+
+        std.sys.write_text(
+            "$root/Cargo.toml",
+            "[package]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+        )?
+        std.sys.write_text(
+            "$root/build.rs",
+            "fn main() { run(&[\"git\", \"describe\", \"--tags\"]); }\n",
+        )?
+        let ctx = RuleContext.new()
+        ctx.scan_context = .Some(RepositoryScanContext.new(root))
+        assert check_deep_checkout_without_need(w, ctx).len() == 0
+
+        let cached_scan = RepositoryScanContext.new(root)
+        let _ = cached_scan.text_cache.insert(
+            "Cargo.toml",
+            "[package]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+        )
+        let _ = cached_scan.text_cache.insert(
+            "build.rs",
+            "fn main() { run(&[\"git\", \"describe\", \"--tags\"]); }\n",
+        )
+        let cached_ctx = RuleContext.new()
+        cached_ctx.scan_context = .Some(cached_scan)
+        assert check_deep_checkout_without_need_cached(w, cached_ctx).len() == 0
+
+        std.sys.write_text("$root/build.rs", "fn main() {}\n")?
+        let plain_ctx = RuleContext.new()
+        plain_ctx.scan_context = .Some(RepositoryScanContext.new(root))
+        assert check_deep_checkout_without_need(w, plain_ctx).len() == 1
+    }
+}
+
+test "deep checkout resolves custom Cargo build file and honors build false" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-deep-cargo-custom")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let w = dcwn_test_wf("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - run: cargo check\n")?
+
+        std.sys.write_text(
+            "$root/Cargo.toml",
+            "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nbuild = \"version.rs\"\n",
+        )?
+        std.sys.write_text(
+            "$root/version.rs",
+            "fn main() { Command::new(\"git\").args([\"describe\"]); }\n",
+        )?
+        let custom_ctx = RuleContext.new()
+        custom_ctx.scan_context = .Some(RepositoryScanContext.new(root))
+        assert check_deep_checkout_without_need(w, custom_ctx).len() == 0
+
+        std.sys.write_text(
+            "$root/Cargo.toml",
+            "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nbuild = false\n",
+        )?
+        let disabled_ctx = RuleContext.new()
+        disabled_ctx.scan_context = .Some(RepositoryScanContext.new(root))
+        assert check_deep_checkout_without_need(w, disabled_ctx).len() == 1
+    }
+}
+
+test "deep checkout ignores Cargo history outside the repository" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-deep-cargo-escape")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = std.r#test.TempDir.path(tmp)
+        let root = "$base/repo"
+        let outside = "$base/outside"
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.make_dir_all(outside)?
+        std.sys.write_text(
+            "$outside/Cargo.toml",
+            "[package]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+        )?
+        std.sys.write_text(
+            "$outside/build.rs",
+            "fn main() { run(&[\"git\", \"describe\", \"--tags\"]); }\n",
+        )?
+        std.sys.write_text(
+            "$root/Cargo.toml",
+            "[package]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+        )?
+        let _ = std.sys.Fs.symlink("$outside", "$root/linked") ?? { () }
+
+        let escaped = dcwn_test_wf(
+            "      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - run: cargo test\n        working-directory: ../outside\n",
+        )?
+        let escaped_ctx = RuleContext.new()
+        escaped_ctx.scan_context = .Some(RepositoryScanContext.new(root))
+        assert check_deep_checkout_without_need(escaped, escaped_ctx).len() == 1
+
+        let linked = dcwn_test_wf(
+            "      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - run: cargo test\n        working-directory: linked\n",
+        )?
+        let linked_ctx = RuleContext.new()
+        linked_ctx.scan_context = .Some(RepositoryScanContext.new(root))
+        assert check_deep_checkout_without_need(linked, linked_ctx).len() == 1
+
+        let _ = std.sys.Fs.symlink("$outside/build.rs", "$root/build.rs") ?? { () }
+        let symlinked_build = dcwn_test_wf(
+            "      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - run: cargo test\n",
+        )?
+        let build_ctx = RuleContext.new()
+        build_ctx.scan_context = .Some(RepositoryScanContext.new(root))
+        assert check_deep_checkout_without_need(symlinked_build, build_ctx).len() == 1
+    }
 }

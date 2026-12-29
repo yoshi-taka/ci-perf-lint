@@ -66,6 +66,57 @@ fn hp_join(dir: str, name: str) -> str {
     }
 }
 
+fn hp_path_unowned(scan: RepositoryScanContext, relative: str) -> bool {
+    let target = relative.trim().clone()
+    if scan.unowned_paths.contains(target.clone()) {
+        return true
+    }
+    let mut_current = target
+    while mut_current.contains("/") {
+        let slash = mut_current.rfind("/") ?? mut_current.len()
+        if slash >= mut_current.len() {
+            break
+        }
+        mut_current = mut_current[..slash].clone()
+        if scan.unowned_paths.contains(mut_current.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn hp_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn hp_contains_word_ascii(text: str, word: str) -> bool {
+    if word.len() == 0 || text.len() < word.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i + word.len() <= text.len() {
+        let mut_j: u64 = 0
+        let mut_match = true
+        while mut_j < word.len() {
+            if text.byte(i + mut_j) != word.byte(mut_j) {
+                mut_match = false
+                break
+            }
+            mut_j += 1
+        }
+        if mut_match {
+            let before_ok = i == 0 || !hp_is_word_byte(text.byte(i - 1))
+            let end = i + word.len()
+            let after_ok = end >= text.len() || !hp_is_word_byte(text.byte(end))
+            if before_ok && after_ok {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
 // ── Hatch project reader ──────────────────────
 
 struct HatchProjectConfig {
@@ -78,15 +129,33 @@ fn hp_hatch_read_project(
     cwd: str,
 ) -> Option<HatchProjectConfig> {
     let literal = hp_safe_literal_directory(cwd) ?? return .None
+    if hp_path_unowned(scan, literal) {
+        return .None
+    }
     let mut_dir = literal
     let depth: u64 = 0
     while depth < 128 {
         let manifest = hp_join(mut_dir, "pyproject.toml")
         let setup = hp_join(mut_dir, "setup.py")
-        let has_manifest = scan.cached_has(manifest)
-        let has_setup = scan.cached_has(setup)
-        if has_manifest || has_setup {
+        let manifest_unowned = hp_path_unowned(scan, manifest)
+        let manifest_known = scan.cached_has(manifest)
+        let manifest_present = manifest_known || manifest_unowned
+        let setup_unowned = hp_path_unowned(scan, setup)
+        let setup_known = scan.cached_has(setup)
+        let setup_present = setup_known || setup_unowned
+        if manifest_present || setup_present {
+            if manifest_present {
+                if manifest_unowned {
+                    return .None
+                }
+            } else if setup_unowned {
+                return .None
+            }
             let standalone = hp_join(mut_dir, "hatch.toml")
+            if hp_path_unowned(scan, standalone) {
+                return .None
+            }
+            let has_manifest = manifest_known
             let has_standalone = scan.cached_has(standalone)
             let meta: Option<PythonProjectMetadata> = if has_manifest {
                 match scan.cached_text(manifest) {
@@ -683,10 +752,13 @@ fn hp_pdm_boolean_value(value: YamlValue) -> PdmUvSetting {
 
 fn hp_pdm_config_at(scan: RepositoryScanContext, directory: str) -> Option<PdmProjectConfig> {
     let dot_pdm = hp_join(directory, ".pdm.toml")
-    if scan.cached_has(dot_pdm) {
+    if scan.cached_has(dot_pdm) || hp_path_unowned(scan, dot_pdm) {
         return .None
     }
     let relative = hp_join(directory, "pdm.toml")
+    if hp_path_unowned(scan, relative) {
+        return .None
+    }
     if !scan.cached_has(relative) {
         return .Some(PdmProjectConfig { directory: directory.clone(), use_uv: .Unset })
     }
@@ -702,10 +774,16 @@ fn hp_pdm_config_at(scan: RepositoryScanContext, directory: str) -> Option<PdmPr
 
 fn hp_pdm_read_project(scan: RepositoryScanContext, cwd: str) -> Option<PdmProjectConfig> {
     let literal = hp_safe_literal_directory(cwd) ?? return .None
+    if hp_path_unowned(scan, literal) {
+        return .None
+    }
     let mut_dir = literal.clone()
     let depth: u64 = 0
     while depth < 128 {
         let manifest = hp_join(mut_dir, "pyproject.toml")
+        if hp_path_unowned(scan, manifest) {
+            return .None
+        }
         if scan.cached_has(manifest) {
             let text = scan.cached_text(manifest) ?? return .None
             match read_python_project_metadata(text, true, "") {
@@ -726,8 +804,12 @@ fn hp_pdm_read_project(scan: RepositoryScanContext, cwd: str) -> Option<PdmProje
         depth += 1
     }
     let lock = hp_join(literal, "pdm.lock")
+    if hp_path_unowned(scan, lock) {
+        return .None
+    }
     let toml = hp_join(literal, "pdm.toml")
-    if scan.cached_has(lock) || scan.cached_has(toml) {
+    let toml_unowned = hp_path_unowned(scan, toml)
+    if scan.cached_has(lock) || scan.cached_has(toml) || toml_unowned {
         return hp_pdm_config_at(scan, literal)
     }
     .None
@@ -1015,7 +1097,7 @@ fn hp_hatch_workflow_candidates(
                 let keys = "HATCH_ENV_TYPE_VIRTUAL_UV_PATH|HATCH_ENV|HATCH_PROJECT|HATCH_CONFIG"
                     .split("|")
                 for k in keys {
-                    if text.contains(k) && !runtime_keys.contains(k.clone()) {
+                    if hp_contains_word_ascii(text, k) && !runtime_keys.contains(k.clone()) {
                         runtime_keys.push(k.clone())
                     }
                 }

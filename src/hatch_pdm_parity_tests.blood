@@ -1,0 +1,218 @@
+namespace actions_performance_lint
+
+// Dedicated regression tests for Hatch/PDM workflow context parity.
+
+fn hp_parity_hatch_workflow() -> str {
+    "name: ci\non: push\njobs:\n  before:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: hatch run lint\n      - run: echo \"HATCH_ENV_TYPE_VIRTUAL_UV_PATH=uv\" >> \"$$GITHUB_ENV\"\n  uncertain:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo \"HATCH_ENV_TYPE_VIRTUAL_UV_PATH=$$UV\" >> \"$$GITHUB_ENV\"\n      - run: hatch run lint\n  explicit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo \"HATCH_ENV_TYPE_VIRTUAL_UV_PATH=$$UV\" >> \"$$GITHUB_ENV\"\n      - run: hatch run lint\n        env:\n          HATCH_ENV_TYPE_VIRTUAL_UV_PATH: \"\"\n  independent:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: hatch run lint\n"
+}
+
+test "hatch runtime env writes are ordered job isolated and overridden by step env" {
+    let source = hp_parity_hatch_workflow()
+    let wf = parse_workflow(".github/workflows/ci.yml", "", source)?
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert(
+        "pyproject.toml",
+        "[project]\nname=\"app\"\nrequires-python=\">=3.12\"\n[tool.hatch.envs.default]\n",
+    )
+    let _ = scan.known_paths.insert("pyproject.toml")
+    let ctx = RuleContext.new()
+    ctx.scan_context = .Some(scan)
+    let findings = check_hatch_without_uv_installer(wf, ctx)
+    assert findings.len() == 3
+    let has_before = false
+    let has_explicit = false
+    let has_independent = false
+    let has_uncertain = false
+    for finding in findings {
+        if finding.message.contains("Job \"before\"") {
+            has_before = true
+        }
+        if finding.message.contains("Job \"explicit\"") {
+            has_explicit = true
+        }
+        if finding.message.contains("Job \"independent\"") {
+            has_independent = true
+        }
+        if finding.message.contains("Job \"uncertain\"") {
+            has_uncertain = true
+        }
+    }
+    assert has_before
+    assert has_explicit
+    assert has_independent
+    assert !has_uncertain
+}
+
+test "linked hatch child configuration is unowned and not read" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.tasks.PoolTasks,
+    } {
+        let external = std.r#test.TempDir.with_prefix("apl-hatch-external")?
+        defer std.r#test.TempDir.close_quiet(move external)
+        let setup = std.r#test.TempDir.with_prefix("apl-hatch-linked")?
+        defer std.r#test.TempDir.close_quiet(move setup)
+        let external_root = std.r#test.TempDir.path(external)
+        let root = std.r#test.TempDir.path(setup)
+        std.sys.write_text(
+            "$external_root/hatch.toml",
+            "EXTERNAL_HATCH_MARKER\n[envs.default]\ninstaller=\"uv\"\n",
+        )?
+        std.sys.Fs.make_dir_all("$root/.github/workflows")?
+        std.sys.Fs.make_dir_all("$root/child")?
+        let source = "name: ci\non: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: hatch run lint\n        working-directory: child\n"
+        std.sys.write_text("$root/.github/workflows/ci.yml", source)?
+        std.sys.write_text(
+            "$root/child/pyproject.toml",
+            "[project]\nname=\"app\"\nrequires-python=\">=3.12\"\n[tool.hatch.envs.default]\n",
+        )?
+        let _ = std.sys.Fs.symlink(
+            "$external_root/hatch.toml",
+            "$root/child/hatch.toml",
+        ) ?? { () }
+        let ctx = build_repository_context(
+            root,
+            1,
+            0,
+            0,
+            .Some(".github/workflows/ci.yml"),
+        )
+        let scan = ctx.scan_context ?? RepositoryScanContext.new(".")
+        assert scan.unowned_paths.contains("child/hatch.toml")
+        assert scan.cached_text("child/hatch.toml").is_none()
+        let wf = parse_workflow(".github/workflows/ci.yml", root, source)?
+        let findings = check_hatch_without_uv_installer(wf, ctx)
+        assert findings.len() == 0
+    }
+}
+
+test "linked pdm child configuration is unowned and not read" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.tasks.PoolTasks,
+    } {
+        let external = std.r#test.TempDir.with_prefix("apl-pdm-external")?
+        defer std.r#test.TempDir.close_quiet(move external)
+        let setup = std.r#test.TempDir.with_prefix("apl-pdm-linked")?
+        defer std.r#test.TempDir.close_quiet(move setup)
+        let external_root = std.r#test.TempDir.path(external)
+        let root = std.r#test.TempDir.path(setup)
+        std.sys.write_text(
+            "$external_root/pdm.toml",
+            "EXTERNAL_PDM_MARKER\nuse_uv=false\n",
+        )?
+        std.sys.Fs.make_dir_all("$root/.github/workflows")?
+        std.sys.Fs.make_dir_all("$root/backend")?
+        let source = "name: ci\non: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: pdm install\n        working-directory: backend\n"
+        std.sys.write_text("$root/.github/workflows/ci.yml", source)?
+        std.sys.write_text(
+            "$root/backend/pyproject.toml",
+            "[project]\nname=\"app\"\nrequires-python=\">=3.12\"\n",
+        )?
+        let _ = std.sys.Fs.symlink(
+            "$external_root/pdm.toml",
+            "$root/backend/pdm.toml",
+        ) ?? { () }
+        let ctx = build_repository_context(
+            root,
+            1,
+            0,
+            0,
+            .Some(".github/workflows/ci.yml"),
+        )
+        let scan = ctx.scan_context ?? RepositoryScanContext.new(".")
+        assert scan.unowned_paths.contains("backend/pdm.toml")
+        assert scan.cached_text("backend/pdm.toml").is_none()
+        let wf = parse_workflow(".github/workflows/ci.yml", root, source)?
+        let findings = check_pdm_without_use_uv(wf, ctx)
+        assert findings.len() == 0
+    }
+}
+
+test "linked root hatch configuration is unowned and preload does not read it" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.tasks.PoolTasks,
+    } {
+        let external = std.r#test.TempDir.with_prefix("apl-hatch-root-external")?
+        defer std.r#test.TempDir.close_quiet(move external)
+        let setup = std.r#test.TempDir.with_prefix("apl-hatch-root-linked")?
+        defer std.r#test.TempDir.close_quiet(move setup)
+        let external_root = std.r#test.TempDir.path(external)
+        let root = std.r#test.TempDir.path(setup)
+        std.sys.write_text(
+            "$external_root/hatch.toml",
+            "EXTERNAL_ROOT_HATCH_MARKER\n[envs.default]\ninstaller=\"uv\"\n",
+        )?
+        std.sys.Fs.make_dir_all("$root/.github/workflows")?
+        let source = "name: ci\non: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: hatch run lint\n"
+        std.sys.write_text("$root/.github/workflows/ci.yml", source)?
+        std.sys.write_text(
+            "$root/pyproject.toml",
+            "[project]\nname=\"app\"\nrequires-python=\">=3.12\"\n[tool.hatch.envs.default]\n",
+        )?
+        let _ = std.sys.Fs.symlink(
+            "$external_root/hatch.toml",
+            "$root/hatch.toml",
+        ) ?? { () }
+        let ctx = build_repository_context(
+            root,
+            1,
+            0,
+            0,
+            .Some(".github/workflows/ci.yml"),
+        )
+        let scan = ctx.scan_context ?? RepositoryScanContext.new(".")
+        assert scan.unowned_paths.contains("hatch.toml")
+        assert scan.cached_text("hatch.toml").is_none()
+        let wf = parse_workflow(".github/workflows/ci.yml", root, source)?
+        let findings = check_hatch_without_uv_installer(wf, ctx)
+        assert findings.len() == 0
+    }
+}
+
+test "linked root python project manifest is unowned and not read before preload" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.tasks.PoolTasks,
+    } {
+        let external = std.r#test.TempDir.with_prefix("apl-python-root-external")?
+        defer std.r#test.TempDir.close_quiet(move external)
+        let setup = std.r#test.TempDir.with_prefix("apl-python-root-linked")?
+        defer std.r#test.TempDir.close_quiet(move setup)
+        let external_root = std.r#test.TempDir.path(external)
+        let root = std.r#test.TempDir.path(setup)
+        std.sys.write_text(
+            "$external_root/pyproject.toml",
+            "EXTERNAL_ROOT_PYPROJECT_MARKER\n[project]\nname=\"app\"\nrequires-python=\">=3.12\"\n[tool.hatch.envs.default]\n",
+        )?
+        std.sys.Fs.make_dir_all("$root/.github/workflows")?
+        let source = "name: ci\non: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: hatch run lint\n"
+        std.sys.write_text("$root/.github/workflows/ci.yml", source)?
+        let _ = std.sys.Fs.symlink(
+            "$external_root/pyproject.toml",
+            "$root/pyproject.toml",
+        ) ?? { () }
+        let ctx = build_repository_context(
+            root,
+            1,
+            0,
+            0,
+            .Some(".github/workflows/ci.yml"),
+        )
+        let scan = ctx.scan_context ?? RepositoryScanContext.new(".")
+        assert scan.unowned_paths.contains("pyproject.toml")
+        assert scan.cached_text("pyproject.toml").is_none()
+        let wf = parse_workflow(".github/workflows/ci.yml", root, source)?
+        let findings = check_hatch_without_uv_installer(wf, ctx)
+        assert findings.len() == 0
+    }
+}

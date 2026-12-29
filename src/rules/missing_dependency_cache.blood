@@ -215,7 +215,7 @@ fn mdc_job_is_release_like(workflow: WorkflowDocument, job: WorkflowJob) -> bool
         if mdc_step_pushes_or_publishes(workflow, step) {
             return true
         }
-        for inv in shell_invocations(step.run ?? "", false) {
+        for inv in shell_invocations(step.run ?? "", true) {
             let tool = if inv.len() > 0 { inv[0] } else { "" }
             let command = if inv.len() > 1 { inv[1] } else { "" }
             if mdc_release_name_matches(tool) {

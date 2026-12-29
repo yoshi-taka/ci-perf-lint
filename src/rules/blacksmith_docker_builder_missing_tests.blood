@@ -26,3 +26,12 @@ test "blacksmith docker builder missing" {
     )?
     assert check_blacksmith_docker_builder_missing(with_setup).len() == 0
 }
+
+test "heredoc shell input makes builder state unknown" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: blacksmith-4vcpu-ubuntu-2404\n    steps:\n      - run: |-\n          bash <<EOF\n          docker buildx use remote\n          EOF\n      - uses: useblacksmith/build-push-action@v2\n        with:\n          push: true\n",
+    )?
+    assert check_blacksmith_docker_builder_missing(w).len() == 0
+}

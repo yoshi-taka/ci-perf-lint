@@ -66,6 +66,20 @@ test "unnecessary-checkout skips repository tooling" {
     assert check_unnecessary_checkout_when_only_using_artifacts(workspace).len() == 0
 }
 
+test "unnecessary-checkout skips github-script repository-local access" {
+    let require_script = uco_workflow("      - uses: actions/github-script@v9\n        with:\n          script: \"const { run } = require('./.github/scripts/prefetch'); await run();\"\n")?
+    assert check_unnecessary_checkout_when_only_using_artifacts(require_script).len() == 0
+
+    let import_script = uco_workflow("      - uses: actions/github-script@v9\n        with:\n          script: \"const mod = await import('./.github/scripts/prefetch.mjs');\"\n")?
+    assert check_unnecessary_checkout_when_only_using_artifacts(import_script).len() == 0
+
+    let workspace_script = uco_workflow("      - uses: actions/github-script@v9\n        with:\n          script: \"const mod = require(process.env.GITHUB_WORKSPACE + '/.github/scripts/prefetch');\"\n")?
+    assert check_unnecessary_checkout_when_only_using_artifacts(workspace_script).len() == 0
+
+    let api_script = uco_workflow("      - uses: actions/github-script@v9\n        with:\n          script: \"await github.rest.issues.listForRepo(context.repo);\"\n")?
+    assert check_unnecessary_checkout_when_only_using_artifacts(api_script).len() == 1
+}
+
 test "unnecessary-checkout skips repository-local actions" {
     let w = uco_workflow("      - uses: $$/.github/actions/process\n")?
     assert check_unnecessary_checkout_when_only_using_artifacts(w).len() == 0

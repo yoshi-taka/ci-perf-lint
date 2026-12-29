@@ -1,9 +1,25 @@
 # Blood port status
 
-Port of the TypeScript linter into `blood/src/*.blood`, one TS module per Blood
-file. `blood check` and `blood test` must stay green after every slice.
+The Blood CLI lives in `src/` at the repository root. The former TypeScript
+implementation and its tests are available at `9219b1a`. Historical entries
+below use the paths that existed at the time of the migration.
 
-## Verification snapshot (2026-12-29, final parity pass)
+## Verification scope (Blood 0.0.26)
+
+[BLOOD-PORT-AUDIT.md](BLOOD-PORT-AUDIT.md) records the follow-up comparison
+against temporary repositories created by the old tests. The fixed fixtures
+below missed differences in rule activation, source analysis, YAML inheritance,
+package versions, file ownership and CLI error handling. Compare diagnostic
+multiplicity, exit codes and full reports separately.
+
+After the fixes, all 6,535 captured invocations matched the TypeScript CLI
+on shared rule counts and exit codes, both in their original modes and when
+replayed in each mode separately. Full reports differed on 52 original-mode
+invocations and 53 per forced mode (wording, list order, additional warnings
+and the Blood-only cache rule). `blood test` passed 1,872 tests on rerun;
+the first run timed out on one Unicode MemFs case. Check and lint passed.
+
+## Verification snapshot (2026-12-29, Blood 0.0.25)
 
 - Closed workspace parity gaps:
   - Full TypeScript-compatible workspace manifest discovery in

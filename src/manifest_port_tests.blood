@@ -1,0 +1,122 @@
+namespace actions_performance_lint
+
+test "Buildkite cancellation points at the label when commands is plural" {
+    let pipeline = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo",
+        "steps:\n  - label: lint\n    commands:\n      - npm run lint\n  - label: prettier-check\n    commands:\n      - npm run prettier-check\n")?
+    provide { std.sys.SystemFs } {
+        let findings = collect_buildkite_missing_cancel_on_build_failing([pipeline.clone()], .None)
+        assert findings[0].location.line == 2
+        assert findings[0].location.column == 12
+    }
+}
+
+test "Buildkite timeout uses word boundaries in unknown plugin labels" {
+    let pipeline = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo",
+        "steps:\n  - label: ':golang: Tests'\n    command: go test ./...\n    plugins:\n      - monorepo-diff#v1.0: {}\n")?
+    assert collect_missing_timeout_buildkite([pipeline.clone()]).is_empty()
+}
+
+test "MSW upgrade excludes aliases to other packages and unstable specs" {
+    for spec in ["npm:other@2.10.4", "2.12.7-beta.1", ">=2.10.2"] {
+        let ctx = rd_test_ctx([("package.json", "{\"devDependencies\":{\"msw\":\"$spec\"}}")])
+        assert collect_consider_msw_3_upgrade(ctx).is_empty()
+    }
+    let (_, error) = parse_package_json_strict_object("{\"name\":")
+    assert (error ?? "").contains("Unexpected EOF")
+}
+
+test "pnpm root pin location skips null devEngines member" {
+    let ctx = rd_test_ctx([("package.json", "{\n  \"devEngines\": {\"packageManager\": null},\n  \"packageManager\": \"pnpm@11.28.5\"\n}")])
+    let result = collect_prefer_pnpm_12_10(ctx)
+    assert result[0].location.line == 3
+    assert result[0].location.column == 3
+}
+
+test "pytest empty section is a real config and file sizes round to tenths" {
+    let ctx = rd_test_ctx([("pytest.ini", "[pytest]\n")])
+    let result = collect_pytest_diagnostics_repository(ctx, Vec.new())
+    assert result[0].location.path == "pytest.ini"
+    assert rd_format_size(11000000) == "10.5 MB"
+}
+
+test "workflow evidence includes stacked PR tools and npm variables" {
+    let wf = parse_workflow("ci.yml", "", "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ghstack land PR\n")?
+    let signals = rsc_stacked_diffs(RepositoryScanContext.new("."), "", [wf.clone()])
+    assert signals.provider == .Some("ghstack")
+    assert signals.evidence[0] == "ci.yml mentions ghstack workflow"
+    assert rsc_mentions_npm_env("echo $$npm_package_version")
+    assert !rsc_mentions_npm_env("npm_test && my_npm_config_foo")
+    assert cx_npmrc_relevant_key("engine-strict=true").is_none()
+}
+
+test "Pyramid scans include empty non-runtime directories" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("apl-pyramid")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.r#test.TempDir.path(dir)
+        std.sys.Fs.make_dir_all("$root/myapp/tests")?
+        let scan = RepositoryScanContext.new(root)
+        let _ = scan.known_paths.insert("app.py")
+        let _ = scan.text_cache.insert("app.py", "config.scan('myapp')")
+        let ctx = RuleContext.new()
+        ctx.scan_context = .Some(scan)
+        let findings = collect_pyramid_config_scan_unrestricted_repository(ctx)
+        assert findings.len() == 1
+        assert findings[0].message.contains("tests")
+    }
+}
+
+test "ESLint config imports and rule keys contribute normalized plugin names" {
+    let plugins: Vec<str> = Vec.new()
+    rsc_eslint_config_plugins(mut plugins, "import p from 'eslint-plugin-prettier/recommended'; const rules = {'react-hooks/rules-of-hooks': 2, '@typescript-eslint/no-shadow': 1};")
+    assert plugins.contains("prettier")
+    assert plugins.contains("react")
+    assert plugins.contains("typescript")
+}
+
+test "Moto requirements use complete stable pins" {
+    assert collect_prefer_moto_5_1_21(rd_test_ctx([("requirements.txt", "moto==5.1.20rc1")])).is_empty()
+    assert collect_prefer_moto_5_1_21(rd_test_ctx([("requirements.txt", "moto==5.1.20 # pinned")])).len() == 1
+}
+
+test "scientific dependency declarations exclude descriptions and comments" {
+    let text = "[project]\ndescription = \"numpy==1.0\"\ndependencies = [\n  \"numpy>=2.5\", # \"numpy==1.0\"\n]\n"
+    assert rpy_sci_declaration_pin("pyproject.toml", text, "numpy", (2, 5, 0)).is_none()
+    let poetry = "[tool.poetry.group.test.dependencies]\nnumpy = { version = \"~2.4\", python = \"<3.12\" }\n"
+    let .Some(pin) = rpy_sci_declaration_pin("pyproject.toml", poetry, "numpy", (2, 5, 0))
+        else { fail WorkflowParseError.new("expected Poetry dependency") }
+    assert pin.line == 2
+    assert pin.spec == "~2.4"
+}
+
+test "modern runner detection considers command positions and exact flags" {
+    for cmd in ["node --import tsx --test", "CI=1 bun test", "npx vitest run"] {
+        assert rd_text_runs_modern_test_runner(cmd)
+    }
+    for cmd in ["# bun test\njest", "echo 'node --test' && jest", "node --test-reporter=spec tools/check.js", "bun run test"] {
+        assert !rd_text_runs_modern_test_runner(cmd)
+    }
+}
+
+test "CDK checks the direct lockfile resolution and Prisma respects open ranges" {
+    let ctx = rd_test_ctx([
+        ("package.json", "{\"devDependencies\":{\"aws-cdk-lib\":\"^2.0.0\",\"@prisma/client\":\"^4.0.0\"}}"),
+        ("package-lock.json", "{\"lockfileVersion\":3,\"packages\":{\"\":{\"devDependencies\":{\"aws-cdk-lib\":\"^2.0.0\"}},\"node_modules/aws-cdk-lib\":{\"version\":\"2.263.0\"},\"node_modules/other/node_modules/aws-cdk-lib\":{\"version\":\"2.267.0\"}}}"),
+    ])
+    assert collect_prefer_aws_cdk_lib_2_267(ctx).len() == 1
+    assert collect_prefer_prisma_4_minor_performance_milestone(ctx).is_empty()
+}
+
+test "open Husky and Jest ranges do not prove old installed versions" {
+    let ctx = RuleContext.new()
+    ctx.husky.version_spec = .Some("^9.0.0")
+    ctx.husky.version_major = .Some(9)
+    ctx.husky.version_minor = .Some(0)
+    ctx.husky.version_patch = .Some(0)
+    ctx.husky.hook_file_count = 1
+    ctx.jest.version_spec = .Some("^30.4.0")
+    ctx.jest.major = .Some(30)
+    ctx.jest.minor = .Some(4)
+    assert collect_outdated_husky_version(ctx).is_empty()
+    assert collect_prefer_jest_30_for_jest_29(ctx).is_empty()
+}

@@ -170,6 +170,23 @@ fn rsc_collect_lifecycle_hooks(pkg: YamlValue) -> Vec<str> {
     out
 }
 
+fn rsc_mentions_npm_env(text: str) -> bool {
+    let lower = ascii_lower(text)
+    let i: u64 = 0
+    while i < lower.len() {
+        if lower.byte(i) == 110 && (i == 0 || !rd_is_word_byte(lower.byte(i - 1))) {
+            let tail = lower[i..]
+            if tail.starts_with("npm_package_") || tail.starts_with("npm_config_")
+                || tail.starts_with("npm_lifecycle_")
+                || (tail.starts_with("node_auth_token") && (tail.len() == 15 || !rd_is_word_byte(tail.byte(15)))) {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
 fn rsc_collect_script_env_refs(pkg: YamlValue) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     match pkg.get("scripts") {
@@ -177,9 +194,7 @@ fn rsc_collect_script_env_refs(pkg: YamlValue) -> Vec<str> {
             for pair in pairs {
                 match pair.value {
                     .Str(cmd) => {
-                        if cmd.contains("npm_") || cmd.contains("NPM_CONFIG_")
-                            || cmd.contains("NODE_AUTH_TOKEN")
-                        {
+                        if rsc_mentions_npm_env(cmd) {
                             out.push(pair.key.clone())
                         }
                     }
@@ -1797,16 +1812,35 @@ pub fn effective_dependency_version_spec_mut(
 }
 
 fn rsc_locked_spec(scan: RepositoryScanContext, pkg: YamlValue, names: Vec<str>) -> Option<str> {
-    effective_dependency_version_spec(scan, pkg, names)
+    effective_dependency_version_spec_for_manifest(scan, pkg, names, "package.json")
 }
 
-fn rsc_stacked_diffs(scan: RepositoryScanContext, pkg_text: str) -> StackedDiffSignals {
+fn rsc_ghstack_source(source: str) -> bool {
+    if wa_has_word(source, "ghstack") || source.contains(".ghstackrc") { return true }
+    let parts = source.split("/")
+    let i: u64 = 0
+    while i + 3 < parts.len() {
+        let owner = parts[i + 1]
+        let number = parts[i + 2]
+        let branch = parts[i + 3]
+        if parts[i].ends_with("gh") && owner.len() > 0 && !owner.contains(" ")
+            && rsc_parse_u64_slice(number, 0, number.len()).is_some()
+            && (branch.starts_with("base") || branch.starts_with("head") || branch.starts_with("orig")) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn rsc_stacked_diffs(scan: RepositoryScanContext, pkg_text: str, workflows: Vec<WorkflowDocument>) -> StackedDiffSignals {
     let out = StackedDiffSignals.new()
     let lower = ascii_lower(pkg_text)
     let graphite = scan.cached_has(".graphite")
     let mut_graphite = graphite
     let mut_github = false
     let mut_ghstack = false
+    if graphite { out.evidence.push(".graphite directory is present") }
     if !mut_graphite && (lower.contains("@withgraphite") || lower.contains("graphite-cli")
         || lower.contains("\"gt\""))
     {
@@ -1821,8 +1855,39 @@ fn rsc_stacked_diffs(scan: RepositoryScanContext, pkg_text: str) -> StackedDiffS
         mut_ghstack = true
         out.evidence.push("package.json mentions ghstack tooling")
     }
-    if mut_graphite && out.evidence.len() == 0 {
-        out.evidence.push(".graphite directory is present")
+    for workflow in workflows {
+        let source = ascii_lower(workflow.source())
+        let path = workflow.relative_path
+        if !mut_graphite {
+            if source.contains("withgraphite/graphite-ci-action@") {
+                out.evidence.push("$path uses withgraphite/graphite-ci-action")
+                mut_graphite = true
+            } else if source.contains("graphite-base/") {
+                out.evidence.push("$path references graphite-base branches")
+                mut_graphite = true
+            } else {
+                for verb in ["submit", "stack", "sync", "modify", "create"] {
+                    if wa_has_word(source, "gt $verb") {
+                        out.evidence.push("$path mentions Graphite stack commands")
+                        mut_graphite = true
+                        break
+                    }
+                }
+            }
+        }
+        if !mut_github {
+            for verb in ["init", "add", "view", "submit", "sync", "rebase", "push", "link"] {
+                if source.contains("github/gh-stack") || wa_has_word(source, "gh stack $verb") {
+                    out.evidence.push("$path mentions GitHub gh-stack commands")
+                    mut_github = true
+                    break
+                }
+            }
+        }
+        if !mut_ghstack && rsc_ghstack_source(source) {
+            out.evidence.push("$path mentions ghstack workflow")
+            mut_ghstack = true
+        }
     }
     let templates = ".github/pull_request_template.md|.github/PULL_REQUEST_TEMPLATE.md|pull_request_template.md|PULL_REQUEST_TEMPLATE.md"
         .split("|")
@@ -1835,8 +1900,7 @@ fn rsc_stacked_diffs(scan: RepositoryScanContext, pkg_text: str) -> StackedDiffS
         if !mut_github && (ttext.contains("github/gh-stack") || ttext.contains("gh stack")) {
             mut_github = true
             out.evidence.push("$t mentions GitHub gh-stack workflow".clone())
-        } else if !mut_ghstack && (wa_has_word(ttext, "ghstack")
-            || ttext.contains(".ghstackrc") || ttext.contains("/base") || ttext.contains("/head"))
+        } else if !mut_ghstack && rsc_ghstack_source(ttext)
         {
             mut_ghstack = true
             out.evidence.push("$t mentions ghstack workflow".clone())
@@ -1859,6 +1923,68 @@ fn rsc_stacked_diffs(scan: RepositoryScanContext, pkg_text: str) -> StackedDiffS
         .None
     }
     out
+}
+
+fn rsc_eslint_plugin(mut names: Vec<str>, raw: str) {
+    let name = ascii_lower(raw.trim().clone())
+    let normalized = match name {
+        "@typescript-eslint" | "@typescript-eslint/eslint-plugin" => "typescript",
+        "@next/eslint-plugin-next" | "next" => "nextjs",
+        "react-hooks" | "react-refresh" | "eslint-plugin-react-hooks" | "eslint-plugin-react-refresh" => "react",
+        "@vitest/eslint-plugin" => "vitest",
+        "eslint-plugin-import-x" => "import",
+        "eslint-plugin-n" | "n" => "node",
+        _ => if name.starts_with("eslint-plugin-") { name[14..].clone() } else { name.clone() }
+    }
+    if normalized.len() > 0 && !names.contains(normalized.clone()) {
+        names.push(normalized)
+    }
+}
+
+fn rsc_eslint_config_plugins(mut names: Vec<str>, text: str) {
+    let pos: u64 = 0
+    while pos < text.len() {
+        let b = text.byte(pos)
+        if b == 34 || b == 39 || b == 96 {
+            let start = pos + 1
+            let end = start
+            while end < text.len() && (rd_is_word_byte(text.byte(end)) || text.byte(end) == 45
+                || text.byte(end) == 64 || text.byte(end) == 47) {
+                end += 1
+            }
+            if end < text.len() && text.byte(end) == b && text[end + 1..].trim().starts_with(":") {
+                let key = text[start..end].clone()
+                let slash = key.rfind("/") ?? 0
+                if slash > 0 && slash + 1 < key.len() {
+                    rsc_eslint_plugin(mut names, key[..slash].clone())
+                }
+            }
+        }
+        if b == 101 && text[pos..].starts_with("eslint-plugin") {
+            let start = pos
+            if start > 0 && text.byte(start - 1) == 47 {
+                let scope = start - 1
+                while scope > 0 && (rd_is_word_byte(text.byte(scope - 1)) || text.byte(scope - 1) == 45) {
+                    scope -= 1
+                }
+                if scope > 0 && text.byte(scope - 1) == 64 { start = scope - 1 }
+            }
+            let end = pos + 13
+            if end < text.len() && text.byte(end) == 45 {
+                while end < text.len() {
+                    let ch = text.byte(end)
+                    if ch <= 32 || ch == 47 || ch == 34 || ch == 39 { break }
+                    end += 1
+                }
+            }
+            if start < pos || end > pos + 14 {
+                rsc_eslint_plugin(mut names, text[start..end].clone())
+            }
+            pos = end
+            continue
+        }
+        pos += 1
+    }
 }
 
 fn rsc_collect_eslint(
@@ -1886,12 +2012,9 @@ fn rsc_collect_eslint(
         .split("|")
     let config_file = rsc_any_root_file(scan, config_files)
     s.has_config = config_file.is_some()
-    let text_lower = ascii_lower(pkg_text)
-    s.uses_eslint = rsc_dep_has(pkg, "eslint")
-        || text_lower.contains("eslint")
-        || s.has_config
+    s.uses_eslint = rsc_dep_has(pkg, "eslint") || s.has_config || jsl_has_eslint_evidence(scan)
     s.uses_oxlint = rsc_dep_has(pkg, "oxlint")
-        || text_lower.contains("oxlint")
+        || ascii_lower(pkg_text).contains("oxlint")
     s.has_oxlint_type_aware_backend = rsc_dep_has(pkg, "oxlint-tsgolint")
         || rsc_dep_has(pkg, "tsrs")
     let eslint_spec = rsc_locked_spec(scan, pkg, "eslint".split("|"))
@@ -1920,19 +2043,7 @@ fn rsc_collect_eslint(
                 for pair in pairs {
                     let dep = pair.key
                     if dep.contains("eslint-plugin") || dep == "@typescript-eslint/eslint-plugin" {
-                        let normalized = if dep == "@typescript-eslint/eslint-plugin" {
-                            "typescript"
-                        } else if dep.starts_with("eslint-plugin-") {
-                            dep[14..].clone()
-                        } else {
-                            dep.clone()
-                        }
-                        if !s.plugin_names.contains(normalized.clone()) {
-                            s.plugin_names.push(normalized.clone())
-                        }
-                        if !known.contains(normalized.clone()) {
-                            s.unsupported_plugin_names.push(normalized.clone())
-                        }
+                        rsc_eslint_plugin(mut s.plugin_names, dep)
                     }
                 }
             }
@@ -1943,22 +2054,34 @@ fn rsc_collect_eslint(
     s.uses_no_barrel_files_plugin = rsc_dep_has(pkg, "eslint-plugin-no-barrel-files")
         || rsc_dep_has(pkg, "eslint-plugin-barrel-files")
     s.uses_barrel_files_plugin = rsc_dep_has(pkg, "eslint-plugin-barrel-files")
-    match config_file {
-        .Some(name) => {
-            match rsc_read_root(scan, name) {
-                .Some(content) => {
-                    let lower = ascii_lower(content)
-                    if lower.contains("eslint-plugin-") || lower.contains("require(") {
-                        // Conservative: only explicit local rule wiring counts.
-                        if lower.contains("local rules") || lower.contains("eslint-plugin-local") {
-                            s.uses_custom_extensions = true
-                        }
-                    }
-                }
-                .None => {}
-            }
+    let config = pkg.get("eslintConfig") ?? .Null
+    match config.get("plugins") {
+        .Some(.Seq(items)) => for item in items {
+            let .Str(name) = item else { continue }
+            rsc_eslint_plugin(mut s.plugin_names, name)
+        },
+        _ => {}
+    }
+    match config.get("rules") {
+        .Some(.Map(pairs)) => for pair in pairs {
+            let slash = pair.key.find("/") ?? continue
+            rsc_eslint_plugin(mut s.plugin_names, pair.key[..slash].clone())
+        },
+        _ => {}
+    }
+    for name in config_files {
+        let content = rsc_read_root(scan, name) ?? continue
+        rsc_eslint_config_plugins(mut s.plugin_names, content)
+        let lower = ascii_lower(content)
+        if lower.contains("rulesdir") || lower.contains("rulepaths") || lower.contains("eslint-plugin-local-rules")
+            || lower.contains("require(\".") || lower.contains("require('.")
+            || lower.contains("from \".") || lower.contains("from '.") {
+            s.uses_custom_extensions = true
         }
-        .None => {}
+    }
+    s.plugin_names.sort()
+    for name in s.plugin_names {
+        if !known.contains(name.clone()) { s.unsupported_plugin_names.push(name.clone()) }
     }
     s
 }
@@ -2157,7 +2280,7 @@ fn rsc_collect_husky(scan: RepositoryScanContext, pkg: YamlValue, pkg_text: str)
     match pkg {
         .Null => {}
         _ => {
-            match rsc_dep_spec_in(pkg, "husky") {
+            match rsc_locked_spec(scan, pkg, ["husky"]) {
                 .Some(spec) => {
                     h.version_spec = .Some(spec.clone())
                     let parsed = rsc_parse_spec3(spec)
@@ -2265,21 +2388,20 @@ fn rsc_find_manifest_spec(
     root_pkg: YamlValue,
     names: Vec<str>,
 ) -> Option<str> needs { std.sys.Fs } {
-    let idx: u64 = 0
-    while idx < manifests.len() {
-        let entry = scan.load_package_json(manifests[idx])
-        match entry.value {
-            .Some(pkg) => {
-                match rsc_locked_spec(scan, pkg, names) {
-                    .Some(spec) => return .Some(spec.clone()),
-                    .None => {}
-                }
+    for name in names {
+        let candidates: Vec<str> = [name.clone()]
+        let root = rsc_locked_spec(scan, root_pkg, candidates)
+        if root.is_some() { return root }
+        for manifest in manifests {
+            if manifest == "package.json" { continue }
+            let .Some(pkg) = scan.load_package_json(manifest).value else { continue }
+            let spec = effective_dependency_version_spec_for_manifest(scan, pkg, candidates, manifest)
+            if spec.is_some() {
+                return spec
             }
-            .None => {}
         }
-        idx += 1
     }
-    rsc_locked_spec(scan, root_pkg, names)
+    .None
 }
 
 fn rsc_collect_jest(scan: RepositoryScanContext, root_pkg: YamlValue) -> JestSignals needs { std.sys.Fs } {
@@ -3129,6 +3251,13 @@ fn rsc_probe_one(repo_root: str, rel: str) -> RscProbeResult needs { std.sys.Fs 
     let base = rsc_text_basename(rel)
     let text: Option<str> = .None
     if rsc_text_preload_eager_matches(rel, base) {
+        if base == "nextest.toml" || base == "Cargo.toml" || rsc_is_python_config_candidate(rel) {
+            let root = std.sys.Fs.resolve(repo_root) ?? ""
+            let resolved = std.sys.Fs.resolve(disk) ?? ""
+            if root.len() == 0 || resolved != rsc_canonical_join(root, rel) {
+                return RscProbeResult { rel: rel.clone(), len, text }
+            }
+        }
         match rsc_probe_read_text(disk) {
             .Some(body) => {
                 text = .Some(body)
@@ -3345,26 +3474,30 @@ pub fn finish_repository_context(
     context.npm.lifecycle_hook_scripts = rsc_collect_lifecycle_hooks(pkg_value)
     context.npm.package_script_env_references = rsc_collect_script_env_refs(pkg_value)
     context.package_scripts = rsc_collect_package_scripts(pkg_value)
-    context.repository.stacked_diffs = rsc_stacked_diffs(scan, pkg_text)
+    context.repository.stacked_diffs = rsc_stacked_diffs(scan, pkg_text, context.all_workflows)
     context.npm_npmrc_present = scan.path_exists(scan.resolve(".npmrc"))
-    if context.npm_npmrc_present {
-        context.npm.npmrc_files.push(".npmrc")
-        match scan.cached_text(".npmrc") {
+    for wf in context.all_workflows {
+        if rsc_mentions_npm_env(wf.source()) {
+            context.npm.workflow_env_references.push(wf.relative_path.clone())
+        }
+    }
+    context.npm.workflow_env_references.sort_by { a, b => compare_file_names(a, b) }
+    for path in scan.cached_paths() {
+        if path != ".npmrc" && !path.ends_with("/.npmrc") { continue }
+        context.npm.npmrc_files.push(path.clone())
+        match scan.cached_text(path) {
             .Some(content) => {
                 for line in content.split("\n") {
-                    let trimmed = line.trim()
-                    if trimmed.len() > 0 && !trimmed.starts_with("#") && trimmed.contains("=") {
-                        let eq = trimmed.find("=") ?? trimmed.len()
-                        let key = trimmed[..eq].trim().clone()
-                        if key.len() > 0 && !context.npm.npmrc_relevant_settings.contains(key.clone()) {
-                            context.npm.npmrc_relevant_settings.push(key)
-                        }
+                    let key = cx_npmrc_relevant_key(line) ?? continue
+                    if !context.npm.npmrc_relevant_settings.contains(key.clone()) {
+                        context.npm.npmrc_relevant_settings.push(key)
                     }
                 }
             }
             .None => {}
         }
     }
+    context.npm.npmrc_relevant_settings.sort_by { a, b => compare_file_names(a, b) }
     context.eslint = rsc_collect_eslint(scan, pkg_value, pkg_text)
     context.prettier = rsc_collect_prettier(scan, pkg_value, pkg_text)
     context.python = rsc_collect_python(scan, pkg_text)

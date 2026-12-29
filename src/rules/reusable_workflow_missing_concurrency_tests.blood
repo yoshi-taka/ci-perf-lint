@@ -113,6 +113,20 @@ test "reusable missing concurrency: workflow job and callee concurrency protect"
     assert callee_protected.len() == 0
 }
 
+test "reusable missing concurrency: disabled callers do not warn" {
+    let bool_false = rwmc_findings(
+        "name: Pull request checks\non: pull_request\njobs:\n  client:\n    uses: ./.github/workflows/client.yml\n    if: false\n",
+        rwmc_callee_base(),
+    )?
+    assert bool_false.len() == 0
+
+    let expr_false = rwmc_findings(
+        "name: Pull request checks\non: pull_request\njobs:\n  client:\n    uses: ./.github/workflows/client.yml\n    if: \"$${{ false }}\"\n",
+        rwmc_callee_base(),
+    )?
+    assert expr_false.len() == 0
+}
+
 test "reusable missing concurrency: protected leaf does not mask exposed sibling" {
     let findings = rwmc_findings(
         rwmc_caller_base(),

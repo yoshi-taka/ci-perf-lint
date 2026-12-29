@@ -17,30 +17,6 @@ fn rptc_is_alt(name: str) -> bool {
         || lower == "basedpyright"
 }
 
-fn rptc_has_word_ci(text: str, word: str) -> bool {
-    let lower = ascii_lower(text)
-    let n = lower.len()
-    let wlen = word.len()
-    let pos: u64 = 0
-    while pos < n {
-        let rel = lower[pos..].find(word) ?? n
-        if rel >= n { return false }
-        let idx = pos + rel
-        let before_ok = idx == 0 || {
-            let b = lower.byte(idx - 1)
-            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
-        }
-        let after = idx + wlen
-        let after_ok = after >= n || {
-            let b = lower.byte(after)
-            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
-        }
-        if before_ok && after_ok { return true }
-        pos = idx + wlen
-    }
-    false
-}
-
 fn rptc_python_invocation_name(words: Vec<str>) -> str {
     let base = rptc_base_name(if words.len() > 0 { words[0].clone() } else { "" })
     let lower = ascii_lower(base)
@@ -116,7 +92,11 @@ fn rptc_python_type_checker_calls(text: str) -> Vec<Vec<str>> {
     out
 }
 
-fn rptc_starts_alt_requirement(word: str) -> bool {
+fn rptc_is_whitespace_byte(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn rptc_starts_install_requirement(word: str) -> bool {
     let lower = ascii_lower(word)
     for name in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
         if lower.starts_with(name) {
@@ -125,7 +105,27 @@ fn rptc_starts_alt_requirement(word: str) -> bool {
                 return true
             }
             let b = lower.byte(after)
-            if b == 91 || b == 60 || b == 62 || b == 61 || b == 33 || b == 126 || b == 59 || b == 32
+            if b == 91 || b == 60 || b == 62 || b == 61 || b == 33 || b == 126 || b == 64
+                || b == 59
+            {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn rptc_starts_manifest_requirement(line: str) -> bool {
+    let lower = ascii_lower(line)
+    for name in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
+        if lower.starts_with(name) {
+            let after = name.len()
+            if after == lower.len() {
+                return true
+            }
+            let b = lower.byte(after)
+            if b == 91 || b == 60 || b == 62 || b == 61 || b == 33 || b == 126 || b == 59
+                || rptc_is_whitespace_byte(b)
             {
                 return true
             }
@@ -175,7 +175,7 @@ fn rptc_installs_alternative(text: str) -> bool {
             "--index-url --extra-index-url --target -t --group --directory".split(" "),
         );
         for operand in operands {
-            if rptc_starts_alt_requirement(operand) {
+            if rptc_starts_install_requirement(operand) {
                 return true
             }
         }
@@ -192,14 +192,46 @@ fn rptc_has_alternative_tool_invocation(text: str) -> bool {
     false
 }
 
+fn rptc_code_line(raw: str) -> str {
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw.byte(i) == 35 {
+            let prefix = raw[..i].trim().clone()
+            if i == 0 || prefix.len() == 0 || rptc_is_whitespace_byte(raw.byte(i - 1)) {
+                return prefix
+            }
+        }
+        i += 1
+    }
+    raw.trim().clone()
+}
+
+fn rptc_is_assignment_line(line: str) -> bool {
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        let word = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            || b == 95 || b == 46 || b == 45
+        if !word {
+            break
+        }
+        i += 1
+    }
+    if i == 0 {
+        return false
+    }
+    while i < line.len() && rptc_is_whitespace_byte(line.byte(i)) {
+        i += 1
+    }
+    i < line.len() && line.byte(i) == 61
+}
+
 fn rptc_has_mypy_plugins(text: str) -> bool {
-    let in_mypy = false
     let lines: Vec<str> = Vec.new()
     for raw in text.split("\n") {
-        let hash = raw.find("#") ?? raw.len()
-        let line = raw[..hash].trim().clone()
-        lines.push(line)
+        lines.push(rptc_code_line(raw))
     }
+    let in_mypy = false
     let i: u64 = 0
     while i < lines.len() {
         let line = lines[i].clone()
@@ -210,26 +242,28 @@ fn rptc_has_mypy_plugins(text: str) -> bool {
             i += 1
             continue
         }
-        if in_mypy && ascii_lower(line).starts_with("plugins") {
+        if in_mypy && line.starts_with("plugins") {
             let eq = line.find("=") ?? line.len()
             if eq < line.len() {
-                let value = line[eq + 1..].trim().clone()
-                let mut_j = i + 1
-                let combined = ""
-                combined.push(value)
-                while mut_j < lines.len() {
-                    let next = lines[mut_j].clone()
-                    if next.starts_with("[") || (next.contains("=") && !next.starts_with("[") && !next.starts_with("\"") && !next.starts_with("'") && !next.starts_with("]")) {
-                        break
+                let between = line[7..eq].trim().clone()
+                if between.len() == 0 {
+                    let value = line[eq + 1..].trim().clone()
+                    let mut_j = i + 1
+                    let combined = value
+                    while mut_j < lines.len() {
+                        let next = lines[mut_j].clone()
+                        if next.starts_with("[") || rptc_is_assignment_line(next) {
+                            break
+                        }
+                        combined.push(next)
+                        mut_j += 1
                     }
-                    combined.push(next)
-                    mut_j += 1
-                }
-                let stripped: str = combined.replace("[", "").replace("]", "")
-                    .replace("\"", "").replace("'", "").replace(",", "").replace(" ", "")
-                    .replace("\t", "")
-                if stripped.len() > 0 {
-                    return true
+                    let stripped: str = combined.replace("[", "").replace("]", "")
+                        .replace("\"", "").replace("'", "").replace(",", "").replace(" ", "")
+                        .replace("\t", "").replace("\r", "").replace("\n", "")
+                    if stripped.len() > 0 {
+                        return true
+                    }
                 }
             }
         }
@@ -238,78 +272,417 @@ fn rptc_has_mypy_plugins(text: str) -> bool {
     false
 }
 
-fn rptc_manifest_has_alternative(file_name: str, text: str) -> bool {
-    let lower_name = ascii_lower(file_name)
-    if lower_name == "package.json" || lower_name == "pipfile.lock" {
-        for name in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
-            let quoted = "\"${name}\"".clone()
-            if text.contains(quoted) {
-                return true
+fn rptc_alt_at_ci(lower: str, at: u64) -> u64 {
+    for name in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
+        if at + name.len() <= lower.len() {
+            let mut_ok = true
+            let i: u64 = 0
+            while i < name.len() {
+                if lower.byte(at + i) != name.byte(i) {
+                    mut_ok = false
+                    break
+                }
+                i += 1
+            }
+            if mut_ok {
+                return name.len()
             }
         }
+    }
+    0
+}
+
+fn rptc_dependency_key_line(line: str) -> bool {
+    let lower = ascii_lower(line)
+    let n = lower.len()
+    let mut_i: u64 = 0
+    if n > 0 && (lower.byte(0) == 34 || lower.byte(0) == 39) {
+        mut_i = 1
+    }
+    let matched = rptc_alt_at_ci(lower, mut_i)
+    if matched == 0 {
         return false
     }
-    let section = ""
-    for raw in text.split("\n") {
-        let hash = raw.find("#") ?? raw.len()
-        let line = raw[..hash].trim().clone()
-        if line.starts_with("[") && line.contains("]") {
-            let close = line.find("]") ?? line.len()
-            section = line[1..close].trim().clone()
-            if lower_name == "pyproject.toml" {
-                let lower_section = ascii_lower(section)
-                for name in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
-                    if lower_section == "tool.${name}" || lower_section.starts_with("tool.${name}.".clone()) {
+    mut_i += matched
+    if mut_i < n && (lower.byte(mut_i) == 34 || lower.byte(mut_i) == 39) {
+        mut_i += 1
+    }
+    while mut_i < n && rptc_is_whitespace_byte(lower.byte(mut_i)) {
+        mut_i += 1
+    }
+    mut_i < n && lower.byte(mut_i) == 61
+}
+
+fn rptc_pipfile_dependency_line(line: str) -> bool {
+    if rptc_dependency_key_line(line) {
+        return true
+    }
+    false
+}
+
+fn rptc_lock_package_is_alternative(line: str) -> bool {
+    let lower = ascii_lower(line)
+    let n = lower.len()
+    if !lower.starts_with("name") {
+        return false
+    }
+    let mut_i: u64 = 4
+    while mut_i < n && rptc_is_whitespace_byte(lower.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i >= n || lower.byte(mut_i) != 61 {
+        return false
+    }
+    mut_i += 1
+    while mut_i < n && rptc_is_whitespace_byte(lower.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i >= n {
+        return false
+    }
+    let quote = lower.byte(mut_i)
+    if quote != 34 && quote != 39 {
+        return false
+    }
+    mut_i += 1
+    let matched = rptc_alt_at_ci(lower, mut_i)
+    if matched == 0 {
+        return false
+    }
+    mut_i += matched
+    if mut_i >= n || lower.byte(mut_i) != quote {
+        return false
+    }
+    mut_i += 1
+    while mut_i < n && rptc_is_whitespace_byte(lower.byte(mut_i)) {
+        mut_i += 1
+    }
+    mut_i == n
+}
+
+fn rptc_line_has_quoted_requirement(line: str) -> bool {
+    let lower = ascii_lower(line)
+    let n = lower.len()
+    let i: u64 = 0
+    while i < n {
+        let quote = line.byte(i)
+        if quote == 34 || quote == 39 {
+            let at = i + 1
+            let name_len = rptc_alt_at_ci(lower, at)
+            if name_len > 0 {
+                let mut_after = at + name_len
+                let mut_ok = true
+                if mut_after < n && line.byte(mut_after) == 91 {
+                    let start = mut_after + 1
+                    let mut_j = start
+                    let mut_valid = true
+                    while mut_j < n && line.byte(mut_j) != 93 {
+                        let b = line.byte(mut_j)
+                        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90)
+                            || (b >= 97 && b <= 122) || b == 95 || b == 44 || b == 45
+                        if !ok {
+                            mut_valid = false
+                            break
+                        }
+                        mut_j += 1
+                    }
+                    if mut_valid && mut_j > start && mut_j < n && line.byte(mut_j) == 93 {
+                        mut_after = mut_j + 1
+                    } else {
+                        mut_ok = false
+                    }
+                }
+                if mut_ok && mut_after < n {
+                    let b = line.byte(mut_after)
+                    if b == 34 || b == 39 || b == 60 || b == 62 || b == 61 || b == 33
+                        || b == 126 || b == 59 || rptc_is_whitespace_byte(b)
+                    {
                         return true
                     }
                 }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn rptc_pyproject_config_section(section: str) -> bool {
+    let lower_section = ascii_lower(section)
+    for name in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
+        let prefix = "tool.${name}".clone()
+        if lower_section == prefix || lower_section.starts_with("${prefix}.".clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn rptc_is_poetry_dependencies_section(section: str) -> bool {
+    let prefix = "tool.poetry."
+    if !section.starts_with(prefix) {
+        return false
+    }
+    let rest = section[prefix.len()..].clone()
+    if rest.starts_with("group.") {
+        let after = rest[6..].clone()
+        let dot = after.find(".") ?? after.len()
+        if dot == 0 || dot >= after.len() {
+            return false
+        }
+        let tail = after[dot + 1..].clone()
+        tail == "dependencies" || tail == "dev-dependencies"
+    } else {
+        rest == "dependencies" || rest == "dev-dependencies"
+    }
+}
+
+fn rptc_line_starts_array_assignment(line: str) -> bool {
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        let key_char = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            || b == 95 || b == 34 || b == 39 || b == 46 || b == 45
+        if !key_char {
+            break
+        }
+        i += 1
+    }
+    if i == 0 {
+        return false
+    }
+    while i < line.len() && rptc_is_whitespace_byte(line.byte(i)) {
+        i += 1
+    }
+    if i >= line.len() || line.byte(i) != 61 {
+        return false
+    }
+    i += 1
+    while i < line.len() && rptc_is_whitespace_byte(line.byte(i)) {
+        i += 1
+    }
+    i < line.len() && line.byte(i) == 91
+}
+
+fn rptc_line_starts_assignment(line: str) -> bool {
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        let key_char = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            || b == 95 || b == 34 || b == 39 || b == 46 || b == 45
+        if !key_char {
+            break
+        }
+        i += 1
+    }
+    if i == 0 {
+        return false
+    }
+    while i < line.len() && rptc_is_whitespace_byte(line.byte(i)) {
+        i += 1
+    }
+    if i >= line.len() || line.byte(i) != 61 {
+        return false
+    }
+    let next = i + 1
+    next >= line.len() || line.byte(next) != 61
+}
+
+fn rptc_line_starts_key_assignment(line: str, key: str) -> bool {
+    if !line.starts_with(key) {
+        return false
+    }
+    let mut_i = key.len()
+    while mut_i < line.len() && rptc_is_whitespace_byte(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    mut_i < line.len() && line.byte(mut_i) == 61
+}
+
+fn rptc_json_has_alternative_section(text: str) -> bool {
+    let parsed = std.json.Value.parse(text) ?? { return true }
+    match parsed {
+        .Null => return true,
+        .Object { .. } => {}
+        _ => return false
+    }
+    for section in [
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "default",
+        "develop",
+    ] {
+        match source_config_obj_get(parsed, section) {
+            .Some(record) => {
+                for name in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
+                    if source_config_obj_has(record, name) {
+                        return true
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    false
+}
+
+fn rptc_manifest_has_alternative(file_name: str, text: str) -> bool {
+    let lower_name = ascii_lower(file_name)
+    if lower_name == "package.json" || lower_name == "pipfile.lock" {
+        return rptc_json_has_alternative_section(text)
+    }
+    let section = ""
+    let dependency_array = false
+    for raw in text.split("\n") {
+        let line = rptc_code_line(raw)
+        if line.starts_with("[") && line.contains("]") {
+            let close = line.find("]") ?? line.len()
+            section = line[1..close].trim().clone()
+            dependency_array = false
+            if lower_name == "pyproject.toml" && rptc_pyproject_config_section(section) {
+                return true
             }
             continue
         }
         if lower_name == "uv.lock" || lower_name == "poetry.lock" {
-            for name in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
-                let needle = "name = \"${name}\"".clone()
-                if ascii_lower(line) == ascii_lower(needle) {
-                    return true
-                }
+            if rptc_lock_package_is_alternative(line) {
+                return true
             }
         } else if lower_name == "pipfile" {
             if section == "packages" || section == "dev-packages" {
-                for name in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
-                    let lower = ascii_lower(line)
-                    if lower.starts_with("${name} ") || lower.starts_with("${name}=") || lower.starts_with("\"${name}\"") || lower.starts_with("'${name}'") {
-                        return true
-                    }
+                if rptc_pipfile_dependency_line(line) {
+                    return true
                 }
             }
         } else if lower_name == "pyproject.toml" {
-            let lower_section = ascii_lower(section);
-            let dependency_context = lower_section == "dependency-groups"
-                || lower_section == "project.optional-dependencies"
-                || lower_section == "tool.uv.dev-dependencies"
-                || lower_section == "project" && ascii_lower(line).starts_with("dependencies")
-                || lower_section.ends_with(".dependencies") || lower_section.contains("dev-dependencies");
-            if dependency_context {
-                for name in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
-                    let quoted1 = "\"${name}".clone()
-                    let quoted2 = "'${name}".clone()
-                    if line.contains(quoted1) || line.contains(quoted2) {
-                        // Verify boundary after name.
-                        if rptc_has_word_ci(line, name) {
-                            return true
-                        }
-                    }
-                }
+            if rptc_is_poetry_dependencies_section(section)
+                && rptc_dependency_key_line(line)
+            {
+                return true
+            }
+            if rptc_line_starts_array_assignment(line) {
+                dependency_array = section == "dependency-groups"
+                    || section == "project.optional-dependencies"
+                    || (section == "project"
+                        && rptc_line_starts_key_assignment(line, "dependencies"))
+                    || (section == "tool.uv"
+                        && rptc_line_starts_key_assignment(line, "dev-dependencies"))
+            } else if rptc_line_starts_assignment(line) {
+                dependency_array = false
+            }
+            if dependency_array && rptc_line_has_quoted_requirement(line) {
+                return true
+            }
+            if line.ends_with("]") {
+                dependency_array = false
             }
         } else {
-            for name in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
-                if rptc_starts_alt_requirement(line) {
+            if rptc_starts_manifest_requirement(line) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn rptc_is_alternative_config_name(base: str) -> bool {
+    base == "ty.toml" || base == "pyrightconfig.json" || base == "basedpyrightconfig.json"
+        || base == "pyrefly.toml" || base == "zuban.toml"
+}
+
+fn rptc_is_mypy_config_name(base: str) -> bool {
+    base == "mypy.ini" || base == ".mypy.ini" || base == "setup.cfg" || base == "pyproject.toml"
+}
+
+fn rptc_is_requirement_basename(base: str) -> bool {
+    for prefix in ["requirements", "dev-requirements", "constraints"] {
+        if base.starts_with(prefix) {
+            let suffix_len: u64 = if base.ends_with(".txt") {
+                4
+            } else if base.ends_with(".in") {
+                3
+            } else if base.ends_with(".lock") {
+                5
+            } else {
+                0
+            }
+            if suffix_len > 0 && base.len() >= prefix.len() + suffix_len {
+                let end = base.len() - suffix_len
+                let mut_i = prefix.len()
+                let mut_ok = true
+                while mut_i < end {
+                    let b = base.byte(mut_i)
+                    let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90)
+                        || (b >= 97 && b <= 122) || b == 95 || b == 46 || b == 45
+                    if !ok {
+                        mut_ok = false
+                        break
+                    }
+                    mut_i += 1
+                }
+                if mut_ok {
                     return true
                 }
             }
         }
     }
     false
+}
+
+fn rptc_is_nested_requirement_path(path: str) -> bool {
+    if !(path.ends_with(".txt") || path.ends_with(".in") || path.ends_with(".lock")) {
+        return false
+    }
+    path.starts_with("requirements/") || path.starts_with("req/") || path.starts_with("reqs/")
+        || path.contains("/requirements/") || path.contains("/req/") || path.contains("/reqs/")
+}
+
+fn rptc_is_blocker_candidate(path: str, base: str) -> bool {
+    if base == "package.json" || base == "uv.lock" || base == "poetry.lock"
+        || base == "Pipfile" || base == "Pipfile.lock"
+    {
+        return true
+    }
+    rptc_is_mypy_config_name(base) || rptc_is_requirement_basename(base)
+        || rptc_is_nested_requirement_path(path)
+}
+
+fn rptc_read_cached(
+    scan: RepositoryScanContext,
+    mut cache: RepositoryTextCache,
+    relative: str,
+) -> Option<str> needs { std.sys.Fs } {
+    let key = mbc_posix_normalize(relative.replace("\\", "/"))
+    if cache.texts.contains(key.clone()) {
+        return .Some(cache.texts.get(key) ?? "")
+    }
+    if cache.missing.contains(key.clone()) {
+        return .None
+    }
+    match scan.cached_text(key) {
+        .Some(cached) => {
+            let _ = cache.texts.insert(key, cached.clone())
+            return .Some(cached)
+        }
+        .None => {}
+    }
+    let result: Option<str> = try {
+        .Some(std.sys.Fs.read_text(scan.resolve(key))?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None
+    }
+    match result {
+        .Some(text) => {
+            let _ = cache.texts.insert(key, text.clone())
+            .Some(text)
+        }
+        .None => {
+            let _ = cache.missing.insert(key)
+            .None
+        }
+    }
 }
 
 fn rptc_has_blocker(scan: RepositoryScanContext) -> bool needs { std.sys.Fs } {
@@ -324,36 +697,39 @@ fn rptc_has_blocker_with_cache(
     for path in scan.cached_paths() {
         let slash = path.rfind("/") ?? path.len()
         let base = if slash < path.len() { path[slash + 1..].clone() } else { path.clone() }
-        if base == "ty.toml" || base == "pyrightconfig.json" || base == "basedpyrightconfig.json"
-            || base == "pyrefly.toml" || base == "zuban.toml"
-        {
+        if rptc_is_alternative_config_name(base) {
             return true
         }
-        let is_mypy_config = base == "mypy.ini" || base == ".mypy.ini" || base == "setup.cfg"
-            || base == "pyproject.toml"
-        let is_manifest = base == "package.json" || base == "Pipfile" || base == "Pipfile.lock"
-            || base == "uv.lock" || base == "poetry.lock"
-            || base == "requirements.txt" || base == "requirements-dev.txt" || base == "dev-requirements.txt"
-            || base == "requirements-test.txt"
-        if is_mypy_config || is_manifest {
-            match scan.lazy_text_read_cached_view(mut cache, path.clone()) {
-                .Some(text) => {
-                    if is_mypy_config && rptc_has_mypy_plugins(text) {
-                        return true
-                    }
-                    if is_manifest && rptc_manifest_has_alternative(base, text) {
-                        return true
-                    }
+        if !rptc_is_blocker_candidate(path, base) {
+            continue
+        }
+        match rptc_read_cached(scan, mut cache, path) {
+            .Some(text) => {
+                if rptc_is_mypy_config_name(base) && rptc_has_mypy_plugins(text) {
+                    return true
                 }
-                .None => {
-                    if is_manifest || is_mypy_config {
-                        return true
-                    }
+                if rptc_manifest_has_alternative(base, text) {
+                    return true
                 }
             }
+            .None => return true
         }
     }
     false
+}
+
+fn rptc_cwd_usable(cwd: str) -> bool {
+    if cwd.contains("$") || cwd.contains("`") || cwd.contains("__shell_substitution__") {
+        return false
+    }
+    if cwd.starts_with("/") {
+        return false
+    }
+    let normalized = mbc_posix_normalize(cwd.replace("\\", "/"))
+    if normalized == ".." || normalized.starts_with("../") {
+        return false
+    }
+    true
 }
 
 fn rptc_custom_config_blocks(
@@ -374,23 +750,17 @@ fn rptc_custom_config_blocks_with_cache(
     if config.starts_with("/") || cwd.starts_with("/") {
         return true
     }
-    if cwd.contains("..") || config.contains("..") {
-        return true
-    }
-    let path = if cwd == "." || cwd.len() == 0 {
-        config.clone()
-    } else if cwd == "./" {
+    let joined = if cwd == "." || cwd.len() == 0 || cwd == "./" {
         config.clone()
     } else {
         "${cwd}/${config}".clone()
     }
-    match scan.lazy_text_read_cached_view(mut cache, path) {
-        .Some(text) => {
-            if rptc_has_mypy_plugins(text) {
-                return true
-            }
-            false
-        }
+    let path = mbc_posix_normalize(joined.replace("\\", "/"))
+    if path == ".." || path.starts_with("../") || path.starts_with("/") {
+        return true
+    }
+    match rptc_read_cached(scan, mut cache, path) {
+        .Some(text) => rptc_has_mypy_plugins(text),
         .None => true
     }
 }
@@ -506,14 +876,11 @@ pub fn collect_consider_faster_python_type_checker_repository_with_cache(
         return findings
     }
     for candidate in candidates.clone() {
-        let cwd = match candidate.step.working_directory {
+        let cwd = match candidate.step.working_directory.clone() {
             .Some(w) => w.clone(),
             .None => "."
         }
-        if cwd.contains("$") || cwd.contains("`") || cwd.contains("__shell_substitution__") {
-            continue
-        }
-        if cwd.starts_with("/") || cwd.contains("..") {
+        if !rptc_cwd_usable(cwd) {
             continue
         }
         match candidate.config.clone() {
@@ -523,6 +890,15 @@ pub fn collect_consider_faster_python_type_checker_repository_with_cache(
                 }
             }
             .None => {}
+        }
+    }
+    for candidate in candidates.clone() {
+        let cwd = match candidate.step.working_directory.clone() {
+            .Some(w) => w.clone(),
+            .None => "."
+        }
+        if !rptc_cwd_usable(cwd) {
+            continue
         }
         let node: Option<yaml.NodeId> = match candidate.step.run_node {
             .Some(n) => .Some(n),

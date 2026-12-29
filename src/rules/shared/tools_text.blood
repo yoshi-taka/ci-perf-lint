@@ -426,7 +426,7 @@ fn install_family_for_command(tokens: Vec<str>, ignore_global: bool) -> Option<D
     let executable_start = if index < tokens.len() { tokens[index] } else { "" }
     index += 1
     let executable = ascii_lower(last_slash_part(executable_start))
-    if is_python_executable(executable) {
+    let family: Option<DependencyFamily> = if is_python_executable(executable) {
         while index < tokens.len() && is_python_interp_flag(tokens[index]) {
             index += 1
         }
@@ -437,10 +437,8 @@ fn install_family_for_command(tokens: Vec<str>, ignore_global: bool) -> Option<D
         if !is_m || !is_pip {
             return .None
         }
-        let pip_family: DependencyFamily = .Pip
-        return install_family_from_pip(tokens, index, pip_family, ignore_global)
-    }
-    let family: Option<DependencyFamily> = if is_pip2_or_3(executable) {
+        .Some(.Pip)
+    } else if is_pip2_or_3(executable) {
         .Some(.Pip)
     } else {
         let known: Map<str, DependencyFamily> = install_executables()
@@ -541,22 +539,6 @@ fn install_family_for_command(tokens: Vec<str>, ignore_global: bool) -> Option<D
         return .None
     }
     .Some(family)
-}
-
-fn install_family_from_pip(
-    tokens: Vec<str>,
-    index: u64,
-    family: DependencyFamily,
-    ignore_global: bool,
-) -> Option<DependencyFamily> {
-    let _ = ignore_global
-    let args = tokens.slice(index, tokens.len())
-    let action = if args.len() > 0 { args[0] } else { "" }
-    if action == "install" {
-        .Some(family)
-    } else {
-        .None
-    }
 }
 
 fn detect_install(run: str, ignore_global: bool) -> Option<DependencyFamily> {

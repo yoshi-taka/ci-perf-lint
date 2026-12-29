@@ -11,7 +11,12 @@ The Lean/Alloy/TLA+/Z3 material below is retained as reference specifications
 and for models not yet ported to Blood. The old TypeScript/Bun harness scripts
 referenced below were removed with the TypeScript implementation.
 
-## Lean pilot: evidence, gates, and finding retention
+## Historical TypeScript verification
+
+The following sections describe the harness at `9219b1a`. Run these commands
+only in a checkout of that revision. Current CI runs the Blood tests above.
+
+### Lean pilot: evidence, gates, and finding retention
 
 Run `bun run verify:formal` with Lean **4.35.0** installed (elan reads
 `formal/lean-toolchain`), or set `LEAN_BIN=/absolute/path/to/lean`.
@@ -24,7 +29,7 @@ against `formal/lean-toolchain`.
 Individual checks: `bun run verify:formal:evidence`, `bun run verify:formal:gates`,
 or `bun run verify:formal:gate-expr`.
 Retention checks: `bun run verify:formal:retention`.
-CI runs all verifiers in the `formal` job; ordinary regression tests need no Lean.
+The former `formal` job ran these verifiers.
 
 ## Incremental verification
 

@@ -36,3 +36,31 @@ test "old moto docker run is flagged" {
     )?
     assert check_prefer_moto_5_1_21(w).len() == 1
 }
+
+test "ghcr moto service image and docker run are flagged" {
+    let service = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    services:\n      aws:\n        image: 'ghcr.io/getmoto/motoserver:5.1.20'\n    steps:\n      - run: pytest\n",
+    )?
+    let service_findings = check_prefer_moto_5_1_21(service)
+    assert service_findings.len() == 1
+    assert service_findings[0].message.contains("motoserver:5.1.20")
+
+    let run = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  a:\n    steps:\n      - run: docker run -d --rm -p 5000:5000 ghcr.io/getmoto/motoserver:5.1.20\n",
+    )?
+    let run_findings = check_prefer_moto_5_1_21(run)
+    assert run_findings.len() == 1
+    assert run_findings[0].message.contains("motoserver:5.1.20")
+}
+
+test "moto prerelease requirement does not produce a finding" {
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert("requirements.txt", "moto==5.1.20rc1\n")
+    let ctx = RuleContext.new()
+    ctx.scan_context = .Some(scan.clone())
+    assert collect_prefer_moto_5_1_21(ctx).len() == 0
+}

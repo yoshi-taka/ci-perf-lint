@@ -1,5 +1,12 @@
 namespace actions_performance_lint
 
+test "CLI sorts workflow file names by base letters before case" {
+    assert compare_file_names("a.yml", "A2.yml") == .Less
+    assert compare_file_names("a.yml", "A.yml") == .Less
+    assert compare_file_names("aZ.yml", "Ab.yml") == .Greater
+    assert compare_file_names("ci_1.yml", "ci-1.yml") == .Less
+}
+
 // End-to-end CLI report pipeline tests: exercise target resolution, workflow
 // and repository scanning, report assembly, aggregation, JSON schema, nested
 // workspaces, GitLab includes, and composite-action edit origins.
@@ -14,6 +21,39 @@ fn crt_options(target: str, mode: str) -> CliOptions {
 
 fn crt_docker_workflow() -> str {
     "name: CI\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: docker build --no-cache .\n"
+}
+
+test "runner provider considers only result-position labels" {
+    let expr = "$${{ matrix.os == 'blacksmith-test' && 'macos-15-xlarge' || 'ubuntu-latest' }}"
+    let .Some(target) = cfp_classify_labels([expr]) else { fail WorkflowParseError.new("expected larger runner") }
+    assert target.reason == "larger"
+    assert cfp_classify_labels(["$${{ contains(matrix.tags, 'macos-15-xlarge') && 'ubuntu-latest' }}"]).is_none()
+    assert cfp_classify_labels(["namespace-profile-builds;overrides.cache-tag=shared"]).is_none()
+}
+
+test "repository-only JS source audit respects workflow tooling evidence" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+        std.sys.SystemStdio, std.sys.Clock.Live, std.tasks.PoolTasks,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-barrel-gate")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all("$root/.github/workflows")?
+        std.sys.Fs.make_dir_all("$root/src")?
+        std.sys.write_text("$root/package.json", "{\"name\":\"example\"}")?
+        let barrel = ""
+        for i in 0..120 { barrel.push("export * from './m$i';\n") }
+        std.sys.write_text("$root/src/index.js", barrel)?
+        let opts = crt_options(root, "strict")
+        opts.repository_only = true
+        for command in ["echo ok", "npm test"] {
+            std.sys.write_text("$root/.github/workflows/ci.yml", "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: $command\n")?
+            let report = cli_analyze_target(opts)
+            let count = report.findings.filter({ f => f.rule_id == "detected-large-barrel-file" }).len()
+            assert (count > 0) == (command == "npm test")
+        }
+    }
 }
 
 test "cli report assembly aggregates groups and builds handoff metadata" {
@@ -254,10 +294,15 @@ test "cli analyze target emits composite action edit origin path" {
         }).len() > 0
         assert edit_found
         let edit = report.findings.filter { f => f.rule_id == "docker-cache-export-without-import" }[0].edits[0]
-        let outcome = apply_suggested_edits(report.findings, root, false)
+        let outcome = apply_suggested_edits(report.findings, root, false)?
         assert outcome.applied == 1
         assert outcome.diff.contains("--- a/.github/actions/setup/action.yml")
         assert edit.replacement.contains("cache-from: type=gha,scope=app")
+        let failed = try {
+            let _ = apply_suggested_edits(report.findings, "$root/missing", true)?
+            false
+        } catch { err => err.message.contains(".github/actions/setup/action.yml") }
+        assert failed
     }
 }
 

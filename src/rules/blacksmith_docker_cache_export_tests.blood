@@ -38,3 +38,12 @@ test "cache-to type matching needs boundaries" {
     assert !cache_to_exports_type("type=gha2")
     assert !cache_to_exports_type("type=local")
 }
+
+test "heredoc shell input makes persistent builder state unknown" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: blacksmith-4vcpu-ubuntu-2404\n    steps:\n      - uses: useblacksmith/setup-docker-builder@v2\n        with:\n          cache-key: Dockerfile\n      - run: |-\n          bash <<EOF\n          docker buildx use remote\n          EOF\n      - uses: useblacksmith/build-push-action@v2\n        with:\n          push: true\n          cache-to: type=gha,mode=max\n",
+    )?
+    assert check_blacksmith_docker_cache_export(w).len() == 0
+}

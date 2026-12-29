@@ -1,0 +1,173 @@
+namespace actions_performance_lint
+
+// Port of the dockerfile-add-without-clear-need part of
+// src/repository-diagnostics/docker-image-size-single-instruction-diagnostics.ts.
+
+fn diap_unquote_path(token: str) -> str {
+    let trimmed = token.trim().clone()
+    let mut_value = if trimmed.len() >= 2
+        && ((trimmed.starts_with("'") && trimmed.ends_with("'"))
+            || (trimmed.starts_with("\"") && trimmed.ends_with("\"")))
+    {
+        trimmed[1..trimmed.len() - 1].clone()
+    } else {
+        trimmed
+    }
+    mut_value = mut_value.replace("\\", "/")
+    mut_value
+}
+
+fn diap_local_add_without_clear_need(source: str) -> bool {
+    let normalized = diap_unquote_path(source)
+    let lower = ascii_lower(normalized)
+    if lower.starts_with("http://") || lower.starts_with("https://")
+        || lower.starts_with("git://") || lower.starts_with("ssh://")
+    {
+        return false
+    }
+    if lower.starts_with("git@") {
+        let rest = lower[4..].clone()
+        let colon = rest.find(":") ?? rest.len()
+        if colon > 0 && colon < rest.len() {
+            let host = rest[..colon].clone()
+            if !host.contains("/") && host.len() > 0 {
+                return false
+            }
+        }
+    }
+    if normalized.contains("$") || normalized.contains("`") {
+        return false
+    }
+    for suffix in [".tar", ".gz", ".bz2", ".xz", ".zst", ".tgz", ".tbz", ".tbz2", ".txz", ".tzst"] {
+        if lower.ends_with(suffix) {
+            return false
+        }
+    }
+    true
+}
+
+fn diap_add_sources(instr: RdrtInstr) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let target: RdrtInstr = if instr.keyword == "onbuild" {
+        let parsed = rdrt_parse_instructions(instr.args.trim().clone())
+        if parsed.len() == 0 {
+            return out
+        }
+        parsed[0].clone()
+    } else {
+        instr.clone()
+    }
+    if target.keyword != "add" {
+        return out
+    }
+    if target.args.contains("\n") {
+        return out
+    }
+    let tokens: Vec<str> = Vec.new()
+    if target.json_strings.len() > 0 {
+        for value in target.json_strings.clone() {
+            tokens.push(diap_unquote_path(value))
+        }
+    } else if target.args.trim().starts_with("[") {
+        match rdrt_parse_json_string_array(target.args.trim().clone()) {
+            .Some(values) => {
+                for value in values {
+                    tokens.push(diap_unquote_path(value))
+                }
+            }
+            .None => return out
+        }
+    } else {
+        let trimmed = target.args.trim().clone()
+        let i: u64 = 0
+        while i < trimmed.len() {
+            let b = trimmed.byte(i)
+            if b == 32 || b == 9 || b == 10 || b == 13 {
+                i += 1
+                continue
+            }
+            if b == 34 || b == 39 {
+                let quote = b
+                let mut_j = i + 1
+                while mut_j < trimmed.len() && trimmed.byte(mut_j) != quote {
+                    mut_j += 1
+                }
+                let end = if mut_j < trimmed.len() { mut_j } else { trimmed.len() }
+                if end > i + 1 {
+                    tokens.push(diap_unquote_path(trimmed[i + 1..end].clone()))
+                }
+                i = if end < trimmed.len() { end + 1 } else { end }
+                continue
+            }
+            let mut_j = i
+            while mut_j < trimmed.len() {
+                let c = trimmed.byte(mut_j)
+                if c == 32 || c == 9 || c == 10 || c == 13 {
+                    break
+                }
+                mut_j += 1
+            }
+            tokens.push(diap_unquote_path(trimmed[i..mut_j].clone()))
+            i = mut_j
+        }
+    }
+    if tokens.len() < 2 {
+        return out
+    }
+    let mut_i: u64 = 0
+    while mut_i + 1 < tokens.len() {
+        out.push(tokens[mut_i].clone())
+        mut_i += 1
+    }
+    out
+}
+
+pub fn collect_dockerfile_add_without_clear_need(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let .Some(scan) = context.scan_context else { return findings }
+    for path in rd_dockerfile_paths(scan) {
+        let text = scan.cached_text(path) ?? continue
+        let instructions = rdrt_parse_instructions(text)
+        let mut_line: u64 = 0
+        for instr in instructions.clone() {
+            if instr.keyword != "add" && instr.keyword != "onbuild" {
+                continue
+            }
+            let sources = diap_add_sources(instr)
+            let mut_needed = for source in sources {
+                if diap_local_add_without_clear_need(source) {
+                    break true
+                }
+            } else { false }
+            if mut_needed {
+                mut_line = instr.start_line
+                break
+            }
+        }
+        if mut_line == 0 {
+            continue
+        }
+        let meta = RuleMeta.new(
+            "dockerfile-add-without-clear-need",
+            .Warning,
+            .Medium,
+            "docs/rules/dockerfile-add-without-clear-need.md",
+        )
+        let diagnostic = rd_build_diagnostic(
+            context,
+            meta,
+            path.clone(),
+            "Dockerfile ${path} uses `ADD` for local files where `COPY` is likely enough.".clone(),
+            "`ADD` has extra behavior for remote URLs and archive extraction. For ordinary local files, `COPY` is more explicit and avoids accidentally expanding the amount of data or work included in an image layer.",
+            "Use `COPY` for local files and directories. Keep `ADD` only when archive extraction or remote fetch semantics are intentional.",
+            "Compare build context behavior and final image layers after replacing local ADD instructions with COPY.",
+            "Review ${path} and replace local-file `ADD` instructions with `COPY` unless archive extraction or remote fetching is intentional.".clone(),
+            64,
+            .None,
+            .None,
+        )
+        diagnostic.location.line = mut_line
+        findings.push(diagnostic)
+    }
+    findings
+}

@@ -15,6 +15,7 @@ pub enum ErrorKind {
     DuplicateKey,
     UndefinedAlias,
     MultipleDocuments,
+    BadReference,
     ImplicitKeyTooLong,
     DepthLimit,
     NodeLimit,
@@ -23,7 +24,7 @@ pub enum ErrorKind {
     InputTooLarge,
 }
 
-/// Diagnostic returned when YAML parsing fails, with 1-based line and Unicode scalar column plus
+/// Diagnostic returned when YAML parsing fails, with 1-based line and UTF-16 code-unit column plus
 /// a 0-based byte offset into the input.
 @derive(Eq, Show)
 pub struct Error {
@@ -528,6 +529,9 @@ pub fn Doc.source_start(doc: Doc, id: NodeId) -> u64 {
     let idx: u64 = id.idx.to_u64()
     if idx >= doc.nodes.len() { return 0u64 }
     let nd: RawNode = doc.nodes.get(idx)
+    if (nd.hdr & KIND_MASK) == KIND_ALIAS {
+        if nd.start > 0u32 { return nd.start.to_u64() - 1u64 }
+    }
     if (nd.hdr & KIND_MASK) == KIND_SCALAR {
         if (nd.hdr & FLAG_IN_ARENA) != 0u32 {
             return nd.aux.to_u64()

@@ -284,6 +284,29 @@ fn psc_has_agentic_repository_inspection(
 pub fn check_prefer_sparse_checkout_for_scoped_workflow(
     workflow: WorkflowDocument,
 ) -> Vec<Diagnostic> {
+    psc_check_with_precedents(workflow, Vec.new())
+}
+
+fn psc_is_precedent(workflow: WorkflowDocument, job: WorkflowJob) -> bool {
+    let ci = checkout_step_index(job) ?? return false
+    if !psc_has_sparse_checkout(workflow, job.steps[ci])
+        || job_is_statically_disabled(workflow, job)
+        || !(job_fact_looks_release_like(workflow, job) || job_fact_is_heavy_job(workflow, job)) {
+        return false
+    }
+    let prefixes = collect_scope_prefixes(workflow, job)
+    prefixes.len() > 0 && prefixes.len() <= 3 && !psc_has_only_script_like_scope(prefixes)
+        && !psc_has_wide_repo_access(job) && !psc_has_workspace_install(job)
+        && !job_fact_has_opaque_repo_script_execution(workflow, job)
+        && !psc_has_agentic_repository_inspection(workflow, job)
+        && (psc_has_deep_history(workflow, job, .Some(ci))
+            || job_fact_has_history_dependent_command(workflow, job))
+}
+
+fn psc_check_with_precedents(
+    workflow: WorkflowDocument,
+    examples: Vec<RepoJobPrecedent>,
+) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let meta = prefer_sparse_checkout_for_scoped_workflow_meta()
     for job in workflow.jobs {
@@ -388,12 +411,22 @@ pub fn check_prefer_sparse_checkout_for_scoped_workflow(
                 .None => .Some(checkout.node)
             }
         }
-        findings.push(build_diagnostic(
+        let diagnostic = build_diagnostic(
             workflow,
             meta,
             node,
             .Legacy(details),
-        ))
+        )
+        let peers = re_job_precedents(examples, workflow.relative_path, job.id)
+        if peers.len() > 0 {
+            findings.push(re_apply_why_ai(
+                diagnostic,
+                "This repository already uses sparse-checkout for scoped history-aware jobs in ${re_quote_list(peers)}.",
+                "Use an existing sparse-checkout pattern from this repository as the baseline if this job has similar scoped working-tree needs.",
+            ))
+        } else {
+            findings.push(diagnostic)
+        }
     }
     findings
 }

@@ -1,8 +1,7 @@
 namespace actions_performance_lint
 
-// Port of src/rules/deep-checkout-without-need.ts. Repository shallow-checkout
-// enrichment and Cargo build-script scan evidence wait for those modules; the
-// base decision logic matches TS without repository signals.
+// Port of src/rules/deep-checkout-without-need.ts including Cargo build-script
+// history evidence from src/rules/shared/cargo-git-history.ts.
 
 pub fn deep_checkout_without_need_meta() -> RuleMeta {
     let m = RuleMeta.new(
@@ -74,13 +73,118 @@ fn dcwn_job_has_unmodeled_shell(workflow: WorkflowDocument, job: WorkflowJob) ->
     false
 }
 
-pub fn check_deep_checkout_without_need(
+fn dcwn_cargo_history_verbs() -> Vec<str> {
+    "build test check run clippy rustc bench".split(" ")
+}
+
+fn dcwn_cargo_command_needs_history(run: str) -> bool {
+    let verbs = dcwn_cargo_history_verbs()
+    for words in shell_invocations(run, false) {
+        match cargo_command_words(words) {
+            .Some(command) => {
+                if command.len() > 0 && verbs.contains(command[0]) {
+                    return true
+                }
+            }
+            .None => {}
+        }
+    }
+    false
+}
+
+fn dcwn_has_manifest_path_flag(run: str) -> bool {
+    let needle = "--manifest-path"
+    let pos = 0
+    while pos < run.len() {
+        let rel = run[pos..].find(needle) ?? run.len()
+        if pos + rel >= run.len() {
+            return false
+        }
+        let after = pos + rel + needle.len()
+        if after >= run.len() {
+            return true
+        }
+        let b = run.byte(after)
+        let word = (b >= 48 && b <= 57) || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122) || b == 95
+        if !word {
+            return true
+        }
+        pos = pos + rel + 1
+    }
+    false
+}
+
+fn dcwn_cargo_flags_disk(
     workflow: WorkflowDocument,
-    _context: RuleContext,
+    context: RuleContext,
+) -> Vec<bool> needs { std.sys.Fs } {
+    let flags: Vec<bool> = Vec.new()
+    for job in workflow.jobs {
+        let needed = false
+        match context.scan_context {
+            .Some(scan) => {
+                for command in job.steps {
+                    let run = command.run ?? ""
+                    if !dcwn_cargo_command_needs_history(run) {
+                        continue
+                    }
+                    let cwd = workflow_working_directory(workflow, job, command)
+                    if cwd.contains("$") || dcwn_has_manifest_path_flag(run) {
+                        continue
+                    }
+                    if cargo_build_script_reads_history(scan, cwd) {
+                        needed = true
+                        break
+                    }
+                }
+            }
+            .None => {}
+        }
+        flags.push(needed)
+    }
+    flags
+}
+
+fn dcwn_cargo_flags_cached(workflow: WorkflowDocument, context: RuleContext) -> Vec<bool> {
+    let flags: Vec<bool> = Vec.new()
+    for job in workflow.jobs {
+        let needed = false
+        match context.scan_context {
+            .Some(scan) => {
+                for command in job.steps {
+                    let run = command.run ?? ""
+                    if !dcwn_cargo_command_needs_history(run) {
+                        continue
+                    }
+                    let cwd = workflow_working_directory(workflow, job, command)
+                    if cwd.contains("$") || dcwn_has_manifest_path_flag(run) {
+                        continue
+                    }
+                    if cargo_build_script_reads_history_cached(scan, cwd) {
+                        needed = true
+                        break
+                    }
+                }
+            }
+            .None => {}
+        }
+        flags.push(needed)
+    }
+    flags
+}
+
+fn dcwn_check_with_cargo_flags(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+    cargo_flags: Vec<bool>,
 ) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let meta = deep_checkout_without_need_meta()
-    for job in workflow.jobs {
+    let mut_job_index: u64 = 0
+    while mut_job_index < workflow.jobs.len() {
+        let job = workflow.jobs[mut_job_index]
+        let cargo_needs_history = cargo_flags[mut_job_index]
         let uses_nx_set_shas = dcwn_job_uses_nx_set_shas(job)
         let history_dependent = job_fact_has_history_dependent_command(workflow, job)
         let opaque_repo_script = job_fact_has_opaque_repo_script_execution(workflow, job)
@@ -114,6 +218,7 @@ pub fn check_deep_checkout_without_need(
             if (history_dependent && !uses_nx_set_shas)
                 || opaque_repo_script
                 || unmodeled_shell
+                || cargo_needs_history
                 || may_mutate
                 || looks_release
                 || known_history_action
@@ -152,8 +257,25 @@ pub fn check_deep_checkout_without_need(
                 }
             }
             let diagnostic = build_diagnostic(workflow, meta, node, .Legacy(details))
-            findings.push(enrich_deep_checkout(diagnostic, _context, workflow, job))
+            findings.push(enrich_deep_checkout(diagnostic, context, workflow, job))
         }
+        mut_job_index += 1
     }
     findings
+}
+
+pub fn check_deep_checkout_without_need(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let flags = dcwn_cargo_flags_disk(workflow, context)
+    dcwn_check_with_cargo_flags(workflow, context, flags)
+}
+
+pub fn check_deep_checkout_without_need_cached(
+    workflow: WorkflowDocument,
+    context: RuleContext,
+) -> Vec<Diagnostic> {
+    let flags = dcwn_cargo_flags_cached(workflow, context)
+    dcwn_check_with_cargo_flags(workflow, context, flags)
 }

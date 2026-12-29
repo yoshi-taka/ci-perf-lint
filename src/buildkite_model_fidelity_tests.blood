@@ -1,21 +1,23 @@
 namespace actions_performance_lint
 
 test "Buildkite plugin weights drive missing timeout and missing if_changed" {
-    let source = "steps:\n  - label: ':go: vet'\n    command: go vet ./...\n    plugins:\n      - docker-compose#v5.12.1:\n          run: app\n  - label: ':build: summary'\n    plugins:\n      - test-summary#v1.0.0:\n          message: ok\n"
-    let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
-    assert doc.steps.len() == 2
-    assert bk_plugin_weight(doc.steps[0].clone()) == "heavy"
-    assert bk_plugin_weight(doc.steps[1].clone()) == "light"
-    let docs = Vec.new()
-    docs.push(doc.clone())
-    let timeout = collect_missing_timeout_buildkite(docs)
-    assert timeout.len() == 1
-    assert timeout[0].message.contains(":go: vet")
-    let if_changed = collect_buildkite_missing_if_changed(docs, .None)
-    assert if_changed.len() == 1
-    assert if_changed[0].message.contains(":go: vet")
-    assert if_changed[0].location.line == 3
-    assert if_changed[0].location.column == 14
+    provide { std.sys.SystemFs } {
+        let source = "steps:\n  - label: ':go: vet'\n    command: go vet ./...\n    plugins:\n      - docker-compose#v5.12.1:\n          run: app\n  - label: ':build: summary'\n    plugins:\n      - test-summary#v1.0.0:\n          message: ok\n"
+        let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
+        assert doc.steps.len() == 2
+        assert bk_plugin_weight(doc.steps[0].clone()) == "heavy"
+        assert bk_plugin_weight(doc.steps[1].clone()) == "light"
+        let docs = Vec.new()
+        docs.push(doc.clone())
+        let timeout = collect_missing_timeout_buildkite(docs)
+        assert timeout.len() == 1
+        assert timeout[0].message.contains(":go: vet")
+        let if_changed = collect_buildkite_missing_if_changed(docs, .None)
+        assert if_changed.len() == 1
+        assert if_changed[0].message.contains(":go: vet")
+        assert if_changed[0].location.line == 3
+        assert if_changed[0].location.column == 14
+    }
 }
 
 test "Buildkite command reference tracing follows Makefiles and shell scripts" {
@@ -33,19 +35,21 @@ test "Buildkite command reference tracing follows Makefiles and shell scripts" {
 }
 
 test "Buildkite docker-compose prebuild reads plugin config file" {
-    let source = "steps:\n  - label: ':go: Linux Tests'\n    command: .buildkite/steps/tests.sh\n    parallelism: 2\n    plugins:\n      - docker-compose#v4.14.0:\n          config: .buildkite/docker-compose.yml\n          run: agent\n  - label: ':mac: macOS Tests'\n    command: .buildkite/steps/tests.sh\n    plugins:\n      - docker-compose#v4.14.0:\n          config: .buildkite/docker-compose.yml\n          run: agent\n"
-    let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
-    let docs = Vec.new()
-    docs.push(doc)
-    let scan = RepositoryScanContext.new(".")
-    let _ = scan.text_cache.insert(
-        ".buildkite/docker-compose.yml",
-        "services:\n  agent:\n    build: .\n",
-    )
-    let findings = collect_buildkite_docker_compose_run_without_prebuild(docs, .Some(scan))
-    assert findings.len() == 1
-    assert findings[0].message.contains("Service \"agent\"")
-    assert findings[0].message.contains("3 step executions")
+    provide { std.sys.SystemFs } {
+        let source = "steps:\n  - label: ':go: Linux Tests'\n    command: .buildkite/steps/tests.sh\n    parallelism: 2\n    plugins:\n      - docker-compose#v4.14.0:\n          config: .buildkite/docker-compose.yml\n          run: agent\n  - label: ':mac: macOS Tests'\n    command: .buildkite/steps/tests.sh\n    plugins:\n      - docker-compose#v4.14.0:\n          config: .buildkite/docker-compose.yml\n          run: agent\n"
+        let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
+        let docs = Vec.new()
+        docs.push(doc)
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.text_cache.insert(
+            ".buildkite/docker-compose.yml",
+            "services:\n  agent:\n    build: .\n",
+        )
+        let findings = collect_buildkite_docker_compose_run_without_prebuild(docs, .Some(scan))
+        assert findings.len() == 1
+        assert findings[0].message.contains("Service \"agent\"")
+        assert findings[0].message.contains("3 step executions")
+    }
 }
 
 test "Buildkite matrix adjustments require a map with body and command fallback works" {
@@ -68,29 +72,31 @@ test "Buildkite matrix adjustments require a map with body and command fallback 
 }
 
 test "Buildkite docker-compose execution count uses numeric parallelism only" {
-    let string_parallel = "steps:\n  - label: One\n    parallelism: \"2\"\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n  - label: Two\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n"
-    let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", string_parallel)?
-    let docs = Vec.new()
-    docs.push(doc)
-    let scan = RepositoryScanContext.new(".")
-    let _ = scan.text_cache.insert(
-        "docker-compose.yml",
-        "services:\n  app:\n    build: .\n",
-    )
-    let findings = collect_buildkite_docker_compose_run_without_prebuild(docs, .Some(scan))
-    assert findings.len() == 1
-    assert findings[0].message.contains("2 step executions")
+    provide { std.sys.SystemFs } {
+        let string_parallel = "steps:\n  - label: One\n    parallelism: \"2\"\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n  - label: Two\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n"
+        let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", string_parallel)?
+        let docs = Vec.new()
+        docs.push(doc)
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.text_cache.insert(
+            "docker-compose.yml",
+            "services:\n  app:\n    build: .\n",
+        )
+        let findings = collect_buildkite_docker_compose_run_without_prebuild(docs, .Some(scan))
+        assert findings.len() == 1
+        assert findings[0].message.contains("2 step executions")
 
-    let numeric_parallel = "steps:\n  - label: One\n    parallelism: 2\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n  - label: Two\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n"
-    let numeric_doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", numeric_parallel)?
-    let numeric_docs = Vec.new()
-    numeric_docs.push(numeric_doc)
-    let scan2 = RepositoryScanContext.new(".")
-    let _ = scan2.text_cache.insert(
-        "docker-compose.yml",
-        "services:\n  app:\n    build: .\n",
-    )
-    let numeric_findings = collect_buildkite_docker_compose_run_without_prebuild(numeric_docs, .Some(scan2))
-    assert numeric_findings.len() == 1
-    assert numeric_findings[0].message.contains("3 step executions")
+        let numeric_parallel = "steps:\n  - label: One\n    parallelism: 2\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n  - label: Two\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n"
+        let numeric_doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", numeric_parallel)?
+        let numeric_docs = Vec.new()
+        numeric_docs.push(numeric_doc)
+        let scan2 = RepositoryScanContext.new(".")
+        let _ = scan2.text_cache.insert(
+            "docker-compose.yml",
+            "services:\n  app:\n    build: .\n",
+        )
+        let numeric_findings = collect_buildkite_docker_compose_run_without_prebuild(numeric_docs, .Some(scan2))
+        assert numeric_findings.len() == 1
+        assert numeric_findings[0].message.contains("3 step executions")
+    }
 }

@@ -12,6 +12,7 @@ pub struct BuildkitePlugin {
     pub config_paths: Vec<str>
     pub uses_run_image: bool
     pub config_text: str
+    pub config: YamlValue
 }
 
 pub struct BuildkiteStep {
@@ -308,6 +309,7 @@ fn bk_plugin_from_value(name: str, value: YamlValue) -> BuildkitePlugin {
     let push_services: Vec<str> = Vec.new()
     let config_paths: Vec<str> = Vec.new()
     let uses_run_image = false
+    let config = YamlValue.dupe(value)
     let config_text = bk_value_text(value)
     match value {
         .Map(pairs) => {
@@ -356,7 +358,41 @@ fn bk_plugin_from_value(name: str, value: YamlValue) -> BuildkitePlugin {
         config_paths,
         uses_run_image,
         config_text,
+        config,
     }
+}
+
+fn bk_node_is_deploy_metadata(doc: YamlDoc, node: yaml.NodeId) -> bool {
+    if doc.kind(node) != .Map {
+        return false
+    }
+    match doc.get(node, "type") {
+        .Some(type_node) => match doc.scalar_text(type_node) {
+            .Some(value) => ascii_lower(value) == "deploy",
+            .None => false
+        },
+        .None => false
+    }
+}
+
+fn bk_step_metadata_deploy(doc: YamlDoc, node: yaml.NodeId) -> bool {
+    if doc.kind(node) != .Map {
+        return false
+    }
+    let count = doc.len(node)
+    let i: u64 = 0
+    while i < count {
+        match doc.pair_value(node, i) {
+            .Some(value_node) => {
+                if bk_node_is_deploy_metadata(doc, value_node) {
+                    return true
+                }
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    false
 }
 
 fn bk_matrix_count(doc: YamlDoc, node: yaml.NodeId) -> u64 {
@@ -494,16 +530,7 @@ fn bk_parse_step(
             let has_if = doc.get(node, "if").is_some()
             let if_changed_present = doc.get(node, "if_changed").is_some()
             let is_input = doc.get(node, "input").is_some()
-            let metadata_deploy = match doc.get(node, "metadata") {
-                .Some(mid) => {
-                    if doc.kind(mid) == .Map {
-                        ascii_lower(bk_map_scalar_text(doc, mid, "type")) == "deploy"
-                    } else {
-                        false
-                    }
-                }
-                .None => false
-            }
+            let metadata_deploy = bk_step_metadata_deploy(doc, node)
             let command_present = match command_node {
                 .Some(cid) => {
                     if doc.kind(cid) == .Scalar {
@@ -907,7 +934,7 @@ fn bk_label_heavy_label(text: str) -> bool {
         "bun", "cargo", "gradle", "maven", "pytest", "jest", "vitest", "tauri",
         "electron", "docker", "test", "lint",
     ] {
-        if lower.contains(token) {
+        if wa_has_word(lower, token) {
             return true
         }
     }

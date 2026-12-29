@@ -656,6 +656,7 @@ pub struct RepositoryPrecedentSignals {
     pub release_downstream_success_guard: Vec<RepoJobPrecedent>
     pub blob_none_release_metadata: Vec<RepoJobPrecedent>
     pub blob_none_checkouts: Vec<RepoJobPrecedent>
+    pub sparse_checkout_scoped: Vec<RepoJobPrecedent>
     pub throttled_heavy_schedule: Vec<str>
 }
 
@@ -671,6 +672,7 @@ pub fn RepositoryPrecedentSignals.new() -> RepositoryPrecedentSignals {
         release_downstream_success_guard: Vec.new(),
         blob_none_release_metadata: Vec.new(),
         blob_none_checkouts: Vec.new(),
+        sparse_checkout_scoped: Vec.new(),
         throttled_heavy_schedule: Vec.new(),
     }
 }
@@ -934,6 +936,9 @@ pub fn collect_repository_precedent_signals(
             if rp_job_has_blob_none_checkout(workflow, job) {
                 out.blob_none_checkouts.push(precedent.clone())
             }
+            if psc_is_precedent(workflow, job) {
+                out.sparse_checkout_scoped.push(precedent.clone())
+            }
         }
         wi += 1
     }
@@ -947,6 +952,7 @@ pub fn collect_repository_precedent_signals(
     out.release_downstream_success_guard = rp_sort_jobs(out.release_downstream_success_guard)
     out.blob_none_release_metadata = rp_sort_jobs(out.blob_none_release_metadata)
     out.blob_none_checkouts = rp_sort_jobs(out.blob_none_checkouts)
+    out.sparse_checkout_scoped = rp_sort_jobs(out.sparse_checkout_scoped)
     out.throttled_heavy_schedule = rp_sort_workflows(out.throttled_heavy_schedule)
     out
 }

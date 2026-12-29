@@ -1,0 +1,260 @@
+namespace actions_performance_lint
+
+// Regression tests for the consider-faster-python-type-checker port.
+
+fn pcpt_write_disk(root: str, rel: str, text: str) needs { std.sys.Fs } {
+    if rel.contains("/") {
+        let slash = rel.rfind("/") ?? 0
+        let dir = rel[..slash].clone()
+        let _ = std.sys.Fs.make_dir_all("$root/$dir") ?? { () }
+    }
+    let _ = std.sys.write_text("$root/$rel", text) ?? { () }
+}
+
+fn pcpt_ctx(root: str, paths: Vec<str>) -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml")
+    let scan = RepositoryScanContext.new(root)
+    for rel in paths {
+        let _ = scan.known_paths.insert(rel.clone())
+    }
+    ctx.scan_context = .Some(scan)
+    ctx
+}
+
+fn pcpt_wf(run: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: $run\n",
+    )?
+}
+
+fn pcpt_has_finding(
+    root: str,
+    paths: Vec<str>,
+    wfs: Vec<WorkflowDocument>,
+) -> bool needs { std.sys.Fs } {
+    let ctx = pcpt_ctx(root, paths)
+    let findings = collect_consider_faster_python_type_checker_repository(ctx, wfs)
+    findings.len() > 0
+}
+
+test "python checker port: non-plugin mypy.ini does not block on disk" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-rptc-mypy-ini")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let wf = pcpt_wf("mypy src")?
+        let wfs = Vec.new()
+        wfs.push(wf)
+        let paths = [".github/workflows/ci.yml", "mypy.ini"].to_vec()
+        for source in [
+            "[mypy]\n# plugins = pydantic.mypy\n",
+            "[mypy]\nplugins =\nignore_missing_imports = True\n",
+            "[other]\nplugins = something_else\n",
+            "[mypy]\n",
+        ] {
+            pcpt_write_disk(root, "mypy.ini", source)
+            assert pcpt_has_finding(root, paths, wfs)
+        }
+        pcpt_write_disk(root, "mypy.ini", "[mypy]\nplugins = pydantic.mypy\n")
+        assert !pcpt_has_finding(root, paths, wfs)
+    }
+}
+
+test "python checker port: pyproject plugin parser preserves empty and commented cases" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-rptc-pyproject-plugin")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let wf = pcpt_wf("mypy src")?
+        let wfs = Vec.new()
+        wfs.push(wf)
+        let paths = [".github/workflows/ci.yml", "pyproject.toml"].to_vec()
+        for source in [
+            "[tool.mypy]\nplugins = []\n",
+            "[tool.mypy]\nplugins = [\n # \"plugin\"\n]\n",
+        ] {
+            pcpt_write_disk(root, "pyproject.toml", source)
+            assert pcpt_has_finding(root, paths, wfs)
+        }
+        for source in [
+            "[tool.mypy]\nplugins = [\"pydantic.mypy\"]\n",
+            "[tool.mypy]\nplugins = [\n \"mypy_django_plugin.main\",\n]\n",
+        ] {
+            pcpt_write_disk(root, "pyproject.toml", source)
+            assert !pcpt_has_finding(root, paths, wfs)
+        }
+    }
+}
+
+test "python checker port: custom config strict warns and plugin suppresses all candidates" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-rptc-custom-config")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        pcpt_write_disk(root, "config/types.cfg", "[mypy]\nstrict = True\n")
+        let paths = [".github/workflows/ci.yml", "config/types.cfg"].to_vec()
+        for command in [
+            "mypy --config-file config/types.cfg src",
+            "mypy --config-file=config/types.cfg src",
+        ] {
+            let wf = pcpt_wf(command)?
+            let wfs = Vec.new()
+            wfs.push(wf)
+            assert pcpt_has_finding(root, paths, wfs)
+        }
+        pcpt_write_disk(root, "custom.ini", "[mypy]\nplugins = custom_plugin\n")
+        let multi_wf = parse_workflow(
+            ".github/workflows/ci.yml",
+            "",
+            "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          mypy src\n          mypy --config-file custom.ini tests\n",
+        )?
+        let wfs = Vec.new()
+        wfs.push(multi_wf)
+        let multi_paths = [".github/workflows/ci.yml", "custom.ini"].to_vec()
+        assert !pcpt_has_finding(root, multi_paths, wfs)
+
+        pcpt_write_disk(root, "backend/types.ini", "[mypy]\nplugins = custom_plugin\n")
+        let cwd_wf = parse_workflow(
+            ".github/workflows/ci.yml",
+            "",
+            "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: mypy --config-file types.ini src\n        working-directory: backend\n",
+        )?
+        let cwd_wfs = Vec.new()
+        cwd_wfs.push(cwd_wf)
+        assert !pcpt_has_finding(root, [".github/workflows/ci.yml"].to_vec(), cwd_wfs)
+    }
+}
+
+test "python checker port: pyproject alternative declarations suppress finding" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-rptc-pyproject-alt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let wf = pcpt_wf("mypy src")?
+        let wfs = Vec.new()
+        wfs.push(wf)
+        let paths = [".github/workflows/ci.yml", "pyproject.toml"].to_vec()
+        for tool in ["ty", "pyright", "pyrefly", "zuban", "basedpyright"] {
+            for source in [
+                "[dependency-groups]\ndev = [\"$tool\"]\n",
+                "[project.optional-dependencies]\ndev = [\"$tool>=1\"]\n",
+                "[project]\nname = \"example\"\ndependencies = [\n \"$tool\",\n]\n",
+                "[tool.uv]\ndev-dependencies = [\"$tool\"]\n",
+                "[tool.poetry.group.dev.dependencies]\n$tool = \"*\"\n",
+                "[tool.$tool]\n",
+            ] {
+                pcpt_write_disk(root, "pyproject.toml", source)
+                assert !pcpt_has_finding(root, paths, wfs)
+            }
+        }
+        for source in [
+            "[project]\nname = \"example\"\ndescription = \"ty\"\n",
+            "[dependency-groups]\ndev = [\"typing\"]\n",
+            "[tool.mypy]\nstrict = true\n",
+        ] {
+            pcpt_write_disk(root, "pyproject.toml", source)
+            assert pcpt_has_finding(root, paths, wfs)
+        }
+    }
+}
+
+test "python checker port: package json and Pipfile lock check dependency sections" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-rptc-json-alt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let wf = pcpt_wf("mypy src")?
+        let wfs = Vec.new()
+        wfs.push(wf)
+        pcpt_write_disk(root, "package.json", "{\"description\":\"ty\",\"scripts\":{\"ty\":\"ty check\"}}")
+        assert pcpt_has_finding(
+            root,
+            [".github/workflows/ci.yml", "package.json"].to_vec(),
+            wfs,
+        )
+        pcpt_write_disk(root, "package.json", "{\"devDependencies\":{\"pyright\":\"^1.0\"}}")
+        assert !pcpt_has_finding(
+            root,
+            [".github/workflows/ci.yml", "package.json"].to_vec(),
+            wfs,
+        )
+        pcpt_write_disk(root, "package.json", "{")
+        assert !pcpt_has_finding(
+            root,
+            [".github/workflows/ci.yml", "package.json"].to_vec(),
+            wfs,
+        )
+        pcpt_write_disk(root, "Pipfile.lock", "{\"develop\":{\"ty\":\"*\"}}")
+        assert !pcpt_has_finding(
+            root,
+            [".github/workflows/ci.yml", "Pipfile.lock"].to_vec(),
+            wfs,
+        )
+        pcpt_write_disk(root, "Pipfile.lock", "{\"description\":\"ty\"}")
+        assert pcpt_has_finding(
+            root,
+            [".github/workflows/ci.yml", "Pipfile.lock"].to_vec(),
+            wfs,
+        )
+    }
+}
+
+test "python checker port: lockfiles, Pipfile, requirements and nested manifests" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-rptc-manifests")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let wf = pcpt_wf("mypy src")?
+        let wfs = Vec.new()
+        wfs.push(wf.clone())
+        let uv_paths = [".github/workflows/ci.yml", "uv.lock"].to_vec()
+        pcpt_write_disk(root, "uv.lock", "[[package]]\nname=\"ty\"\nversion=\"1\"\n")
+        assert !pcpt_has_finding(root, uv_paths, wfs)
+        pcpt_write_disk(root, "uv.lock", "[[package]]\nname = \"typing\"\nversion=\"1\"\n")
+        assert pcpt_has_finding(root, uv_paths, wfs)
+
+        let poetry_paths = [".github/workflows/ci.yml", "poetry.lock"].to_vec()
+        pcpt_write_disk(root, "poetry.lock", "[[package]]\nname = 'basedpyright'\n")
+        assert !pcpt_has_finding(root, poetry_paths, wfs)
+
+        let pipfile_paths = [".github/workflows/ci.yml", "Pipfile"].to_vec()
+        pcpt_write_disk(root, "Pipfile", "[dev-packages]\n\"pyrefly\" = \"*\"\n")
+        assert !pcpt_has_finding(root, pipfile_paths, wfs)
+        pcpt_write_disk(root, "Pipfile", "[packages]\ntyping = \"*\"\n")
+        assert pcpt_has_finding(root, pipfile_paths, wfs)
+
+        let constraint_paths = [".github/workflows/ci.yml", "constraints-ci.txt"].to_vec()
+        pcpt_write_disk(root, "constraints-ci.txt", "ty>=1\n")
+        assert !pcpt_has_finding(root, constraint_paths, wfs)
+
+        let nested_paths = [".github/workflows/ci.yml", "requirements/dev.txt"].to_vec()
+        pcpt_write_disk(root, "requirements/dev.txt", "pyright>=1\n")
+        assert !pcpt_has_finding(root, nested_paths, wfs)
+
+        let comment_paths = [".github/workflows/ci.yml", "requirements-dev.txt"].to_vec()
+        pcpt_write_disk(root, "requirements-dev.txt", "# ty>=1\nmypy==2.4.1\n")
+        assert pcpt_has_finding(root, comment_paths, wfs)
+    }
+}
+
+test "python checker port: CircleCI custom plugins cover all candidates" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-rptc-circleci")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        pcpt_write_disk(root, "custom.ini", "[mypy]\nplugins = custom_plugin\n")
+        let source = "version: 2.1\njobs:\n  lint:\n    docker: [{image: cimg/python:3.12}]\n    steps:\n      - run: mypy .\n      - run: mypy --config-file custom.ini tests\nworkflows:\n  ci:\n    jobs: [lint]\n"
+        let doc = parse_circleci("$root/.circleci/config.yml", root, source)?
+        let docs = Vec.new()
+        docs.push(doc)
+        let ctx = RuleContext.new()
+        ctx.primary_workflow_path = .Some(".circleci/config.yml")
+        let scan = RepositoryScanContext.new(root)
+        let _ = scan.known_paths.insert("custom.ini")
+        ctx.scan_context = .Some(scan)
+        assert collect_consider_faster_python_type_checker_circleci(docs, ctx).len() == 0
+    }
+}

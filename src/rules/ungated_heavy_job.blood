@@ -107,47 +107,6 @@ fn uhj_job_aggregates_upstream_results(workflow: WorkflowDocument, job: Workflow
     false
 }
 
-fn uhj_stacked_diff_evidence_text(context: RuleContext) -> str {
-    let provider = match context.repository.stacked_diffs.provider {
-        .Some(p) => {
-            if p == "graphite" {
-                "Graphite/stacked diff"
-            } else if p == "github" {
-                "GitHub gh-stack"
-            } else if p == "ghstack" {
-                "ghstack"
-            } else {
-                "stacked diff"
-            }
-        }
-        .None => "stacked diff"
-    }
-    let evidence = if context.repository.stacked_diffs.evidence.len() > 0 {
-        context.repository.stacked_diffs.evidence[0].clone()
-    } else {
-        ""
-    }
-    if evidence.len() > 0 {
-        "${provider} evidence: ${evidence}."
-    } else {
-        "${provider} evidence was found."
-    }
-}
-
-fn uhj_with_stacked_diff_context(
-    context: RuleContext,
-    move details: LegacyWorkflowDiagnosticDetails,
-) -> LegacyWorkflowDiagnosticDetails {
-    if !context.repository.stacked_diffs.likely_used {
-        return details
-    }
-    let evidence = uhj_stacked_diff_evidence_text(context)
-    details.why = "${details.why} In a repository that appears to use stacked diffs, restacks can update several PR branches and rerun CI even when an upstack diff did not logically change. Heavy untiered jobs are stronger candidates for fast/slow CI separation when upstack PRs can be rerun by restacks. ${evidence}"
-    details.ai_handoff = "${details.ai_handoff} Consider whether this job should be part of an always-on fast check or a slower gated check for merge queue, labels, manual dispatch, or a stack-aware optimizer. Because stacked diff usage is likely here, preserve required-check semantics while prioritizing changes that reduce restack-triggered duplicate CI."
-    details.score = details.score + 8
-    details
-}
-
 fn uhj_has_job_filter(
     workflow: WorkflowDocument,
     job: WorkflowJob,
@@ -232,7 +191,7 @@ pub fn check_ungated_heavy_job(
         }
         let score: u64 = 78 - (if workflow_has_concurrency(workflow) { 8 } else { 0 })
             - (if job_count > 6 { 8 } else { 0 })
-        let raw_details = LegacyWorkflowDiagnosticDetails.new(
+        let details = LegacyWorkflowDiagnosticDetails.new(
             "Job \"${job.id}\" looks heavy, but no workflow branch/tag/path filter or job execution filter is visible.",
             "Neither the workflow triggers nor this job's execution path narrow which branches or changes run the heavy work. Concurrency can stop stale runs, but does not select relevant changes.",
             "Review whether this job should be narrowed by branch, event, paths, or another condition.",
@@ -240,12 +199,16 @@ pub fn check_ungated_heavy_job(
             "Review job \"${job.id}\" in ${workflow.relative_path} and add safe gating only if the job does not need to run for every event. This suggestion is prioritized because the repository looks large or CI-complex.",
             score,
         )
-        let details = uhj_with_stacked_diff_context(context, move raw_details)
         let node: Option<yaml.NodeId> = match job.id_node {
             .Some(n) => .Some(n),
             .None => .Some(job.node)
         }
-        findings.push(build_diagnostic(workflow, meta, node, .Legacy(details)))
+        let diagnostic = build_diagnostic(workflow, meta, node, .Legacy(details))
+        findings.push(with_stacked_diff_context(
+            diagnostic, context, 8,
+            "Heavy untiered jobs are stronger candidates for fast/slow CI separation when upstack PRs can be rerun by restacks.",
+            "Consider whether this job should be part of an always-on fast check or a slower gated check for merge queue, labels, manual dispatch, or a stack-aware optimizer.",
+        ))
     }
     findings
 }

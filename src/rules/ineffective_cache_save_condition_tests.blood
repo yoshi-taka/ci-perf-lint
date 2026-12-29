@@ -106,6 +106,20 @@ test "ineffective-cache-save-condition flags startsWith forms with impossible re
     assert check_ineffective_cache_save_condition(tags).len() == 1
 }
 
+test "ineffective-cache-save-condition tolerates missing space after comma" {
+    let tags = ics_test_workflow(
+        "  pull_request:",
+        ics_rust_cache("\"$${{ startswith(github.ref,'refs/tags/') }}\""),
+    )?
+    assert check_ineffective_cache_save_condition(tags).len() == 1
+
+    let heads = ics_test_workflow(
+        "  push:\n    tags: [v*]",
+        ics_rust_cache("\"$${{ startswith(github.ref,'refs/heads/') }}\""),
+    )?
+    assert check_ineffective_cache_save_condition(heads).len() == 1
+}
+
 test "ineffective-cache-save-condition consolidates one finding per job" {
     let steps = "      - uses: Swatinem/rust-cache@v2\n        with:\n          save-if: \"$${{ github.ref == 'refs/heads/main' }}\"\n      - run: cargo build --locked\n      - uses: actions/cache/save@v4\n        with:\n          path: target\n          key: target\n        if: \"$${{ github.ref_name == 'main' }}\"\n"
     let w = ics_test_workflow(ics_tag_and_pr(), steps)?

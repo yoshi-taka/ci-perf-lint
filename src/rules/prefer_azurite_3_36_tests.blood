@@ -46,3 +46,48 @@ test "version comparison" {
     assert version_spec_is_below("4.0.0", (3, 36, 0)) == .Some(false)
     assert version_spec_is_below("latest", (3, 36, 0)).is_none()
 }
+
+test "npm dependency diagnostic resolves lockfiles aliases and protocol specs" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.tasks.PoolTasks,
+    } {
+        let locked = std.r#test.TempDir.with_prefix("apl-azurite-locked")?
+        defer std.r#test.TempDir.close_quiet(move locked)
+        let locked_root = std.r#test.TempDir.path(locked)
+        std.sys.write_text(
+            "$locked_root/package.json",
+            "{\"name\":\"azurite-test\",\"devDependencies\":{\"azurite\":\"^3.35.0\"}}",
+        )?
+        std.sys.write_text(
+            "$locked_root/package-lock.json",
+            "{\"lockfileVersion\":3,\"packages\":{\"\":{\"devDependencies\":{\"azurite\":\"^3.35.0\"}},\"node_modules/azurite\":{\"version\":\"3.35.0\"}}}",
+        )?
+        let locked_ctx = build_repository_context(locked_root, 0, 0, 0, .None)
+        let locked_findings = collect_prefer_azurite_3_36(locked_ctx)
+        assert locked_findings.len() == 1
+        assert locked_findings[0].message.contains("is 3.35.0,")
+
+        let current = std.r#test.TempDir.with_prefix("apl-azurite-current")?
+        defer std.r#test.TempDir.close_quiet(move current)
+        let current_root = std.r#test.TempDir.path(current)
+        std.sys.write_text(
+            "$current_root/package.json",
+            "{\"devDependencies\":{\"azurite\":\"npm:other@3.35.0\"}}",
+        )?
+        let current_ctx = build_repository_context(current_root, 0, 0, 0, .None)
+        assert collect_prefer_azurite_3_36(current_ctx).len() == 0
+
+        let unresolved = std.r#test.TempDir.with_prefix("apl-azurite-unresolved")?
+        defer std.r#test.TempDir.close_quiet(move unresolved)
+        let unresolved_root = std.r#test.TempDir.path(unresolved)
+        std.sys.write_text(
+            "$unresolved_root/package.json",
+            "{\"devDependencies\":{\"azurite\":\"https://example.com/azurite-3.35.0.tgz\"}}",
+        )?
+        let unresolved_ctx = build_repository_context(unresolved_root, 0, 0, 0, .None)
+        assert collect_prefer_azurite_3_36(unresolved_ctx).len() == 0
+    }
+}

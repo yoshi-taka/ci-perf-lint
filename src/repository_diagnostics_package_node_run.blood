@@ -12,6 +12,220 @@ fn pnr_dirname(path: str) -> str {
     }
 }
 
+@derive(Copy)
+struct PnrSemver {
+    major: u64
+    minor: u64
+    patch: u64
+}
+
+fn pnr_compare(a: PnrSemver, b: PnrSemver) -> i64 {
+    if a.major != b.major {
+        if a.major > b.major { return 1 }
+        return -1
+    }
+    if a.minor != b.minor {
+        if a.minor > b.minor { return 1 }
+        return -1
+    }
+    if a.patch != b.patch {
+        if a.patch > b.patch { return 1 }
+        return -1
+    }
+    0
+}
+
+fn pnr_parse_version(raw: str) -> Option<PnrSemver> {
+    let text = raw.trim().clone()
+    if text.starts_with("v") || text.starts_with("V") {
+        text = text[1..].clone()
+    }
+    if text.len() == 0 {
+        return .None
+    }
+    let n = text.len()
+    let i: u64 = 0
+    let start = i
+    while i < n && text.byte(i) >= 48 && text.byte(i) <= 57 {
+        i += 1
+    }
+    if i == start {
+        return .None
+    }
+    let major = std.num.parse_u64(text[start..i].clone()) ?? { return .None }
+    let minor: u64 = 0
+    let patch: u64 = 0
+    if i < n {
+        if text.byte(i) != 46 {
+            return .None
+        }
+        i += 1
+        let ms = i
+        while i < n && text.byte(i) >= 48 && text.byte(i) <= 57 {
+            i += 1
+        }
+        if i == ms {
+            return .None
+        }
+        minor = std.num.parse_u64(text[ms..i].clone()) ?? { return .None }
+        if i < n {
+            if text.byte(i) != 46 {
+                return .None
+            }
+            i += 1
+            let ps = i
+            while i < n && text.byte(i) >= 48 && text.byte(i) <= 57 {
+                i += 1
+            }
+            if i == ps {
+                return .None
+            }
+            patch = std.num.parse_u64(text[ps..i].clone()) ?? { return .None }
+            if i != n {
+                return .None
+            }
+        }
+    }
+    .Some(PnrSemver { major, minor, patch })
+}
+
+fn pnr_tighten_range(spec: str) -> str {
+    let out = ""
+    let n = spec.len()
+    let i: u64 = 0
+    while i < n {
+        let b = spec.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12 {
+            let j = i
+            while j < n {
+                let w = spec.byte(j)
+                if w == 32 || w == 9 || w == 10 || w == 13 || w == 11 || w == 12 {
+                    j += 1
+                } else {
+                    break
+                }
+            }
+            let prev_op = out.len() > 0 && {
+                let p = out.byte(out.len() - 1)
+                p == 60 || p == 62 || p == 61 || p == 126 || p == 94
+            }
+            if !prev_op && out.len() > 0 {
+                out.push(" ")
+            }
+            i = j
+            continue
+        }
+        let end = utf8_char_end(spec, i)
+        out.push(spec[i..end].clone())
+        i = end
+    }
+    out
+}
+
+fn pnr_branch_requires_node22(branch_raw: str) -> bool {
+    let branch = pnr_tighten_range(branch_raw)
+    if branch.len() == 0 {
+        return false
+    }
+    let tokens: Vec<str> = branch.split(" ")
+    if tokens.len() == 0 {
+        return false
+    }
+    let multiple = tokens.len() > 1
+    let mut_lower = PnrSemver { major: 0, minor: 0, patch: 0 }
+    let lower_exclusive = false
+    let has_upper = false
+    let mut_upper = PnrSemver { major: 0, minor: 0, patch: 0 }
+    let upper_exclusive = false
+    for raw_token in tokens {
+        let token = raw_token.trim().clone()
+        if token.len() == 0 {
+            return false
+        }
+        if token == "*" || token == "x" || token == "X" {
+            return false
+        }
+        let op = ""
+        let rest = token.clone()
+        if token.starts_with(">=") {
+            op = ">="
+            rest = token[2..].clone()
+        } else if token.starts_with("<=") {
+            op = "<="
+            rest = token[2..].clone()
+        } else if token.starts_with(">") {
+            op = ">"
+            rest = token[1..].clone()
+        } else if token.starts_with("<") {
+            op = "<"
+            rest = token[1..].clone()
+        } else if token.starts_with("=") {
+            op = "="
+            rest = token[1..].clone()
+        } else if token.starts_with("~") {
+            op = "~"
+            rest = token[1..].clone()
+        } else if token.starts_with("^") {
+            op = "^"
+            rest = token[1..].clone()
+        }
+        if multiple && (op.len() == 0 || op == "~" || op == "^") {
+            return false
+        }
+        if rest.len() >= 2 {
+            let last = rest.byte(rest.len() - 1)
+            if (last == 120 || last == 88 || last == 42) && rest.byte(rest.len() - 2) == 46 {
+                rest = rest[..rest.len() - 2].clone()
+            }
+        }
+        let had_minor_or_patch = rest.contains(".")
+        let version = match pnr_parse_version(rest) {
+            .Some(v) => v,
+            .None => return false
+        }
+        if op == "<" || op == "<=" {
+            let exclusive = op == "<"
+            if !has_upper {
+                mut_upper = version
+                upper_exclusive = exclusive
+            } else {
+                let ord = pnr_compare(version, mut_upper)
+                if ord < 0 {
+                    mut_upper = version
+                    upper_exclusive = exclusive
+                } else if ord == 0 && exclusive {
+                    upper_exclusive = true
+                }
+            }
+            has_upper = true
+            continue
+        }
+        let mut_v = version
+        let mut_exclusive = op == ">"
+        if op == ">" && !had_minor_or_patch {
+            mut_v = PnrSemver { major: version.major + 1, minor: 0, patch: 0 }
+            mut_exclusive = false
+        }
+        let ord = pnr_compare(mut_v, mut_lower)
+        if ord > 0 {
+            mut_lower = mut_v
+            lower_exclusive = mut_exclusive
+        } else if ord == 0 && mut_exclusive {
+            lower_exclusive = true
+        }
+    }
+    if has_upper {
+        let ord = pnr_compare(mut_lower, mut_upper)
+        if ord > 0 {
+            return false
+        }
+        if ord == 0 && (lower_exclusive || upper_exclusive) {
+            return false
+        }
+    }
+    pnr_compare(mut_lower, PnrSemver { major: 22, minor: 0, patch: 0 }) >= 0
+}
+
 fn pnr_requires_node22(spec: str) -> bool {
     let trimmed = spec.trim().clone()
     if trimmed.len() == 0 || trimmed.len() > 512 {
@@ -22,58 +236,7 @@ fn pnr_requires_node22(spec: str) -> bool {
         if branch.len() == 0 {
             return false
         }
-        // Range expressions with an upper bound below 22 cannot prove >=22.
-        let lower = branch.trim().clone()
-        let mut_min_major: i64 = -1
-        let mut_upper_below_22 = false
-        for token in lower.split(" ") {
-            let t = token.trim().clone()
-            if t.len() == 0 {
-                continue
-            }
-            let (op, rest) = if t.starts_with(">=") {
-                (">=", t[2..].trim().clone())
-            } else if t.starts_with("<=") {
-                ("<=", t[2..].trim().clone())
-            } else if t.starts_with(">") {
-                (">", t[1..].trim().clone())
-            } else if t.starts_with("<") {
-                ("<", t[1..].trim().clone())
-            } else if t.starts_with("^") {
-                ("^", t[1..].trim().clone())
-            } else if t.starts_with("~") {
-                ("~", t[1..].trim().clone())
-            } else if t.starts_with("=") {
-                ("=", t[1..].trim().clone())
-            } else {
-                ("", t.clone())
-            };
-            let v = rest.clone()
-            if v.starts_with("v") || v.starts_with("V") {
-                v = v[1..].clone()
-            }
-            let dot = v.find(".") ?? v.len()
-            let major_text = v[..dot].clone()
-            if major_text == "*" || major_text == "x" || major_text == "X" {
-                return false
-            }
-            let major = std.num.parse_i64(major_text) ?? { return false }
-            if op == "<" || op == "<=" {
-                if major <= 22 {
-                    mut_upper_below_22 = true
-                }
-            } else if op == ">=" || op == "^" || op == "~" || op == "=" || op.len() == 0 {
-                if mut_min_major < 0 || major < mut_min_major {
-                    mut_min_major = major
-                }
-            } else if op == ">" {
-                let min = major + 1
-                if mut_min_major < 0 || min < mut_min_major {
-                    mut_min_major = min
-                }
-            }
-        }
-        if mut_upper_below_22 || mut_min_major < 22 {
+        if !pnr_branch_requires_node22(branch) {
             return false
         }
     }

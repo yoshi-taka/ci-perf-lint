@@ -9,8 +9,12 @@ pub struct FixOutcome {
     pub diff: str
 }
 
+pub struct FixError {
+    pub message: str
+}
+
 fn fe_edit_key(edit: SuggestedEdit) -> str {
-    "${edit.path}\t${edit.start}\t${edit.end}\t${edit.replacement}"
+    "${edit.path.len()}:${edit.path}:${edit.start}:${edit.end}:${edit.replacement}"
 }
 
 fn fe_compare_edit_asc(a: SuggestedEdit, b: SuggestedEdit) -> Ordering {
@@ -22,16 +26,15 @@ fn fe_compare_edit_asc(a: SuggestedEdit, b: SuggestedEdit) -> Ordering {
         .Less
     } else if a.end > b.end {
         .Greater
-    } else if a.replacement < b.replacement {
-        .Less
-    } else if a.replacement > b.replacement {
-        .Greater
     } else {
-        .Equal
+        compare_file_names(a.replacement, b.replacement)
     }
 }
 
 fn fe_compare_edit_desc(a: SuggestedEdit, b: SuggestedEdit) -> Ordering {
+    if a.start == b.start && a.end == b.end {
+        return fe_compare_edit_asc(a, b)
+    }
     fe_compare_edit_asc(b, a)
 }
 
@@ -248,22 +251,12 @@ fn fe_join_path(root: str, relative: str) -> str {
     }
 }
 
-fn fe_compare_path(a: str, b: str) -> Ordering {
-    if a < b {
-        .Less
-    } else if a > b {
-        .Greater
-    } else {
-        .Equal
-    }
-}
-
 /// Apply (or preview) the suggested edits attached to findings.
 pub fn apply_suggested_edits(
     findings: Vec<Diagnostic>,
     repo_root: str,
     write: bool,
-) -> FixOutcome needs { std.sys.Fs } {
+) -> FixOutcome needs { std.sys.Fs } fails { FixError } {
     let by_path: Map<str, Vec<SuggestedEdit>> = Map.new()
     let seen: Set<str> = Set.new()
     for finding in findings {
@@ -282,7 +275,7 @@ pub fn apply_suggested_edits(
     for key in by_path.keys() {
         paths.push(key.clone())
     }
-    paths.sort_by { a, b => fe_compare_path(a, b) }
+    paths.sort_by { a, b => compare_file_names(a, b) }
 
     let mut_applied: u64 = 0
     let mut_skipped: u64 = 0
@@ -309,17 +302,21 @@ pub fn apply_suggested_edits(
             continue
         }
         let full_path = fe_join_path(repo_root, relative_path)
-        let before = std.sys.Fs.read_text(full_path) ?? { continue }
+        let before = std.sys.Fs.read_text(full_path) ?? {
+            fail FixError { message: "Cannot read suggested edit target: $full_path" }
+        }
         let after = fe_apply_edits(before, accepted)
         if after == before {
             continue
         }
+        if write {
+            std.sys.write_text(full_path, after) ?? {
+                fail FixError { message: "Cannot write suggested edit target: $full_path" }
+            }
+        }
         changed.push(relative_path.clone())
         mut_applied += accepted.len()
         diffs.push(fe_render_diff(relative_path, before, after, accepted))
-        if write {
-            let _ = std.sys.write_text(full_path, after) ?? {}
-        }
     }
     FixOutcome {
         applied: mut_applied,

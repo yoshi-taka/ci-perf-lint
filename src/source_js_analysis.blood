@@ -1,0 +1,3151 @@
+namespace actions_performance_lint
+
+// Focused JavaScript/TypeScript token analysis for repository diagnostics that
+// mirror oxc-parser evidence: MSW Node imports and Testcontainers start/sleep
+// patterns. The parser is intentionally small, but tracks declarations,
+// writes, imports, blocks and the call/member/arrow shapes those rules use.
+
+@derive(Copy, Eq, Show)
+pub enum SjKind {
+    Unknown
+    Ident
+    String
+    Number
+    New
+    Call
+    Member
+    Await
+    Arrow
+    Unary
+    Object
+    Array
+    Spread
+    Bool
+    Null
+}
+
+struct SjNode {
+    kind: SjKind
+    start: u64
+    end: u64
+    name_id: i64
+    child: i64
+    block_id: i64
+    num: u64
+    flag: bool
+    flag2: bool
+    children: Vec<u64>
+}
+
+@derive(Copy)
+struct SjStmt {
+    kind: u8
+    start: u64
+    expr: i64
+    block_id: i64
+    num: u64
+}
+
+struct SjImport {
+    source: str
+    imported: str
+    local: str
+    is_namespace: bool
+    is_named: bool
+    is_type: bool
+}
+
+struct SjFacts {
+    declarations: Map<str, u64>
+    writes: Set<str>
+    constructors: Set<str>
+    timers: Set<str>
+    imports: Vec<SjImport>
+}
+
+struct SjParser {
+    source: str
+    tokens: Vec<SalToken>
+    pos: u64
+    ok: bool
+    facts: SjFacts
+    nodes: Vec<SjNode>
+    strings: Vec<str>
+    stmts: Vec<SjStmt>
+    blocks: Vec<Vec<u64>>
+}
+
+@derive(Copy)
+pub struct SourceFixedSleep {
+    pub offset: u64
+    pub millis: u64
+}
+
+fn sj_tok_at(p: SjParser, idx: u64) -> SalToken {
+    if idx < p.tokens.len() {
+        return p.tokens[idx]
+    }
+    SalToken {
+        kind: .Punct,
+        start: p.source.len(),
+        end: p.source.len(),
+        closed: false,
+        has_expr: false,
+    }
+}
+
+fn sj_cur(p: SjParser) -> SalToken {
+    sj_tok_at(p, p.pos)
+}
+
+fn sj_is_punct_at(p: SjParser, idx: u64, ch: u8) -> bool {
+    if idx >= p.tokens.len() {
+        return false
+    }
+    let t = p.tokens[idx]
+    t.kind == .Punct && t.end - t.start == 1 && p.source.byte(t.start) == ch
+}
+
+fn sj_is_punct(p: SjParser, ch: u8) -> bool {
+    sj_is_punct_at(p, p.pos, ch)
+}
+
+fn sj_is_word_at(p: SjParser, idx: u64, word: str) -> bool {
+    if idx >= p.tokens.len() {
+        return false
+    }
+    let t = p.tokens[idx]
+    if t.kind != .Ident || t.end - t.start != word.len() {
+        return false
+    }
+    p.source[t.start..t.end] == word
+}
+
+fn sj_is_word(p: SjParser, word: str) -> bool {
+    sj_is_word_at(p, p.pos, word)
+}
+
+fn sj_ident_at(p: SjParser, idx: u64) -> Option<str> {
+    if idx >= p.tokens.len() {
+        return .None
+    }
+    let t = p.tokens[idx]
+    if t.kind != .Ident {
+        return .None
+    }
+    .Some(p.source[t.start..t.end].clone())
+}
+
+fn sj_ident(p: SjParser) -> Option<str> {
+    sj_ident_at(p, p.pos)
+}
+
+fn sj_newline_between(source: str, from: u64, to: u64) -> bool {
+    let start = if from > source.len() { source.len() } else { from }
+    let end = if to > source.len() { source.len() } else { to }
+    let i = start
+    while i < end {
+        let b = source.byte(i)
+        if b == 10 || b == 13 {
+            return true
+        }
+        if b == 226 && i + 2 < end && source.byte(i + 1) == 128
+            && (source.byte(i + 2) == 168 || source.byte(i + 2) == 169)
+        {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn sj_prev_end(p: SjParser) -> u64 {
+    if p.pos == 0 {
+        return 0
+    }
+    if p.pos - 1 < p.tokens.len() {
+        return p.tokens[p.pos - 1].end
+    }
+    p.source.len()
+}
+
+fn sj_intern(mut p: SjParser, value: str) -> i64 {
+    let id = p.strings.len()
+    p.strings.push(value.clone())
+    id.to_i64()
+}
+
+fn sj_add_node(mut p: SjParser, node: SjNode) -> i64 {
+    let id = p.nodes.len()
+    p.nodes.push(node.clone())
+    id.to_i64()
+}
+
+fn sj_declare(mut p: SjParser, name: str) {
+    if name.len() == 0 {
+        return
+    }
+    let old = p.facts.declarations.get(name.clone()) ?? 0u64
+    let _ = p.facts.declarations.insert(name.clone(), old + 1)
+}
+
+fn sj_write(mut p: SjParser, name: str) {
+    if name.len() == 0 {
+        return
+    }
+    let _ = p.facts.writes.insert(name.clone())
+}
+
+fn sj_append_stmt(mut p: SjParser, block_id: u64, stmt: SjStmt) {
+    let id = p.stmts.len()
+    p.stmts.push(stmt)
+    if block_id < p.blocks.len() {
+        p.blocks[block_id].push(id)
+    }
+}
+
+fn sj_new_block(mut p: SjParser) -> u64 {
+    let id = p.blocks.len()
+    p.blocks.push(Vec.new())
+    id
+}
+
+fn sj_decode_string(source: str, start: u64, end: u64) -> str {
+    let out = ""
+    let i = start
+    let limit = if end > source.len() { source.len() } else { end }
+    while i < limit {
+        let b = source.byte(i)
+        if b == 92 && i + 1 < limit {
+            let esc = source.byte(i + 1)
+            if esc == 110 {
+                out.push("\n")
+                i += 2
+                continue
+            }
+            if esc == 114 {
+                out.push("\r")
+                i += 2
+                continue
+            }
+            if esc == 116 {
+                out.push("\t")
+                i += 2
+                continue
+            }
+            if esc == 98 {
+                out.push("\u{8}")
+                i += 2
+                continue
+            }
+            if esc == 102 {
+                out.push("\u{c}")
+                i += 2
+                continue
+            }
+            let next_end = utf8_char_end(source, i + 1)
+            out.push(source[i + 1..next_end].clone())
+            i = next_end
+            continue
+        }
+        let next_end = utf8_char_end(source, i)
+        out.push(source[i..next_end].clone())
+        i = next_end
+    }
+    out
+}
+
+fn sj_string_token(p: SjParser, idx: u64) -> Option<str> {
+    if idx >= p.tokens.len() {
+        return .None
+    }
+    let t = p.tokens[idx]
+    if t.kind == .String && t.closed && t.end - t.start >= 2 {
+        return .Some(sj_decode_string(p.source, t.start + 1, t.end - 1))
+    }
+    if t.kind == .Template && t.closed && !t.has_expr && t.end - t.start >= 2 {
+        return .Some(sj_decode_string(p.source, t.start + 1, t.end - 1))
+    }
+    .None
+}
+
+fn sj_parse_number_raw(raw: str) -> (u64, bool) {
+    if raw.len() == 0 {
+        return (0u64, false)
+    }
+    let value: u64 = 0
+    let digits: u64 = 0
+    let valid = true
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == 95 {
+            i += 1
+            continue
+        }
+        if b < 48 || b > 57 {
+            valid = false
+            i += 1
+            continue
+        }
+        digits += 1
+        let d = (b - 48).to_u64()
+        if value > 900719925474099u64 || (value == 900719925474099u64 && d > 1u64) {
+            valid = false
+        } else {
+            value = value * 10 + d
+        }
+        i += 1
+    }
+    if digits == 0 || !valid || value == 0 || value > 9007199254740991u64 {
+        return (value, false)
+    }
+    (value, true)
+}
+
+fn sj_skip_balanced(mut p: SjParser, open_ch: u8, close_ch: u8) -> bool {
+    if !sj_is_punct(p, open_ch) {
+        return false
+    }
+    let depth: u64 = 0
+    while p.pos < p.tokens.len() {
+        let t = p.tokens[p.pos]
+        if t.kind == .Punct && t.end - t.start == 1 {
+            let b = p.source.byte(t.start)
+            if b == open_ch {
+                depth += 1
+            } else if b == close_ch {
+                depth -= 1
+                if depth == 0 {
+                    p.pos += 1
+                    return true
+                }
+            }
+        }
+        p.pos += 1
+    }
+    p.ok = false
+    false
+}
+
+fn sj_skip_type_annotation(mut p: SjParser) {
+    // Current token is ':'. Skip until a delimiter at nesting depth zero.
+    let paren: u64 = 0
+    let bracket: u64 = 0
+    let brace: u64 = 0
+    let angle: u64 = 0
+    p.pos += 1
+    while p.pos < p.tokens.len() {
+        let t = p.tokens[p.pos]
+        if t.kind == .Punct && t.end - t.start == 1 {
+            let b = p.source.byte(t.start)
+            if paren == 0 && bracket == 0 && brace == 0 && angle == 0 {
+                if b == 44 || b == 41 || b == 59 || b == 61 || b == 125 || b == 93 {
+                    return
+                }
+            }
+            if b == 40 {
+                paren += 1
+            } else if b == 41 && paren > 0 {
+                paren -= 1
+            } else if b == 91 {
+                bracket += 1
+            } else if b == 93 && bracket > 0 {
+                bracket -= 1
+            } else if b == 123 {
+                brace += 1
+            } else if b == 125 && brace > 0 {
+                brace -= 1
+            } else if b == 60 {
+                angle += 1
+            } else if b == 62 && angle > 0 {
+                angle -= 1
+            }
+        }
+        p.pos += 1
+    }
+}
+
+fn sj_parse_pattern(mut p: SjParser, mut names: Vec<str>) -> bool {
+    if p.pos >= p.tokens.len() {
+        p.ok = false
+        return false
+    }
+    if sj_is_punct(p, 123) {
+        p.pos += 1
+        while p.ok && p.pos < p.tokens.len() && !sj_is_punct(p, 125) {
+            if sj_is_punct(p, 44) {
+                p.pos += 1
+                continue
+            }
+            if sj_is_punct(p, 46) && sj_is_punct_at(p, p.pos + 1, 46)
+                && sj_is_punct_at(p, p.pos + 2, 46)
+            {
+                p.pos += 3
+                let _ = sj_parse_pattern(mut p, mut names)
+                if sj_is_punct(p, 44) { p.pos += 1 }
+                continue
+            }
+            let key_is_ident = sj_is_word(p, "")
+            let _ = key_is_ident
+            if sj_is_punct(p, 91) {
+                let _ = sj_skip_balanced(mut p, 91, 93)
+            } else {
+                let t = sj_cur(p)
+                if t.kind == .Ident || t.kind == .String || t.kind == .Number {
+                    p.pos += 1
+                } else {
+                    p.ok = false
+                    return false
+                }
+            }
+            if sj_is_punct(p, 58) {
+                p.pos += 1
+                let _ = sj_parse_pattern(mut p, mut names)
+            } else {
+                // shorthand key
+                if p.pos >= 1 {
+                    let key_tok = p.tokens[p.pos - 1]
+                    if key_tok.kind == .Ident {
+                        names.push(p.source[key_tok.start..key_tok.end].clone())
+                    }
+                }
+            }
+            if sj_is_punct(p, 61) {
+                p.pos += 1
+                let _ = sj_parse_assignment(mut p)
+            }
+            if sj_is_punct(p, 44) {
+                p.pos += 1
+                continue
+            }
+            break
+        }
+        if !sj_is_punct(p, 125) {
+            p.ok = false
+            return false
+        }
+        p.pos += 1
+        return true
+    }
+    if sj_is_punct(p, 91) {
+        p.pos += 1
+        while p.ok && p.pos < p.tokens.len() && !sj_is_punct(p, 93) {
+            if sj_is_punct(p, 44) {
+                p.pos += 1
+                continue
+            }
+            if sj_is_punct(p, 46) && sj_is_punct_at(p, p.pos + 1, 46)
+                && sj_is_punct_at(p, p.pos + 2, 46)
+            {
+                p.pos += 3
+            }
+            let _ = sj_parse_pattern(mut p, mut names)
+            if sj_is_punct(p, 61) {
+                p.pos += 1
+                let _ = sj_parse_assignment(mut p)
+            }
+            if sj_is_punct(p, 44) {
+                p.pos += 1
+                continue
+            }
+            break
+        }
+        if !sj_is_punct(p, 93) {
+            p.ok = false
+            return false
+        }
+        p.pos += 1
+        return true
+    }
+    let name_opt = sj_ident(p)
+    let .Some(name) = name_opt else {
+        p.ok = false
+        return false
+    }
+    p.pos += 1
+    names.push(name)
+    if sj_is_punct(p, 63) {
+        p.pos += 1
+    }
+    if sj_is_punct(p, 58) {
+        sj_skip_type_annotation(mut p)
+    }
+    true
+}
+
+struct SjParams {
+    ok: bool
+    names: Vec<str>
+    count: u64
+    first_plain: bool
+    first_name: str
+}
+
+fn sj_matching_paren(p: SjParser, open_idx: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let i = open_idx
+    while i < p.tokens.len() {
+        let t = p.tokens[i]
+        if t.kind == .Punct && t.end - t.start == 1 {
+            let b = p.source.byte(t.start)
+            if b == 40 {
+                depth += 1
+            } else if b == 41 {
+                depth -= 1
+                if depth == 0 {
+                    return .Some(i)
+                }
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+fn sj_arrow_tokens_after(p: SjParser, idx: u64) -> bool {
+    if idx + 1 >= p.tokens.len() {
+        return false
+    }
+    if !sj_is_punct_at(p, idx, 61) || !sj_is_punct_at(p, idx + 1, 62) {
+        return false
+    }
+    p.tokens[idx].end == p.tokens[idx + 1].start
+}
+
+fn sj_arrow_after_paren(p: SjParser, open_idx: u64) -> bool {
+    let close_opt = sj_matching_paren(p, open_idx)
+    let .Some(close) = close_opt else { return false }
+    sj_arrow_tokens_after(p, close + 1)
+}
+
+fn sj_arrow_after_ident(p: SjParser, idx: u64) -> bool {
+    if idx >= p.tokens.len() || p.tokens[idx].kind != .Ident {
+        return false
+    }
+    sj_arrow_tokens_after(p, idx + 1)
+}
+
+fn sj_parse_params(mut p: SjParser) -> SjParams {
+    let names: Vec<str> = Vec.new()
+    if !sj_is_punct(p, 40) {
+        p.ok = false
+        return SjParams { ok: false, names, count: 0, first_plain: false, first_name: "" }
+    }
+    p.pos += 1
+    let count: u64 = 0
+    let first_plain = false
+    let first_name = ""
+    while p.ok && p.pos < p.tokens.len() && !sj_is_punct(p, 41) {
+        if sj_is_punct(p, 44) {
+            p.pos += 1
+            continue
+        }
+        let is_plain = false
+        let pname = ""
+        if sj_is_punct(p, 46) && sj_is_punct_at(p, p.pos + 1, 46)
+            && sj_is_punct_at(p, p.pos + 2, 46)
+        {
+            p.pos += 3
+            let _ = sj_parse_pattern(mut p, mut names)
+        } else if sj_is_punct(p, 123) || sj_is_punct(p, 91) {
+            let _ = sj_parse_pattern(mut p, mut names)
+        } else if sj_is_word(p, "public") || sj_is_word(p, "private")
+            || sj_is_word(p, "protected") || sj_is_word(p, "readonly")
+        {
+            p.pos += 1
+            continue
+        } else {
+            let name_opt = sj_ident(p)
+            let .Some(name) = name_opt else {
+                p.ok = false
+                break
+            }
+            pname = name.clone()
+            p.pos += 1
+            names.push(name)
+            is_plain = true
+            if sj_is_punct(p, 63) {
+                p.pos += 1
+            }
+            if sj_is_punct(p, 58) {
+                sj_skip_type_annotation(mut p)
+            }
+            if sj_is_punct(p, 61) {
+                p.pos += 1
+                is_plain = false
+                let _ = sj_parse_assignment(mut p)
+            }
+        }
+        count += 1
+        if count == 1 {
+            first_plain = is_plain
+            first_name = pname.clone()
+        }
+        if sj_is_punct(p, 44) {
+            p.pos += 1
+            continue
+        }
+        if !sj_is_punct(p, 41) {
+            p.ok = false
+            break
+        }
+    }
+    if !sj_is_punct(p, 41) {
+        p.ok = false
+        return SjParams { ok: false, names, count, first_plain, first_name }
+    }
+    p.pos += 1
+    SjParams { ok: true, names, count, first_plain, first_name }
+}
+
+fn sj_parse_arrow(mut p: SjParser, is_async: bool) -> i64 {
+    if !p.ok {
+        return -1
+    }
+    let start = sj_cur(p).start
+    if is_async {
+        p.pos += 1
+    }
+    let params = SjParams { ok: true, names: Vec.new(), count: 0, first_plain: false, first_name: "" }
+    let parsed_params = if sj_is_punct(p, 40) {
+        sj_parse_params(mut p)
+    } else {
+        let name_opt = sj_ident(p)
+        let .Some(name) = name_opt else {
+            p.ok = false
+            return -1
+        }
+        p.pos += 1
+        let ns: Vec<str> = Vec.new()
+        ns.push(name.clone())
+        SjParams { ok: true, names: ns, count: 1, first_plain: true, first_name: name }
+    }
+    let _ = params
+    if !parsed_params.ok || !p.ok {
+        p.ok = false
+        return -1
+    }
+    for n in parsed_params.names.clone() {
+        sj_declare(mut p, n)
+    }
+    if !sj_arrow_tokens_after(p, p.pos) {
+        p.ok = false
+        return -1
+    }
+    p.pos += 2
+    let block_id: i64 = -1
+    let child: i64 = -1
+    if sj_is_punct(p, 123) {
+        let b = sj_parse_braced_block_new(mut p)
+        block_id = b.to_i64()
+    } else {
+        child = sj_parse_assignment(mut p)
+    }
+    if !p.ok {
+        return -1
+    }
+    let name_id = if parsed_params.first_plain {
+        sj_intern(mut p, parsed_params.first_name)
+    } else {
+        -2i64
+    }
+    let node = SjNode {
+        kind: .Arrow,
+        start,
+        end: sj_prev_end(p),
+        name_id,
+        child,
+        block_id,
+        num: parsed_params.count,
+        flag: parsed_params.first_plain,
+        flag2: is_async,
+        children: Vec.new(),
+    }
+    sj_add_node(mut p, node)
+}
+
+fn sj_parse_arguments(mut p: SjParser) -> Vec<u64> {
+    let args: Vec<u64> = Vec.new()
+    if !sj_is_punct(p, 40) {
+        p.ok = false
+        return args
+    }
+    p.pos += 1
+    while p.ok && p.pos < p.tokens.len() && !sj_is_punct(p, 41) {
+        if sj_is_punct(p, 44) {
+            p.pos += 1
+            continue
+        }
+        let arg_idx: i64 = -1
+        if sj_is_punct(p, 46) && sj_is_punct_at(p, p.pos + 1, 46)
+            && sj_is_punct_at(p, p.pos + 2, 46)
+        {
+            let spread_start = sj_cur(p).start
+            p.pos += 3
+            let inner = sj_parse_assignment(mut p)
+            if !p.ok {
+                break
+            }
+            let snode = SjNode {
+                kind: .Spread,
+                start: spread_start,
+                end: sj_prev_end(p),
+                name_id: -1,
+                child: inner,
+                block_id: -1,
+                num: 0,
+                flag: false,
+                flag2: false,
+                children: Vec.new(),
+            }
+            arg_idx = sj_add_node(mut p, snode)
+        } else {
+            arg_idx = sj_parse_assignment(mut p)
+        }
+        if !p.ok {
+            break
+        }
+        if arg_idx >= 0 {
+            args.push(arg_idx.to_u64())
+        }
+        if sj_is_punct(p, 44) {
+            p.pos += 1
+            continue
+        }
+        if !sj_is_punct(p, 41) {
+            p.ok = false
+            break
+        }
+    }
+    if !sj_is_punct(p, 41) {
+        p.ok = false
+        return args
+    }
+    p.pos += 1
+    args
+}
+
+fn sj_parse_function_expr(mut p: SjParser, is_async: bool) -> i64 {
+    let start = sj_cur(p).start
+    if is_async {
+        p.pos += 1
+    }
+    if !sj_is_word(p, "function") {
+        p.ok = false
+        return -1
+    }
+    p.pos += 1
+    if sj_is_punct(p, 42) {
+        p.pos += 1
+    }
+    let name_opt = sj_ident(p)
+    match name_opt {
+        .Some(name) => {
+            p.pos += 1
+            sj_declare(mut p, name)
+        }
+        .None => {}
+    }
+    let params = sj_parse_params(mut p)
+    if !params.ok || !p.ok {
+        p.ok = false
+        return -1
+    }
+    for n in params.names {
+        sj_declare(mut p, n)
+    }
+    if sj_is_punct(p, 58) {
+        sj_skip_type_annotation(mut p)
+    }
+    let block_id = sj_parse_braced_block_new(mut p)
+    if !p.ok {
+        return -1
+    }
+    let node = SjNode {
+        kind: .Unknown,
+        start,
+        end: sj_prev_end(p),
+        name_id: -1,
+        child: -1,
+        block_id: block_id.to_i64(),
+        num: 0,
+        flag: is_async,
+        flag2: false,
+        children: Vec.new(),
+    }
+    sj_add_node(mut p, node)
+}
+
+fn sj_parse_class_expr(mut p: SjParser, is_decl: bool) -> i64 {
+    let start = sj_cur(p).start
+    if !sj_is_word(p, "class") {
+        p.ok = false
+        return -1
+    }
+    p.pos += 1
+    let name_opt = sj_ident(p)
+    match name_opt {
+        .Some(name) => {
+            if !sj_is_word(p, "extends") {
+                p.pos += 1
+                sj_declare(mut p, name)
+            }
+        }
+        .None => {}
+    }
+    if sj_is_word(p, "extends") {
+        p.pos += 1
+        let _ = sj_parse_unary(mut p)
+    }
+    if sj_is_punct(p, 123) {
+        let _ = sj_skip_balanced(mut p, 123, 125)
+    } else {
+        p.ok = false
+    }
+    let _ = is_decl
+    if !p.ok {
+        return -1
+    }
+    let node = SjNode {
+        kind: .Unknown,
+        start,
+        end: sj_prev_end(p),
+        name_id: -1,
+        child: -1,
+        block_id: -1,
+        num: 0,
+        flag: false,
+        flag2: false,
+        children: Vec.new(),
+    }
+    sj_add_node(mut p, node)
+}
+
+fn sj_target_names(p: SjParser, node_idx: i64) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if node_idx < 0 || node_idx.to_u64() >= p.nodes.len() {
+        return out
+    }
+    let node = p.nodes[node_idx.to_u64()].clone()
+    match node.kind {
+        .Ident => {
+            if node.name_id >= 0 {
+                out.push(p.strings[node.name_id.to_u64()].clone())
+            }
+        }
+        .Object => {
+            for c in node.children {
+                for name in sj_target_names(p, c.to_i64()) {
+                    out.push(name.clone())
+                }
+            }
+        }
+        .Array => {
+            for c in node.children {
+                for name in sj_target_names(p, c.to_i64()) {
+                    out.push(name.clone())
+                }
+            }
+        }
+        .Spread => {
+            for name in sj_target_names(p, node.child) {
+                out.push(name.clone())
+            }
+        }
+        .Member => {
+            if node.child >= 0 && node.child.to_u64() < p.nodes.len() {
+                let obj = p.nodes[node.child.to_u64()].clone()
+                if obj.kind == .Ident && obj.name_id >= 0 {
+                    out.push(p.strings[obj.name_id.to_u64()].clone())
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn sj_apply_target_write(mut p: SjParser, node_idx: i64) {
+    for name in sj_target_names(p, node_idx) {
+        sj_write(mut p, name)
+    }
+}
+
+fn sj_is_assign_op_at(p: SjParser, idx: u64) -> bool {
+    if idx >= p.tokens.len() {
+        return false
+    }
+    if sj_is_punct_at(p, idx, 61) {
+        if sj_is_punct_at(p, idx + 1, 61) && p.tokens[idx].end == p.tokens[idx + 1].start {
+            return false
+        }
+        if sj_is_punct_at(p, idx + 1, 62) && p.tokens[idx].end == p.tokens[idx + 1].start {
+            return false
+        }
+        return true
+    }
+    if sj_is_punct_at(p, idx, 43) || sj_is_punct_at(p, idx, 45)
+        || sj_is_punct_at(p, idx, 42) || sj_is_punct_at(p, idx, 47)
+        || sj_is_punct_at(p, idx, 37) || sj_is_punct_at(p, idx, 38)
+        || sj_is_punct_at(p, idx, 124) || sj_is_punct_at(p, idx, 94)
+    {
+        if sj_is_punct_at(p, idx + 1, 61)
+            && p.tokens[idx].end == p.tokens[idx + 1].start
+        {
+            return true
+        }
+    }
+    false
+}
+
+fn sj_consume_assign_op(mut p: SjParser) {
+    if sj_is_punct(p, 61) {
+        p.pos += 1
+        return
+    }
+    p.pos += 2
+}
+
+fn sj_make_unknown(mut p: SjParser, start: u64) -> i64 {
+    let node = SjNode {
+        kind: .Unknown,
+        start,
+        end: sj_prev_end(p),
+        name_id: -1,
+        child: -1,
+        block_id: -1,
+        num: 0,
+        flag: false,
+        flag2: false,
+        children: Vec.new(),
+    }
+    sj_add_node(mut p, node)
+}
+
+fn sj_binary_op_here(p: SjParser) -> bool {
+    if p.pos >= p.tokens.len() {
+        return false
+    }
+    let t = p.tokens[p.pos]
+    if t.kind == .Ident {
+        let w = p.source[t.start..t.end].clone()
+        return w == "in" || w == "instanceof" || w == "as" || w == "satisfies"
+    }
+    if t.kind != .Punct || t.end - t.start != 1 {
+        return false
+    }
+    let b = p.source.byte(t.start)
+    if b == 61 {
+        return sj_is_punct_at(p, p.pos + 1, 61)
+            && p.tokens[p.pos].end == p.tokens[p.pos + 1].start
+    }
+    if b == 33 {
+        return sj_is_punct_at(p, p.pos + 1, 61)
+    }
+    if b == 43 || b == 45 || b == 42 || b == 47 || b == 37 || b == 38 || b == 124 || b == 94 {
+        if sj_is_punct_at(p, p.pos + 1, 61)
+            && p.tokens[p.pos].end == p.tokens[p.pos + 1].start
+        {
+            return false
+        }
+        return true
+    }
+    if b == 60 || b == 62 || b == 63 {
+        if b == 63 && sj_is_punct_at(p, p.pos + 1, 46)
+            && p.tokens[p.pos].end == p.tokens[p.pos + 1].start
+        {
+            return false
+        }
+        return true
+    }
+    false
+}
+
+fn sj_consume_binary_op(mut p: SjParser) {
+    let t = sj_cur(p)
+    if t.kind == .Ident {
+        p.pos += 1
+        return
+    }
+    let b = p.source.byte(t.start)
+    // Consume contiguous repeats of the same operator character (==, ===, &&, ||, etc.)
+    p.pos += 1
+    while p.pos < p.tokens.len() {
+        let n = p.tokens[p.pos]
+        if n.kind != .Punct || n.end - n.start != 1 {
+            break
+        }
+        if n.start != p.tokens[p.pos - 1].end {
+            break
+        }
+        let nb = p.source.byte(n.start)
+        if nb != b {
+            break
+        }
+        if b == 61 && p.pos >= 3 {
+            break
+        }
+        p.pos += 1
+    }
+    // Consume an optional '=' suffix for <=, >=, !=, ** etc.
+    if p.pos < p.tokens.len() && sj_is_punct(p, 61)
+        && p.tokens[p.pos].start == p.tokens[p.pos - 1].end
+    {
+        let prev_b = p.source.byte(p.tokens[p.pos - 1].start)
+        if prev_b != 61 && prev_b != 33 && prev_b != 42 {
+            p.pos += 1
+        } else if prev_b == 42 {
+            p.pos += 1
+        }
+    }
+}
+
+fn sj_parse_conditional(mut p: SjParser) -> i64 {
+    let left = sj_parse_binary(mut p)
+    if !p.ok {
+        return -1
+    }
+    if sj_is_punct(p, 63) && !sj_is_punct_at(p, p.pos + 1, 46) {
+        let start = if left >= 0 { p.nodes[left.to_u64()].start } else { sj_cur(p).start }
+        p.pos += 1
+        let _ = sj_parse_assignment(mut p)
+        if !sj_is_punct(p, 58) {
+            p.ok = false
+            return -1
+        }
+        p.pos += 1
+        let _ = sj_parse_assignment(mut p)
+        return sj_make_unknown(mut p, start)
+    }
+    left
+}
+
+fn sj_parse_binary(mut p: SjParser) -> i64 {
+    let left = sj_parse_unary(mut p)
+    if !p.ok {
+        return -1
+    }
+    let cur = left
+    while p.ok && sj_binary_op_here(p) {
+        let start = if cur >= 0 { p.nodes[cur.to_u64()].start } else { sj_cur(p).start }
+        sj_consume_binary_op(mut p)
+        let _right = sj_parse_unary(mut p)
+        if !p.ok {
+            return -1
+        }
+        cur = sj_make_unknown(mut p, start)
+    }
+    cur
+}
+
+fn sj_parse_assignment(mut p: SjParser) -> i64 {
+    if !p.ok {
+        return -1
+    }
+    if sj_is_word(p, "async") {
+        if sj_is_word_at(p, p.pos + 1, "function") {
+            return sj_parse_unary(mut p)
+        }
+        if sj_arrow_after_ident(p, p.pos + 1)
+            || (sj_is_punct_at(p, p.pos + 1, 40) && sj_arrow_after_paren(p, p.pos + 1))
+        {
+            return sj_parse_arrow(mut p, true)
+        }
+    } else if sj_arrow_after_ident(p, p.pos)
+        || (sj_is_punct(p, 40) && sj_arrow_after_paren(p, p.pos))
+    {
+        return sj_parse_arrow(mut p, false)
+    }
+    let left = sj_parse_conditional(mut p)
+    if !p.ok {
+        return -1
+    }
+    if sj_is_assign_op_at(p, p.pos) {
+        let start = if left >= 0 { p.nodes[left.to_u64()].start } else { sj_cur(p).start }
+        sj_apply_target_write(mut p, left)
+        sj_consume_assign_op(mut p)
+        let _right = sj_parse_assignment(mut p)
+        if !p.ok {
+            return -1
+        }
+        return sj_make_unknown(mut p, start)
+    }
+    left
+}
+
+fn sj_parse_postfix(mut p: SjParser, initial: i64) -> i64 {
+    let cur = initial
+    while p.ok && p.pos < p.tokens.len() {
+        let start = if cur >= 0 { p.nodes[cur.to_u64()].start } else { sj_cur(p).start }
+        if sj_is_punct(p, 46) {
+            p.pos += 1
+            let prop_opt = sj_ident(p)
+            let .Some(prop) = prop_opt else {
+                p.ok = false
+                return -1
+            }
+            p.pos += 1
+            let pid = sj_intern(mut p, prop)
+            let node = SjNode {
+                kind: .Member,
+                start,
+                end: sj_prev_end(p),
+                name_id: pid,
+                child: cur,
+                block_id: -1,
+                num: 0,
+                flag: false,
+                flag2: false,
+                children: Vec.new(),
+            }
+            cur = sj_add_node(mut p, node)
+            continue
+        }
+        if sj_is_punct(p, 63) && sj_is_punct_at(p, p.pos + 1, 46)
+            && p.tokens[p.pos].end == p.tokens[p.pos + 1].start
+        {
+            p.pos += 2
+            if sj_is_punct(p, 40) {
+                let args = sj_parse_arguments(mut p)
+                let node = SjNode {
+                    kind: .Call,
+                    start,
+                    end: sj_prev_end(p),
+                    name_id: -1,
+                    child: cur,
+                    block_id: -1,
+                    num: 0,
+                    flag: true,
+                    flag2: false,
+                    children: args,
+                }
+                cur = sj_add_node(mut p, node)
+                continue
+            }
+            if sj_is_punct(p, 91) {
+                p.pos += 1
+                let _ = sj_parse_assignment(mut p)
+                if !sj_is_punct(p, 93) {
+                    p.ok = false
+                    return -1
+                }
+                p.pos += 1
+                let node = SjNode {
+                    kind: .Member,
+                    start,
+                    end: sj_prev_end(p),
+                    name_id: -1,
+                    child: cur,
+                    block_id: -1,
+                    num: 0,
+                    flag: true,
+                    flag2: true,
+                    children: Vec.new(),
+                }
+                cur = sj_add_node(mut p, node)
+                continue
+            }
+            let prop_opt = sj_ident(p)
+            let .Some(prop) = prop_opt else {
+                p.ok = false
+                return -1
+            }
+            p.pos += 1
+            let pid = sj_intern(mut p, prop)
+            let node = SjNode {
+                kind: .Member,
+                start,
+                end: sj_prev_end(p),
+                name_id: pid,
+                child: cur,
+                block_id: -1,
+                num: 0,
+                flag: false,
+                flag2: true,
+                children: Vec.new(),
+            }
+            cur = sj_add_node(mut p, node)
+            continue
+        }
+        if sj_is_punct(p, 91) {
+            p.pos += 1
+            let _ = sj_parse_assignment(mut p)
+            if !sj_is_punct(p, 93) {
+                p.ok = false
+                return -1
+            }
+            p.pos += 1
+            let node = SjNode {
+                kind: .Member,
+                start,
+                end: sj_prev_end(p),
+                name_id: -1,
+                child: cur,
+                block_id: -1,
+                num: 0,
+                flag: true,
+                flag2: false,
+                children: Vec.new(),
+            }
+            cur = sj_add_node(mut p, node)
+            continue
+        }
+        if sj_is_punct(p, 40) {
+            let args = sj_parse_arguments(mut p)
+            let node = SjNode {
+                kind: .Call,
+                start,
+                end: sj_prev_end(p),
+                name_id: -1,
+                child: cur,
+                block_id: -1,
+                num: 0,
+                flag: false,
+                flag2: false,
+                children: args,
+            }
+            cur = sj_add_node(mut p, node)
+            continue
+        }
+        if (sj_is_punct(p, 43) && sj_is_punct_at(p, p.pos + 1, 43)
+                && p.tokens[p.pos].end == p.tokens[p.pos + 1].start)
+            || (sj_is_punct(p, 45) && sj_is_punct_at(p, p.pos + 1, 45)
+                && p.tokens[p.pos].end == p.tokens[p.pos + 1].start)
+        {
+            p.pos += 2
+            sj_apply_target_write(mut p, cur)
+            cur = sj_make_unknown(mut p, start)
+            continue
+        }
+        break
+    }
+    cur
+}
+
+fn sj_parse_new(mut p: SjParser) -> i64 {
+    let start = sj_cur(p).start
+    p.pos += 1
+    let name_opt = sj_ident(p)
+    let .Some(name) = name_opt else {
+        p.ok = false
+        return -1
+    }
+    p.pos += 1
+    let name_id = sj_intern(mut p, name)
+    let callee = sj_add_node(mut p, SjNode {
+        kind: .Ident,
+        start: sj_tok_at(p, p.pos - 1).start,
+        end: sj_tok_at(p, p.pos - 1).end,
+        name_id,
+        child: -1,
+        block_id: -1,
+        num: 0,
+        flag: false,
+        flag2: false,
+        children: Vec.new(),
+    })
+    while sj_is_punct(p, 46) {
+        p.pos += 1
+        let prop_opt = sj_ident(p)
+        let .Some(prop) = prop_opt else {
+            p.ok = false
+            return -1
+        }
+        p.pos += 1
+        let pid = sj_intern(mut p, prop)
+        let cstart = p.nodes[callee.to_u64()].start
+        callee = sj_add_node(mut p, SjNode {
+            kind: .Member,
+            start: cstart,
+            end: sj_prev_end(p),
+            name_id: pid,
+            child: callee,
+            block_id: -1,
+            num: 0,
+            flag: false,
+            flag2: false,
+            children: Vec.new(),
+        })
+    }
+    if sj_is_punct(p, 60) {
+        // Skip TypeScript type arguments on a constructor call.
+        let mut_depth: u64 = 0
+        while p.pos < p.tokens.len() {
+            if sj_is_punct(p, 60) {
+                mut_depth += 1
+            } else if sj_is_punct(p, 62) {
+                if mut_depth > 0 { mut_depth -= 1 }
+                if mut_depth == 0 {
+                    p.pos += 1
+                    break
+                }
+            }
+            p.pos += 1
+        }
+    }
+    let args = sj_parse_arguments(mut p)
+    if !p.ok {
+        return -1
+    }
+    let node = SjNode {
+        kind: .New,
+        start,
+        end: sj_prev_end(p),
+        name_id: -1,
+        child: callee,
+        block_id: -1,
+        num: 0,
+        flag: false,
+        flag2: false,
+        children: args,
+    }
+    let new_node = sj_add_node(mut p, node)
+    sj_parse_postfix(mut p, new_node)
+}
+
+fn sj_parse_unary(mut p: SjParser) -> i64 {
+    if !p.ok || p.pos >= p.tokens.len() {
+        p.ok = false
+        return -1
+    }
+    let start = sj_cur(p).start
+    if sj_is_word(p, "await") {
+        p.pos += 1
+        let arg = sj_parse_unary(mut p)
+        if !p.ok {
+            return -1
+        }
+        let node = SjNode {
+            kind: .Await,
+            start,
+            end: sj_prev_end(p),
+            name_id: -1,
+            child: arg,
+            block_id: -1,
+            num: 0,
+            flag: false,
+            flag2: false,
+            children: Vec.new(),
+        }
+        return sj_add_node(mut p, node)
+    }
+    if sj_is_word(p, "new") {
+        let new_node = sj_parse_new(mut p)
+        return new_node
+    }
+    if (sj_is_punct(p, 43) && sj_is_punct_at(p, p.pos + 1, 43)
+            && p.tokens[p.pos].end == p.tokens[p.pos + 1].start)
+        || (sj_is_punct(p, 45) && sj_is_punct_at(p, p.pos + 1, 45)
+            && p.tokens[p.pos].end == p.tokens[p.pos + 1].start)
+    {
+        p.pos += 2
+        let arg = sj_parse_unary(mut p)
+        if !p.ok {
+            return -1
+        }
+        sj_apply_target_write(mut p, arg)
+        return sj_make_unknown(mut p, start)
+    }
+    if sj_is_punct(p, 33) || sj_is_punct(p, 43) || sj_is_punct(p, 45)
+        || sj_is_punct(p, 126)
+    {
+        p.pos += 1
+        let arg = sj_parse_unary(mut p)
+        if !p.ok {
+            return -1
+        }
+        let node = SjNode {
+            kind: .Unary,
+            start,
+            end: sj_prev_end(p),
+            name_id: -1,
+            child: arg,
+            block_id: -1,
+            num: 0,
+            flag: false,
+            flag2: false,
+            children: Vec.new(),
+        }
+        return sj_add_node(mut p, node)
+    }
+    if sj_is_word(p, "typeof") || sj_is_word(p, "void") || sj_is_word(p, "delete")
+        || sj_is_word(p, "yield")
+    {
+        p.pos += 1
+        let arg = sj_parse_unary(mut p)
+        if !p.ok {
+            return -1
+        }
+        let node = SjNode {
+            kind: .Unary,
+            start,
+            end: sj_prev_end(p),
+            name_id: -1,
+            child: arg,
+            block_id: -1,
+            num: 0,
+            flag: false,
+            flag2: false,
+            children: Vec.new(),
+        }
+        return sj_add_node(mut p, node)
+    }
+    let primary = sj_parse_primary(mut p)
+    if !p.ok {
+        return -1
+    }
+    sj_parse_postfix(mut p, primary)
+}
+
+fn sj_parse_primary(mut p: SjParser) -> i64 {
+    if !p.ok || p.pos >= p.tokens.len() {
+        p.ok = false
+        return -1
+    }
+    let tok = sj_cur(p)
+    let start = tok.start
+    if tok.kind == .Number {
+        p.pos += 1
+        let raw = p.source[tok.start..tok.end].clone()
+        let parsed = sj_parse_number_raw(raw)
+        let node = SjNode {
+            kind: .Number,
+            start,
+            end: tok.end,
+            name_id: -1,
+            child: -1,
+            block_id: -1,
+            num: parsed.0,
+            flag: parsed.1,
+            flag2: false,
+            children: Vec.new(),
+        }
+        return sj_add_node(mut p, node)
+    }
+    if tok.kind == .String || tok.kind == .Template {
+        let value_opt = sj_string_token(p, p.pos)
+        let .Some(value) = value_opt else {
+            p.ok = false
+            return -1
+        }
+        p.pos += 1
+        let sid = sj_intern(mut p, value)
+        let node = SjNode {
+            kind: .String,
+            start,
+            end: tok.end,
+            name_id: sid,
+            child: -1,
+            block_id: -1,
+            num: 0,
+            flag: false,
+            flag2: false,
+            children: Vec.new(),
+        }
+        return sj_add_node(mut p, node)
+    }
+    if tok.kind == .Ident {
+        if sj_is_word(p, "function") {
+            return sj_parse_function_expr(mut p, false)
+        }
+        if sj_is_word(p, "async") && sj_is_word_at(p, p.pos + 1, "function") {
+            return sj_parse_function_expr(mut p, true)
+        }
+        if sj_is_word(p, "class") {
+            return sj_parse_class_expr(mut p, false)
+        }
+        let word = p.source[tok.start..tok.end].clone()
+        if word == "true" || word == "false" {
+            p.pos += 1
+            let node = SjNode {
+                kind: .Bool,
+                start,
+                end: tok.end,
+                name_id: -1,
+                child: -1,
+                block_id: -1,
+                num: if word == "true" { 1u64 } else { 0u64 },
+                flag: false,
+                flag2: false,
+                children: Vec.new(),
+            }
+            return sj_add_node(mut p, node)
+        }
+        if word == "null" {
+            p.pos += 1
+            let node = SjNode {
+                kind: .Null,
+                start,
+                end: tok.end,
+                name_id: -1,
+                child: -1,
+                block_id: -1,
+                num: 0,
+                flag: false,
+                flag2: false,
+                children: Vec.new(),
+            }
+            return sj_add_node(mut p, node)
+        }
+        if word == "undefined" {
+            p.pos += 1
+            let node = SjNode {
+                kind: .Unknown,
+                start,
+                end: tok.end,
+                name_id: -1,
+                child: -1,
+                block_id: -1,
+                num: 0,
+                flag: false,
+                flag2: false,
+                children: Vec.new(),
+            }
+            return sj_add_node(mut p, node)
+        }
+        p.pos += 1
+        let nid = sj_intern(mut p, word)
+        let node = SjNode {
+            kind: .Ident,
+            start,
+            end: tok.end,
+            name_id: nid,
+            child: -1,
+            block_id: -1,
+            num: 0,
+            flag: false,
+            flag2: false,
+            children: Vec.new(),
+        }
+        return sj_add_node(mut p, node)
+    }
+    if sj_is_punct(p, 40) {
+        p.pos += 1
+        if sj_is_punct(p, 41) {
+            p.pos += 1
+            let node = SjNode {
+                kind: .Unknown,
+                start,
+                end: sj_prev_end(p),
+                name_id: -1,
+                child: -1,
+                block_id: -1,
+                num: 0,
+                flag: false,
+                flag2: false,
+                children: Vec.new(),
+            }
+            return sj_add_node(mut p, node)
+        }
+        let inner = sj_parse_assignment(mut p)
+        while p.ok && sj_is_punct(p, 44) {
+            p.pos += 1
+            let _ = sj_parse_assignment(mut p)
+            inner = sj_make_unknown(mut p, start)
+        }
+        if !sj_is_punct(p, 41) {
+            p.ok = false
+            return -1
+        }
+        p.pos += 1
+        return inner
+    }
+    if sj_is_punct(p, 123) {
+        p.pos += 1
+        let values: Vec<u64> = Vec.new()
+        while p.ok && p.pos < p.tokens.len() && !sj_is_punct(p, 125) {
+            if sj_is_punct(p, 44) {
+                p.pos += 1
+                continue
+            }
+            if sj_is_punct(p, 46) && sj_is_punct_at(p, p.pos + 1, 46)
+                && sj_is_punct_at(p, p.pos + 2, 46)
+            {
+                let sstart = sj_cur(p).start
+                p.pos += 3
+                let v = sj_parse_assignment(mut p)
+                let snode = SjNode {
+                    kind: .Spread,
+                    start: sstart,
+                    end: sj_prev_end(p),
+                    name_id: -1,
+                    child: v,
+                    block_id: -1,
+                    num: 0,
+                    flag: false,
+                    flag2: false,
+                    children: Vec.new(),
+                }
+                values.push(sj_add_node(mut p, snode).to_u64())
+            } else {
+                let computed = false
+                if sj_is_punct(p, 91) {
+                    computed = true
+                    p.pos += 1
+                    let _ = sj_parse_assignment(mut p)
+                    if !sj_is_punct(p, 93) {
+                        p.ok = false
+                        break
+                    }
+                    p.pos += 1
+                } else {
+                    let kt = sj_cur(p)
+                    if kt.kind == .Ident || kt.kind == .String || kt.kind == .Number {
+                        p.pos += 1
+                    } else {
+                        p.ok = false
+                        break
+                    }
+                }
+                let _ = computed
+                if sj_is_punct(p, 58) {
+                    p.pos += 1
+                    let v = sj_parse_assignment(mut p)
+                    if v >= 0 { values.push(v.to_u64()) }
+                } else if sj_is_punct(p, 40) {
+                    // method shorthand - consume and skip its block
+                    let _ = sj_parse_params(mut p)
+                    if sj_is_punct(p, 123) {
+                        let _ = sj_parse_braced_block_new(mut p)
+                    }
+                } else {
+                    let key_tok = p.tokens[p.pos - 1]
+                    if key_tok.kind == .Ident {
+                        let kname = p.source[key_tok.start..key_tok.end].clone()
+                        let kid = sj_intern(mut p, kname)
+                        let knode = SjNode {
+                            kind: .Ident,
+                            start: key_tok.start,
+                            end: key_tok.end,
+                            name_id: kid,
+                            child: -1,
+                            block_id: -1,
+                            num: 0,
+                            flag: false,
+                            flag2: false,
+                            children: Vec.new(),
+                        }
+                        values.push(sj_add_node(mut p, knode).to_u64())
+                    }
+                }
+            }
+            if sj_is_punct(p, 44) {
+                p.pos += 1
+            } else {
+                break
+            }
+        }
+        if !sj_is_punct(p, 125) {
+            p.ok = false
+            return -1
+        }
+        p.pos += 1
+        let node = SjNode {
+            kind: .Object,
+            start,
+            end: sj_prev_end(p),
+            name_id: -1,
+            child: -1,
+            block_id: -1,
+            num: 0,
+            flag: false,
+            flag2: false,
+            children: values,
+        }
+        return sj_add_node(mut p, node)
+    }
+    if sj_is_punct(p, 91) {
+        p.pos += 1
+        let values: Vec<u64> = Vec.new()
+        while p.ok && p.pos < p.tokens.len() && !sj_is_punct(p, 93) {
+            if sj_is_punct(p, 44) {
+                p.pos += 1
+                continue
+            }
+            if sj_is_punct(p, 46) && sj_is_punct_at(p, p.pos + 1, 46)
+                && sj_is_punct_at(p, p.pos + 2, 46)
+            {
+                let sstart = sj_cur(p).start
+                p.pos += 3
+                let v = sj_parse_assignment(mut p)
+                let snode = SjNode {
+                    kind: .Spread,
+                    start: sstart,
+                    end: sj_prev_end(p),
+                    name_id: -1,
+                    child: v,
+                    block_id: -1,
+                    num: 0,
+                    flag: false,
+                    flag2: false,
+                    children: Vec.new(),
+                }
+                values.push(sj_add_node(mut p, snode).to_u64())
+            } else {
+                let v = sj_parse_assignment(mut p)
+                if v >= 0 { values.push(v.to_u64()) }
+            }
+            if sj_is_punct(p, 44) {
+                p.pos += 1
+            } else {
+                break
+            }
+        }
+        if !sj_is_punct(p, 93) {
+            p.ok = false
+            return -1
+        }
+        p.pos += 1
+        let node = SjNode {
+            kind: .Array,
+            start,
+            end: sj_prev_end(p),
+            name_id: -1,
+            child: -1,
+            block_id: -1,
+            num: 0,
+            flag: false,
+            flag2: false,
+            children: values,
+        }
+        return sj_add_node(mut p, node)
+    }
+    if sj_is_punct(p, 46) && sj_is_punct_at(p, p.pos + 1, 46)
+        && sj_is_punct_at(p, p.pos + 2, 46)
+    {
+        p.pos += 3
+        let inner = sj_parse_assignment(mut p)
+        let node = SjNode {
+            kind: .Spread,
+            start,
+            end: sj_prev_end(p),
+            name_id: -1,
+            child: inner,
+            block_id: -1,
+            num: 0,
+            flag: false,
+            flag2: false,
+            children: Vec.new(),
+        }
+        return sj_add_node(mut p, node)
+    }
+    if tok.kind == .Regex || tok.kind == .Jsx {
+        p.pos += 1
+        let node = SjNode {
+            kind: .Unknown,
+            start,
+            end: tok.end,
+            name_id: -1,
+            child: -1,
+            block_id: -1,
+            num: 0,
+            flag: false,
+            flag2: false,
+            children: Vec.new(),
+        }
+        return sj_add_node(mut p, node)
+    }
+    p.ok = false
+    -1
+}
+
+fn sj_statement_end(mut p: SjParser, prev_end: u64) -> bool {
+    if p.pos >= p.tokens.len() {
+        return true
+    }
+    if sj_is_punct(p, 59) {
+        p.pos += 1
+        return true
+    }
+    let t = sj_cur(p)
+    if t.kind == .Punct && t.end - t.start == 1 && p.source.byte(t.start) == 125 {
+        return true
+    }
+    sj_newline_between(p.source, prev_end, t.start)
+}
+
+priv fn sj_add_import(
+    mut p: SjParser,
+    source: str,
+    imported: str,
+    local: str,
+    is_namespace: bool,
+    is_named: bool,
+    is_type: bool,
+) {
+    sj_declare(mut p, local)
+    if !is_type && is_named && !is_namespace {
+        if source == "testcontainers" && imported == "GenericContainer" {
+            let _ = p.facts.constructors.insert(local.clone())
+        }
+        let module_prefix = "@testcontainers/"
+        if source.starts_with(module_prefix) {
+            let pkg = source[module_prefix.len()..].clone()
+            let mut_pkg_ok = pkg.len() > 0
+            let k: u64 = 0
+            while k < pkg.len() {
+                let b = pkg.byte(k)
+                let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45
+                if !ok {
+                    mut_pkg_ok = false
+                }
+                k += 1
+            }
+            if mut_pkg_ok && sj_is_container_class_name(imported) {
+                let _ = p.facts.constructors.insert(local.clone())
+            }
+        }
+        if (source == "node:timers/promises" || source == "timers/promises")
+            && imported == "setTimeout"
+        {
+            let _ = p.facts.timers.insert(local.clone())
+        }
+    }
+    p.facts.imports.push(SjImport {
+        source: source.clone(),
+        imported: imported.clone(),
+        local: local.clone(),
+        is_namespace,
+        is_named,
+        is_type,
+    })
+}
+
+fn sj_is_container_class_name(name: str) -> bool {
+    if name.len() <= 9 {
+        return false
+    }
+    let first = name.byte(0)
+    if first < 65 || first > 90 {
+        return false
+    }
+    if !name.ends_with("Container") {
+        return false
+    }
+    let i: u64 = 1
+    while i < name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            || b == 95
+        if !ok {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn sj_parse_import_decl(mut p: SjParser) {
+    p.pos += 1
+    let specs: Vec<(str, str, bool, bool, bool)> = Vec.new()
+    let decl_type = false
+    if sj_is_word(p, "type") {
+        let next = sj_tok_at(p, p.pos + 1)
+        let is_type_prefix = next.kind == .String
+            || (next.kind == .Ident && !sj_is_word_at(p, p.pos + 1, "from"))
+            || (next.kind == .Punct && next.end - next.start == 1
+                && (p.source.byte(next.start) == 123 || p.source.byte(next.start) == 42))
+        if is_type_prefix {
+            decl_type = true
+            p.pos += 1
+        }
+    }
+    if sj_is_punct(p, 34) || sj_cur(p).kind == .String {
+        let src_opt = sj_string_token(p, p.pos)
+        let .Some(src) = src_opt else {
+            p.ok = false
+            return
+        }
+        p.pos += 1
+        if sj_is_punct(p, 59) {
+            p.pos += 1
+        } else if p.pos < p.tokens.len() && !sj_statement_end(mut p, p.tokens[p.pos - 1].end) {
+            p.ok = false
+        }
+        let _ = src
+        return
+    }
+    if sj_cur(p).kind == .Template {
+        let src_opt = sj_string_token(p, p.pos)
+        let .Some(_src) = src_opt else {
+            p.ok = false
+            return
+        }
+        p.pos += 1
+        let _ = sj_statement_end(mut p, sj_prev_end(p))
+        return
+    }
+    while p.ok && p.pos < p.tokens.len() && !sj_is_word(p, "from") {
+        if sj_is_punct(p, 44) {
+            p.pos += 1
+            continue
+        }
+        if sj_is_punct(p, 42) {
+            p.pos += 1
+            if !sj_is_word(p, "as") {
+                p.ok = false
+                return
+            }
+            p.pos += 1
+            let local_opt = sj_ident(p)
+            let .Some(local) = local_opt else {
+                p.ok = false
+                return
+            }
+            p.pos += 1
+            specs.push(("", local, true, false, decl_type))
+        } else if sj_is_punct(p, 123) {
+            p.pos += 1
+            while p.ok && p.pos < p.tokens.len() && !sj_is_punct(p, 125) {
+                if sj_is_punct(p, 44) {
+                    p.pos += 1
+                    continue
+                }
+                let spec_type = decl_type
+                if sj_is_word(p, "type") {
+                    let next = sj_tok_at(p, p.pos + 1)
+                    if (next.kind == .Ident && !sj_is_word_at(p, p.pos + 1, "as"))
+                        || next.kind == .String
+                    {
+                        spec_type = true
+                        p.pos += 1
+                    }
+                }
+                let imported = if sj_cur(p).kind == .String {
+                    let val = sj_string_token(p, p.pos)
+                    let .Some(v) = val else {
+                        p.ok = false
+                        return
+                    }
+                    p.pos += 1
+                    v
+                } else {
+                    let val = sj_ident(p)
+                    let .Some(v) = val else {
+                        p.ok = false
+                        return
+                    }
+                    p.pos += 1
+                    v
+                }
+                let local = imported.clone()
+                if sj_is_word(p, "as") {
+                    p.pos += 1
+                    let alias_opt = if sj_cur(p).kind == .String {
+                        let v = sj_string_token(p, p.pos)
+                        let .Some(val) = v else {
+                            p.ok = false
+                            return
+                        }
+                        p.pos += 1
+                        val
+                    } else {
+                        let v = sj_ident(p)
+                        let .Some(val) = v else {
+                            p.ok = false
+                            return
+                        }
+                        p.pos += 1
+                        val
+                    }
+                    local = alias_opt
+                }
+                specs.push((imported, local, false, true, spec_type))
+                if sj_is_punct(p, 44) {
+                    p.pos += 1
+                }
+            }
+            if !sj_is_punct(p, 125) {
+                p.ok = false
+                return
+            }
+            p.pos += 1
+        } else {
+            let local_opt = sj_ident(p)
+            let .Some(local) = local_opt else {
+                p.ok = false
+                return
+            }
+            p.pos += 1
+            specs.push(("default", local, false, false, decl_type))
+        }
+        if sj_is_punct(p, 44) {
+            p.pos += 1
+        }
+    }
+    if !sj_is_word(p, "from") {
+        p.ok = false
+        return
+    }
+    p.pos += 1
+    let src_opt = sj_string_token(p, p.pos)
+    let .Some(src) = src_opt else {
+        p.ok = false
+        return
+    }
+    p.pos += 1
+    for spec in specs {
+        sj_add_import(
+            mut p,
+            src,
+            spec.0,
+            spec.1,
+            spec.2,
+            spec.3,
+            spec.4,
+        )
+    }
+    if sj_is_punct(p, 59) {
+        p.pos += 1
+    } else if p.pos < p.tokens.len() && !sj_statement_end(mut p, p.tokens[p.pos - 1].end) {
+        p.ok = false
+    }
+}
+
+fn sj_parse_reexport_braces(mut p: SjParser) {
+    if sj_is_punct(p, 42) {
+        p.pos += 1
+        if sj_is_word(p, "as") {
+            p.pos += 1
+            if sj_cur(p).kind == .Ident || sj_cur(p).kind == .String {
+                p.pos += 1
+            }
+        }
+        return
+    }
+    if sj_is_punct(p, 123) {
+        p.pos += 1
+        while p.ok && p.pos < p.tokens.len() && !sj_is_punct(p, 125) {
+            if sj_is_punct(p, 44) {
+                p.pos += 1
+                continue
+            }
+            if sj_is_word(p, "type") {
+                let next = sj_tok_at(p, p.pos + 1)
+                if next.kind == .Ident && !sj_is_word_at(p, p.pos + 1, "as") {
+                    p.pos += 1
+                }
+            }
+            if sj_cur(p).kind == .Ident || sj_cur(p).kind == .String {
+                p.pos += 1
+            } else {
+                p.ok = false
+                return
+            }
+            if sj_is_word(p, "as") {
+                p.pos += 1
+                if sj_cur(p).kind == .Ident || sj_cur(p).kind == .String {
+                    p.pos += 1
+                }
+            }
+            if sj_is_punct(p, 44) {
+                p.pos += 1
+            }
+        }
+        if !sj_is_punct(p, 125) {
+            p.ok = false
+            return
+        }
+        p.pos += 1
+    }
+}
+
+fn sj_parse_var_decl(mut p: SjParser, check_term: bool) -> (i64, u64, u64) {
+    let start = sj_cur(p).start
+    p.pos += 1
+    let single_init: i64 = -1
+    let count: u64 = 0
+    while p.ok && p.pos < p.tokens.len() {
+        let names: Vec<str> = Vec.new()
+        let ok = sj_parse_pattern(mut p, mut names)
+        if !ok {
+            p.ok = false
+            break
+        }
+        for name in names {
+            sj_declare(mut p, name)
+        }
+        if sj_is_punct(p, 58) {
+            sj_skip_type_annotation(mut p)
+        }
+        let init: i64 = -1
+        if sj_is_punct(p, 61) {
+            p.pos += 1
+            init = sj_parse_assignment(mut p)
+            if !p.ok {
+                break
+            }
+        }
+        count += 1
+        if count == 1 {
+            single_init = init
+        } else {
+            single_init = -1
+        }
+        if sj_is_punct(p, 44) {
+            p.pos += 1
+            continue
+        }
+        break
+    }
+    if check_term && p.ok {
+        if !sj_statement_end(mut p, sj_prev_end(p)) {
+            p.ok = false
+        }
+    }
+    let result_init = if count == 1 { single_init } else { -1i64 }
+    (result_init, count, start)
+}
+
+fn sj_parse_control_body(mut p: SjParser) {
+    if !p.ok {
+        return
+    }
+    if sj_is_punct(p, 123) {
+        let _ = sj_parse_braced_block_new(mut p)
+        return
+    }
+    let b = sj_new_block(mut p)
+    sj_parse_statement_into(mut p, b)
+}
+
+fn sj_parse_braced_block_new(mut p: SjParser) -> u64 {
+    if !sj_is_punct(p, 123) {
+        p.ok = false
+        return 0
+    }
+    p.pos += 1
+    let block_id = sj_new_block(mut p)
+    while p.ok && p.pos < p.tokens.len() && !sj_is_punct(p, 125) {
+        let before = p.pos
+        sj_parse_statement_into(mut p, block_id)
+        if !p.ok {
+            break
+        }
+        if p.pos <= before {
+            p.ok = false
+            break
+        }
+    }
+    if !sj_is_punct(p, 125) {
+        p.ok = false
+        return block_id
+    }
+    p.pos += 1
+    block_id
+}
+
+fn sj_parse_control_head_expr(mut p: SjParser) {
+    if !sj_is_punct(p, 40) {
+        p.ok = false
+        return
+    }
+    p.pos += 1
+    let _ = sj_parse_assignment(mut p)
+    if !sj_is_punct(p, 41) {
+        p.ok = false
+        return
+    }
+    p.pos += 1
+}
+
+fn sj_parse_for(mut p: SjParser) {
+    p.pos += 1
+    if sj_is_word(p, "await") {
+        p.pos += 1
+    }
+    if !sj_is_punct(p, 40) {
+        p.ok = false
+        return
+    }
+    p.pos += 1
+    if sj_is_punct(p, 59) {
+        p.pos += 1
+        if !sj_is_punct(p, 59) {
+            let _ = sj_parse_assignment(mut p)
+        }
+        if !sj_is_punct(p, 59) {
+            p.ok = false
+            return
+        }
+        p.pos += 1
+        if !sj_is_punct(p, 41) {
+            let _ = sj_parse_assignment(mut p)
+        }
+        if !sj_is_punct(p, 41) {
+            p.ok = false
+            return
+        }
+        p.pos += 1
+        sj_parse_control_body(mut p)
+        return
+    }
+    if sj_is_word(p, "const") || sj_is_word(p, "let") || sj_is_word(p, "var") {
+        let _ = sj_parse_var_decl(mut p, false)
+        if !p.ok {
+            return
+        }
+        if sj_is_word(p, "of") || sj_is_word(p, "in") {
+            p.pos += 1
+            let _ = sj_parse_assignment(mut p)
+            if !sj_is_punct(p, 41) {
+                p.ok = false
+                return
+            }
+            p.pos += 1
+            sj_parse_control_body(mut p)
+            return
+        }
+        if !sj_is_punct(p, 59) {
+            p.ok = false
+            return
+        }
+        p.pos += 1
+        if !sj_is_punct(p, 59) {
+            let _ = sj_parse_assignment(mut p)
+        }
+        if !sj_is_punct(p, 59) {
+            p.ok = false
+            return
+        }
+        p.pos += 1
+        if !sj_is_punct(p, 41) {
+            let _ = sj_parse_assignment(mut p)
+        }
+        if !sj_is_punct(p, 41) {
+            p.ok = false
+            return
+        }
+        p.pos += 1
+        sj_parse_control_body(mut p)
+        return
+    }
+    let left = sj_parse_assignment(mut p)
+    if !p.ok {
+        return
+    }
+    if sj_is_word(p, "of") || sj_is_word(p, "in") {
+        p.pos += 1
+        if left >= 0 {
+            sj_apply_target_write(mut p, left)
+        }
+        let _ = sj_parse_assignment(mut p)
+        if !sj_is_punct(p, 41) {
+            p.ok = false
+            return
+        }
+        p.pos += 1
+        sj_parse_control_body(mut p)
+        return
+    }
+    if !sj_is_punct(p, 59) {
+        p.ok = false
+        return
+    }
+    p.pos += 1
+    if !sj_is_punct(p, 59) {
+        let _ = sj_parse_assignment(mut p)
+    }
+    if !sj_is_punct(p, 59) {
+        p.ok = false
+        return
+    }
+    p.pos += 1
+    if !sj_is_punct(p, 41) {
+        let _ = sj_parse_assignment(mut p)
+    }
+    if !sj_is_punct(p, 41) {
+        p.ok = false
+        return
+    }
+    p.pos += 1
+    sj_parse_control_body(mut p)
+}
+
+fn sj_parse_ts_declaration(mut p: SjParser) {
+    let word = sj_ident(p) ?? ""
+    p.pos += 1
+    if word == "interface" {
+        if sj_cur(p).kind == .Ident {
+            p.pos += 1
+        }
+        if sj_is_punct(p, 60) {
+            let _ = sj_skip_balanced(mut p, 60, 62)
+        }
+        if sj_is_punct(p, 123) {
+            let _ = sj_skip_balanced(mut p, 123, 125)
+        }
+        return
+    }
+    if word == "enum" {
+        if sj_cur(p).kind == .Ident {
+            p.pos += 1
+        }
+        if sj_is_punct(p, 123) {
+            let _ = sj_skip_balanced(mut p, 123, 125)
+        }
+        return
+    }
+    if word == "namespace" || word == "module" {
+        while p.pos < p.tokens.len() && !sj_is_punct(p, 123) && !sj_is_punct(p, 59) {
+            p.pos += 1
+        }
+        if sj_is_punct(p, 123) {
+            let _ = sj_skip_balanced(mut p, 123, 125)
+        } else if sj_is_punct(p, 59) {
+            p.pos += 1
+        }
+        return
+    }
+    if word == "type" {
+        if sj_cur(p).kind == .Ident {
+            p.pos += 1
+        }
+        let mut_depth: u64 = 0
+        while p.pos < p.tokens.len() {
+            if sj_is_punct(p, 123) || sj_is_punct(p, 123) {
+                mut_depth += 1
+            }
+            if sj_is_punct(p, 59) && mut_depth == 0 {
+                p.pos += 1
+                return
+            }
+            p.pos += 1
+        }
+        return
+    }
+    // declare/abstract and other modifiers: skip a simple statement/block.
+    if sj_is_punct(p, 123) {
+        let _ = sj_skip_balanced(mut p, 123, 125)
+        return
+    }
+    while p.pos < p.tokens.len() && !sj_is_punct(p, 59) && !sj_is_punct(p, 123) {
+        p.pos += 1
+    }
+    if sj_is_punct(p, 123) {
+        let _ = sj_skip_balanced(mut p, 123, 125)
+    } else if sj_is_punct(p, 59) {
+        p.pos += 1
+    }
+}
+
+fn sj_parse_statement_into(mut p: SjParser, block_id: u64) {
+    if !p.ok || p.pos >= p.tokens.len() {
+        return
+    }
+    let start = sj_cur(p).start
+    if sj_is_punct(p, 59) {
+        p.pos += 1
+        sj_append_stmt(mut p, block_id, SjStmt {
+            kind: 0,
+            start,
+            expr: -1,
+            block_id: -1,
+            num: 0,
+        })
+        return
+    }
+    if sj_is_punct(p, 123) {
+        let b = sj_parse_braced_block_new(mut p)
+        sj_append_stmt(mut p, block_id, SjStmt {
+            kind: 3,
+            start,
+            expr: -1,
+            block_id: b.to_i64(),
+            num: 0,
+        })
+        return
+    }
+    let tok = sj_cur(p)
+    let word = if tok.kind == .Ident { p.source[tok.start..tok.end].clone() } else { "" }
+    if word == "import" {
+        sj_parse_import_decl(mut p)
+        sj_append_stmt(mut p, block_id, SjStmt {
+            kind: 0,
+            start,
+            expr: -1,
+            block_id: -1,
+            num: 0,
+        })
+        return
+    }
+    if word == "export" {
+        p.pos += 1
+        if sj_is_word(p, "default") {
+            p.pos += 1
+            if sj_is_word(p, "function") {
+                let _ = sj_parse_function_expr(mut p, false)
+                if !p.ok { return }
+            } else if sj_is_word(p, "async") && sj_is_word_at(p, p.pos + 1, "function") {
+                let _ = sj_parse_function_expr(mut p, true)
+                if !p.ok { return }
+            } else if sj_is_word(p, "class") {
+                let _ = sj_parse_class_expr(mut p, false)
+                if !p.ok { return }
+            } else {
+                let e = sj_parse_assignment(mut p)
+                if !p.ok { return }
+                let _ = e
+            }
+            if !sj_statement_end(mut p, sj_prev_end(p)) {
+                p.ok = false
+            }
+            sj_append_stmt(mut p, block_id, SjStmt {
+                kind: 0,
+                start,
+                expr: -1,
+                block_id: -1,
+                num: 0,
+            })
+            return
+        }
+        if sj_is_word(p, "type") {
+            let next = sj_tok_at(p, p.pos + 1)
+            if next.kind == .Punct && next.end - next.start == 1
+                && (p.source.byte(next.start) == 123 || p.source.byte(next.start) == 42)
+            {
+                p.pos += 1
+            }
+        }
+        if sj_is_punct(p, 42) || sj_is_punct(p, 123) {
+            sj_parse_reexport_braces(mut p)
+            if !p.ok { return }
+            if sj_is_word(p, "from") {
+                p.pos += 1
+                let s = sj_string_token(p, p.pos)
+                let .Some(_src) = s else {
+                    p.ok = false
+                    return
+                }
+                p.pos += 1
+            }
+            if sj_is_punct(p, 59) {
+                p.pos += 1
+            } else if p.pos < p.tokens.len() && !sj_statement_end(mut p, p.tokens[p.pos - 1].end) {
+                p.ok = false
+            }
+            sj_append_stmt(mut p, block_id, SjStmt {
+                kind: 0,
+                start,
+                expr: -1,
+                block_id: -1,
+                num: 0,
+            })
+            return
+        }
+        sj_parse_statement_into(mut p, block_id)
+        return
+    }
+    if word == "const" || word == "let" || word == "var" {
+        let parsed = sj_parse_var_decl(mut p, true)
+        if !p.ok {
+            return
+        }
+        sj_append_stmt(mut p, block_id, SjStmt {
+            kind: 2,
+            start,
+            expr: parsed.0,
+            block_id: -1,
+            num: parsed.1,
+        })
+        return
+    }
+    if word == "function" {
+        let _ = sj_parse_function_expr(mut p, false)
+        if !p.ok { return }
+        sj_append_stmt(mut p, block_id, SjStmt {
+            kind: 0,
+            start,
+            expr: -1,
+            block_id: -1,
+            num: 0,
+        })
+        return
+    }
+    if word == "async" && sj_is_word_at(p, p.pos + 1, "function") {
+        let _ = sj_parse_function_expr(mut p, true)
+        if !p.ok { return }
+        sj_append_stmt(mut p, block_id, SjStmt {
+            kind: 0,
+            start,
+            expr: -1,
+            block_id: -1,
+            num: 0,
+        })
+        return
+    }
+    if word == "class" {
+        let _ = sj_parse_class_expr(mut p, true)
+        if !p.ok { return }
+        sj_append_stmt(mut p, block_id, SjStmt {
+            kind: 0,
+            start,
+            expr: -1,
+            block_id: -1,
+            num: 0,
+        })
+        return
+    }
+    if word == "abstract" && sj_is_word_at(p, p.pos + 1, "class") {
+        p.pos += 1
+        let _ = sj_parse_class_expr(mut p, true)
+        if !p.ok { return }
+        sj_append_stmt(mut p, block_id, SjStmt {
+            kind: 0,
+            start,
+            expr: -1,
+            block_id: -1,
+            num: 0,
+        })
+        return
+    }
+    if word == "if" {
+        p.pos += 1
+        sj_parse_control_head_expr(mut p)
+        if !p.ok { return }
+        sj_parse_control_body(mut p)
+        if sj_is_word(p, "else") {
+            p.pos += 1
+            sj_parse_control_body(mut p)
+        }
+        sj_append_stmt(mut p, block_id, SjStmt {
+            kind: 0,
+            start,
+            expr: -1,
+            block_id: -1,
+            num: 0,
+        })
+        return
+    }
+    if word == "for" {
+        sj_parse_for(mut p)
+        if !p.ok { return }
+        sj_append_stmt(mut p, block_id, SjStmt {
+            kind: 0,
+            start,
+            expr: -1,
+            block_id: -1,
+            num: 0,
+        })
+        return
+    }
+    if word == "while" || word == "with" {
+        p.pos += 1
+        sj_parse_control_head_expr(mut p)
+        if !p.ok { return }
+        sj_parse_control_body(mut p)
+        sj_append_stmt(mut p, block_id, SjStmt {
+            kind: 0,
+            start,
+            expr: -1,
+            block_id: -1,
+            num: 0,
+        })
+        return
+    }
+    if word == "do" {
+        p.pos += 1
+        sj_parse_control_body(mut p)
+        if !sj_is_word(p, "while") {
+            p.ok = false
+            return
+        }
+        p.pos += 1
+        sj_parse_control_head_expr(mut p)
+        if sj_is_punct(p, 59) {
+            p.pos += 1
+        }
+        sj_append_stmt(mut p, block_id, SjStmt {
+            kind: 0,
+            start,
+            expr: -1,
+            block_id: -1,
+            num: 0,
+        })
+        return
+    }
+    if word == "switch" {
+        p.pos += 1
+        sj_parse_control_head_expr(mut p)
+        if !p.ok { return }
+        if !sj_is_punct(p, 123) {
+            p.ok = false
+            return
+        }
+        p.pos += 1
+        let sw_block = sj_new_block(mut p)
+        while p.ok && p.pos < p.tokens.len() && !sj_is_punct(p, 125) {
+            if sj_is_word(p, "case") {
+                p.pos += 1
+                let _ = sj_parse_assignment(mut p)
+                if !sj_is_punct(p, 58) {
+                    p.ok = false
+                    break
+                }
+                p.pos += 1
+                continue
+            }
+            if sj_is_word(p, "default") {
+                p.pos += 1
+                if !sj_is_punct(p, 58) {
+                    p.ok = false
+                    break
+                }
+                p.pos += 1
+                continue
+            }
+            let before = p.pos
+            sj_parse_statement_into(mut p, sw_block)
+            if p.pos <= before {
+                p.ok = false
+                break
+            }
+        }
+        if !sj_is_punct(p, 125) {
+            p.ok = false
+            return
+        }
+        p.pos += 1
+        sj_append_stmt(mut p, block_id, SjStmt {
+            kind: 0,
+            start,
+            expr: -1,
+            block_id: -1,
+            num: 0,
+        })
+        return
+    }
+    if word == "try" {
+        p.pos += 1
+        if sj_is_punct(p, 123) {
+            let _ = sj_parse_braced_block_new(mut p)
+        } else {
+            p.ok = false
+        }
+        if sj_is_word(p, "catch") {
+            p.pos += 1
+            if sj_is_punct(p, 40) {
+                p.pos += 1
+                let names: Vec<str> = Vec.new()
+                let _ = sj_parse_pattern(mut p, mut names)
+                for n in names {
+                    sj_declare(mut p, n)
+                }
+                if !sj_is_punct(p, 41) {
+                    p.ok = false
+                    return
+                }
+                p.pos += 1
+            }
+            sj_parse_control_body(mut p)
+        }
+        if sj_is_word(p, "finally") {
+            p.pos += 1
+            sj_parse_control_body(mut p)
+        }
+        if !p.ok { return }
+        sj_append_stmt(mut p, block_id, SjStmt {
+            kind: 0,
+            start,
+            expr: -1,
+            block_id: -1,
+            num: 0,
+        })
+        return
+    }
+    if word == "return" || word == "throw" {
+        p.pos += 1
+        let kw_end = sj_tok_at(p, p.pos - 1).end
+        let no_expr = p.pos >= p.tokens.len() || sj_is_punct(p, 59)
+            || sj_is_punct(p, 125)
+            || sj_newline_between(p.source, kw_end, sj_cur(p).start)
+        if !no_expr {
+            let _ = sj_parse_assignment(mut p)
+        }
+        if !p.ok { return }
+        if !sj_statement_end(mut p, sj_prev_end(p)) {
+            p.ok = false
+        }
+        sj_append_stmt(mut p, block_id, SjStmt {
+            kind: 0,
+            start,
+            expr: -1,
+            block_id: -1,
+            num: 0,
+        })
+        return
+    }
+    if word == "break" || word == "continue" {
+        p.pos += 1
+        let kw_end = sj_tok_at(p, p.pos - 1).end
+        if sj_cur(p).kind == .Ident && !sj_newline_between(p.source, kw_end, sj_cur(p).start) {
+            p.pos += 1
+        }
+        if !sj_statement_end(mut p, sj_prev_end(p)) {
+            p.ok = false
+        }
+        sj_append_stmt(mut p, block_id, SjStmt {
+            kind: 0,
+            start,
+            expr: -1,
+            block_id: -1,
+            num: 0,
+        })
+        return
+    }
+    if word == "debugger" {
+        p.pos += 1
+        if !sj_statement_end(mut p, sj_prev_end(p)) {
+            p.ok = false
+        }
+        sj_append_stmt(mut p, block_id, SjStmt {
+            kind: 0,
+            start,
+            expr: -1,
+            block_id: -1,
+            num: 0,
+        })
+        return
+    }
+    if word == "else" || word == "catch" || word == "finally" || word == "case"
+        || word == "default"
+    {
+        p.ok = false
+        return
+    }
+    if word == "interface" || word == "type" || word == "enum" || word == "namespace"
+        || word == "module" || word == "declare" || word == "abstract"
+    {
+        // `type = ...` or `module = ...` is an ordinary identifier expression.
+        let next = sj_tok_at(p, p.pos + 1)
+        let looks_decl = word == "interface" || word == "enum" || word == "namespace"
+            || word == "declare" || word == "abstract"
+            || (word == "module" && next.kind == .String)
+            || (word == "type" && next.kind == .Ident && !sj_is_word_at(p, p.pos + 1, "as"))
+        if looks_decl {
+            sj_parse_ts_declaration(mut p)
+            if !p.ok { return }
+            sj_append_stmt(mut p, block_id, SjStmt {
+                kind: 0,
+                start,
+                expr: -1,
+                block_id: -1,
+                num: 0,
+            })
+            return
+        }
+    }
+    let expr_idx = sj_parse_assignment(mut p)
+    if !p.ok {
+        return
+    }
+    if !sj_statement_end(mut p, sj_prev_end(p)) {
+        p.ok = false
+        return
+    }
+    sj_append_stmt(mut p, block_id, SjStmt {
+        kind: 1,
+        start,
+        expr: expr_idx,
+        block_id: -1,
+        num: 0,
+    })
+}
+
+fn sj_parse_source(filename: str, source: str) -> Option<SjParser> {
+    let lower = ascii_lower(filename)
+    let jsx = lower.ends_with(".tsx") || lower.ends_with(".jsx")
+    let lex = sal_lex(source, jsx)
+    if lex.error {
+        return .None
+    }
+    let facts = SjFacts {
+        declarations: Map.new(),
+        writes: Set.new(),
+        constructors: Set.new(),
+        timers: Set.new(),
+        imports: Vec.new(),
+    }
+    let p = SjParser {
+        source: source.clone(),
+        tokens: lex.tokens.clone(),
+        pos: 0,
+        ok: true,
+        facts,
+        nodes: Vec.new(),
+        strings: Vec.new(),
+        stmts: Vec.new(),
+        blocks: Vec.new(),
+    }
+    let _ = sj_new_block(mut p)
+    while p.ok && p.pos < p.tokens.len() {
+        let before = p.pos
+        sj_parse_statement_into(mut p, 0)
+        if !p.ok {
+            break
+        }
+        if p.pos <= before {
+            p.ok = false
+            break
+        }
+    }
+    if !p.ok || p.pos != p.tokens.len() {
+        return .None
+    }
+    .Some(p)
+}
+
+pub fn source_js_is_source(path: str) -> bool {
+    let lower = ascii_lower(path)
+    if lower.ends_with(".d.ts") || lower.ends_with(".d.mts") || lower.ends_with(".d.cts") {
+        return false
+    }
+    lower.ends_with(".js") || lower.ends_with(".jsx") || lower.ends_with(".mjs")
+        || lower.ends_with(".cjs") || lower.ends_with(".ts") || lower.ends_with(".tsx")
+        || lower.ends_with(".mts") || lower.ends_with(".cts")
+}
+
+pub fn source_js_ignored_generated_path(path: str) -> bool {
+    let n = path.len()
+    let i: u64 = 0
+    while i < n {
+        let slash_opt: Option<u64> = if path.byte(i) == 47 { .Some(i) } else { .None }
+        let .Some(slash) = slash_opt else {
+            i += 1
+            continue
+        }
+        // examine the directory segment ending at slash (or start)
+        let seg_start = slash
+        while seg_start > 0 && path.byte(seg_start - 1) != 47 {
+            seg_start -= 1
+        }
+        let seg = path[seg_start..slash].clone()
+        let ignored_exact = seg == "dist" || seg == "build" || seg == "coverage"
+            || seg == "vendor" || seg == "__snapshots__"
+        let snapshot_dir = seg.len() > 9 && seg.ends_with(".snapshot")
+        if ignored_exact || snapshot_dir {
+            return true
+        }
+        i = slash + 1
+    }
+    false
+}
+
+fn sj_path_basename(path: str) -> str {
+    let slash = path.rfind("/") ?? path.len()
+    if slash < path.len() {
+        path[slash + 1..].clone()
+    } else {
+        path.clone()
+    }
+}
+
+fn sj_has_source_ext_suffix(lower: str, prefix: str) -> bool {
+    if !lower.starts_with(prefix) {
+        return false
+    }
+    let ext = lower[prefix.len()..].clone()
+    ext == "js" || ext == "jsx" || ext == "mjs" || ext == "cjs"
+        || ext == "ts" || ext == "tsx" || ext == "mts" || ext == "cts"
+}
+
+pub fn source_js_msw_priority(path: str) -> u64 {
+    let lower = ascii_lower(path)
+    let base = ascii_lower(sj_path_basename(path))
+    let base_priority0 = sj_has_source_ext_suffix(base, "msw.")
+        || sj_has_source_ext_suffix(base, "server.")
+    let lower_sep = "/${lower}"
+    let index_priority0 = lower_sep.contains("/server/index.")
+        && (sj_has_source_ext_suffix(lower, "") && {
+            // handled below by explicit suffix checks
+            false
+        })
+    let _ = index_priority0
+    let mut_p0 = base_priority0
+    if lower.ends_with("/server/index.js") || lower.ends_with("/server/index.jsx")
+        || lower.ends_with("/server/index.mjs") || lower.ends_with("/server/index.cjs")
+        || lower.ends_with("/server/index.ts") || lower.ends_with("/server/index.tsx")
+        || lower.ends_with("/server/index.mts") || lower.ends_with("/server/index.cts")
+    {
+        mut_p0 = true
+    }
+    if mut_p0 {
+        return 0
+    }
+    if lower.contains("mock") || lower.contains("setup") || lower.contains("test") {
+        return 1
+    }
+    2
+}
+
+pub fn source_js_msw_file_compare(a: str, b: str) -> Ordering {
+    let pa = source_js_msw_priority(a)
+    let pb = source_js_msw_priority(b)
+    if pa < pb {
+        return .Less
+    }
+    if pa > pb {
+        return .Greater
+    }
+    if a < b {
+        .Less
+    } else if a > b {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+fn sj_reliable(p: SjParser, name: str, count: u64) -> bool {
+    let declared = p.facts.declarations.get(name.clone()) ?? 0u64
+    declared == count && !p.facts.writes.contains(name)
+}
+
+fn sj_node_at(p: SjParser, idx: i64) -> Option<SjNode> {
+    if idx < 0 || idx.to_u64() >= p.nodes.len() {
+        return .None
+    }
+    .Some(p.nodes[idx.to_u64()].clone())
+}
+
+fn sj_name_of(p: SjParser, id: i64) -> str {
+    if id < 0 || id.to_u64() >= p.strings.len() {
+        return ""
+    }
+    p.strings[id.to_u64()].clone()
+}
+
+fn sj_is_with_chain_method(name: str) -> bool {
+    if name.len() < 5 || !name.starts_with("with") {
+        return false
+    }
+    let b = name.byte(4)
+    b >= 65 && b <= 90
+}
+
+fn sj_constructor_chain(p: SjParser, idx: i64) -> bool {
+    let node_opt = sj_node_at(p, idx)
+    let .Some(node) = node_opt else { return false }
+    if node.kind == .New {
+        let callee_opt = sj_node_at(p, node.child)
+        let .Some(callee) = callee_opt else { return false }
+        if callee.kind != .Ident {
+            return false
+        }
+        let name = sj_name_of(p, callee.name_id)
+        return p.facts.constructors.contains(name.clone()) && sj_reliable(p, name, 1)
+    }
+    if node.kind == .Call {
+        if node.flag {
+            return false
+        }
+        let callee_opt = sj_node_at(p, node.child)
+        let .Some(callee) = callee_opt else { return false }
+        if callee.kind != .Member || callee.flag || callee.flag2 {
+            return false
+        }
+        let prop = sj_name_of(p, callee.name_id)
+        if !sj_is_with_chain_method(prop) {
+            return false
+        }
+        return sj_constructor_chain(p, callee.child)
+    }
+    false
+}
+
+fn sj_starts_container(p: SjParser, idx: i64) -> bool {
+    let node_opt = sj_node_at(p, idx)
+    let .Some(node) = node_opt else { return false }
+    if node.kind != .Call || node.flag || node.children.len() != 0 {
+        return false
+    }
+    let callee_opt = sj_node_at(p, node.child)
+    let .Some(callee) = callee_opt else { return false }
+    if callee.kind != .Member || callee.flag || callee.flag2 {
+        return false
+    }
+    if sj_name_of(p, callee.name_id) != "start" {
+        return false
+    }
+    sj_constructor_chain(p, callee.child)
+}
+
+fn sj_duration(p: SjParser, idx: i64) -> Option<u64> {
+    let node_opt = sj_node_at(p, idx)
+    let .Some(node) = node_opt else { return .None }
+    if node.kind == .Number && node.flag {
+        return .Some(node.num)
+    }
+    .None
+}
+
+fn sj_sleep_millis(p: SjParser, idx: i64) -> Option<u64> {
+    let node_opt = sj_node_at(p, idx)
+    let .Some(node) = node_opt else { return .None }
+    if node.kind == .Call {
+        if node.flag {
+            return .None
+        }
+        let callee_opt = sj_node_at(p, node.child)
+        let .Some(callee) = callee_opt else { return .None }
+        if callee.kind != .Ident {
+            return .None
+        }
+        let cname = sj_name_of(p, callee.name_id)
+        if !p.facts.timers.contains(cname.clone()) || !sj_reliable(p, cname, 1) {
+            return .None
+        }
+        if node.children.len() != 1 {
+            return .None
+        }
+        return sj_duration(p, node.children[0].to_i64())
+    }
+    if node.kind != .New {
+        return .None
+    }
+    let callee_opt = sj_node_at(p, node.child)
+    let .Some(callee) = callee_opt else { return .None }
+    if callee.kind != .Ident || sj_name_of(p, callee.name_id) != "Promise" {
+        return .None
+    }
+    if !sj_reliable(p, "Promise", 0) || !sj_reliable(p, "setTimeout", 0) {
+        return .None
+    }
+    if node.children.len() != 1 {
+        return .None
+    }
+    let cb_opt = sj_node_at(p, node.children[0].to_i64())
+    let .Some(cb) = cb_opt else { return .None }
+    if cb.kind != .Arrow || cb.flag2 || cb.num != 1 || !cb.flag {
+        return .None
+    }
+    let resolve = sj_name_of(p, cb.name_id)
+    if resolve == "setTimeout" {
+        return .None
+    }
+    let call_idx = cb.child
+    if cb.block_id >= 0 && cb.block_id.to_u64() < p.blocks.len() {
+        let stmts = p.blocks[cb.block_id.to_u64()].clone()
+        if stmts.len() != 1 {
+            return .None
+        }
+        let stmt = p.stmts[stmts[0]]
+        if stmt.kind != 1 {
+            return .None
+        }
+        call_idx = stmt.expr
+    }
+    let call_opt = sj_node_at(p, call_idx)
+    let .Some(call) = call_opt else { return .None }
+    if call.kind != .Call || call.flag {
+        return .None
+    }
+    let callee2_opt = sj_node_at(p, call.child)
+    let .Some(callee2) = callee2_opt else { return .None }
+    if callee2.kind != .Ident || sj_name_of(p, callee2.name_id) != "setTimeout" {
+        return .None
+    }
+    if call.children.len() != 2 {
+        return .None
+    }
+    let arg0_opt = sj_node_at(p, call.children[0].to_i64())
+    let .Some(arg0) = arg0_opt else { return .None }
+    if arg0.kind != .Ident || sj_name_of(p, arg0.name_id) != resolve {
+        return .None
+    }
+    sj_duration(p, call.children[1].to_i64())
+}
+
+fn sj_awaited_expr(p: SjParser, stmt_id: u64) -> i64 {
+    if stmt_id >= p.stmts.len() {
+        return -1
+    }
+    let stmt = p.stmts[stmt_id]
+    let expr_idx = -1
+    if stmt.kind == 1 {
+        expr_idx = stmt.expr
+    } else if stmt.kind == 2 && stmt.num == 1 {
+        expr_idx = stmt.expr
+    }
+    let node_opt = sj_node_at(p, expr_idx)
+    let .Some(node) = node_opt else { return -1 }
+    if node.kind != .Await {
+        return -1
+    }
+    node.child
+}
+
+pub fn source_js_testcontainers_node_sleeps(
+    filename: str,
+    source: str,
+) -> Vec<SourceFixedSleep> {
+    let hits: Vec<SourceFixedSleep> = Vec.new()
+    let parsed = sj_parse_source(filename, source)
+    let .Some(p) = parsed else { return hits }
+    let b: u64 = 0
+    while b < p.blocks.len() {
+        let stmts = p.blocks[b].clone()
+        let i: u64 = 1
+        while i < stmts.len() {
+            let prev = sj_awaited_expr(p, stmts[i - 1])
+            if prev >= 0 && sj_starts_container(p, prev) {
+                let stmt_id = stmts[i]
+                let stmt = p.stmts[stmt_id]
+                if stmt.kind == 1 {
+                    let next = sj_awaited_expr(p, stmt_id)
+                    if next >= 0 {
+                        let millis_opt = sj_sleep_millis(p, next)
+                        match millis_opt {
+                            .Some(millis) => hits.push(SourceFixedSleep {
+                                offset: stmt.start,
+                                millis,
+                            }),
+                            .None => {}
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+        b += 1
+    }
+    // stable insertion sort by offset
+    let mut_p: u64 = 1
+    while mut_p < hits.len() {
+        let current = hits[mut_p].offset
+        let current_millis = hits[mut_p].millis
+        let mut_q = mut_p
+        while mut_q > 0 && hits[mut_q - 1].offset > current {
+            hits[mut_q] = SourceFixedSleep {
+                offset: hits[mut_q - 1].offset,
+                millis: hits[mut_q - 1].millis,
+            }
+            mut_q -= 1
+        }
+        hits[mut_q] = SourceFixedSleep {
+            offset: current,
+            millis: current_millis,
+        }
+        mut_p += 1
+    }
+    hits
+}
+
+pub fn source_js_msw_node_import_evidence(filename: str, source: str) -> bool {
+    let parsed = sj_parse_source(filename, source)
+    let .Some(p) = parsed else { return false }
+    for imp in p.facts.imports {
+        if imp.source != "msw/node" || imp.is_type {
+            continue
+        }
+        if imp.is_namespace || (imp.is_named && imp.imported == "setupServer") {
+            return true
+        }
+    }
+    false
+}
+
+pub fn source_js_parse_valid(filename: str, source: str) -> bool {
+    sj_parse_source(filename, source).is_some()
+}

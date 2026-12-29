@@ -30,6 +30,8 @@ the original.
 - `str` owns its text and never copies: no `Copy` derive on a struct with a
   `str` field. Params are read borrows, so storing one in a struct needs
   `.clone()` (or a `move` parameter). `.to_owned()` only exists on views.
+  In Blood 0.0.26 use `opt.cloned()` to turn `Option<view T>` into `Option<T>`
+  when an owned result is needed. Keep borrowed values for immediate reads.
 - A `for` element over `Vec<str>` is a borrowed view: `.clone()` before keeping
   it past the loop body.
 - `Set`/`Map` are not iterable in `for`: use `.for_each { x => ... }` or

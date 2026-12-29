@@ -262,7 +262,7 @@ priv fn trim_hws_end(src: [u8], start: u64, raw_end: u64) -> u64 {
     e
 }
 
-/// Computes 1-based `(line, col)` where `col` counts Unicode scalar values.
+/// Computes 1-based `(line, col)` where `col` counts UTF-16 code units (matching JavaScript).
 @cold
 @overflow(wrap)
 priv fn offset_to_line_col(src: [u8], off: u64) -> (u64, u64) {
@@ -291,8 +291,9 @@ priv fn offset_to_line_col(src: [u8], off: u64) -> (u64, u64) {
     let col: u64 = 1u64
     let j: u64 = ls
     while j < pos {
-        if (src[j] & 0xC0u8) != 0x80u8 {
-            col += 1u64
+        let b: u8 = src[j]
+        if (b & 0xC0u8) != 0x80u8 {
+            col += if b >= 0xF0u8 { 2u64 } else { 1u64 }
         }
         j += 1u64
     }

@@ -572,7 +572,10 @@ fn br_compose_declares_build(text: str, service: str) -> bool {
     doc.get(svc, "build").is_some()
 }
 
-fn br_scan_cached_text(scan_opt: Option<RepositoryScanContext>, relative: str) -> Option<str> {
+fn br_scan_cached_text(
+    scan_opt: Option<RepositoryScanContext>,
+    relative: str,
+) -> Option<str> needs { std.sys.Fs } {
     let scan = match scan_opt {
         .Some(s) => s,
         .None => return .None
@@ -582,7 +585,28 @@ fn br_scan_cached_text(scan_opt: Option<RepositoryScanContext>, relative: str) -
     } else {
         relative.clone()
     }
-    scan.cached_text(key)
+    match scan.cached_text(key) {
+        .Some(text) => return .Some(text),
+        .None => {}
+    }
+    let normalized = mbc_posix_normalize(relative.replace("\\", "/"))
+    if normalized.starts_with("/") || normalized == ".." || normalized.starts_with("../") {
+        return .None
+    }
+    let root = std.path.resolve(scan.repo_root) ?? mbc_posix_normalize(scan.repo_root)
+    let target = scan.resolve(normalized)
+    let resolved = std.path.resolve(target) ?? target.clone()
+    let rel_check = std.path.relative(root, resolved)
+    if rel_check == ".." || rel_check.starts_with("../") || rel_check.starts_with("/") {
+        return .None
+    }
+    let stat_res = try std.sys.Fs.stat(target)
+    match stat_res {
+        .Ok(st) => if st.len > 5_000_000 { return .None },
+        .Err(_) => return .None
+    }
+    let text = std.sys.Fs.read_text(target) ?? { return .None }
+    .Some(text)
 }
 
 struct BrRunEntry {
@@ -598,7 +622,7 @@ struct BrServiceRuns {
 pub fn collect_buildkite_docker_compose_run_without_prebuild(
     pipelines: Vec<BuildkitePipeline>,
     scan_opt: Option<RepositoryScanContext>,
-) -> Vec<Diagnostic> {
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
     for pipeline in pipelines {
         let infos: Vec<BrComposeInfo> = Vec.new()
@@ -799,51 +823,101 @@ pub fn collect_buildkite_skip_checkout_on_annotation_steps(
     findings
 }
 
-fn bk_lower_contains_any(text: str, needles: Vec<str>) -> bool {
+fn bk_ascii_alnum(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+fn bk_find_delimited_token(lower: str, token: str, from: u64) -> Option<u64> {
+    let tok = ascii_lower(token)
+    if tok.len() == 0 {
+        return .None
+    }
+    let mut_pos = from
+    while mut_pos + tok.len() <= lower.len() {
+        let rel = lower[mut_pos..].find(tok) ?? lower.len()
+        if rel >= lower.len() {
+            return .None
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || !bk_ascii_alnum(lower.byte(idx - 1))
+        let after = idx + tok.len()
+        let after_ok = after >= lower.len() || !bk_ascii_alnum(lower.byte(after))
+        if before_ok && after_ok {
+            return .Some(idx)
+        }
+        mut_pos = idx + 1
+    }
+    .None
+}
+
+fn bk_has_delimited_token(text: str, token: str) -> bool {
     let lower = ascii_lower(text)
-    for needle in needles {
-        if lower.contains(needle) {
+    match bk_find_delimited_token(lower, token, 0) {
+        .Some(_) => true,
+        .None => false
+    }
+}
+
+fn bk_deployment_name_text(text: str) -> bool {
+    for token in [
+        "deploy", "kubectl", "helm", "argocd", "publish", "release", "testflight",
+        "app store", "app-store", "app_store", "appstore",
+    ] {
+        if bk_has_delimited_token(text, token) {
             return true
+        }
+    }
+    false
+}
+
+fn bk_mobile_lane_text(text: str) -> bool {
+    for token in [
+        "upload", "beta", "pilot", "deliver", "deploy", "publish", "release",
+        "testflight", "app store", "app-store", "app_store", "appstore",
+    ] {
+        if bk_has_delimited_token(text, token) {
+            return true
+        }
+    }
+    false
+}
+
+fn bk_distribution_label_text(label: str) -> bool {
+    let lower = ascii_lower(label)
+    for first in ["upload", "sync"] {
+        match bk_find_delimited_token(lower, first, 0) {
+            .Some(pos) => {
+                if bk_find_delimited_token(lower, "s3", pos + first.len()).is_some() {
+                    return true
+                }
+            }
+            .None => {}
+        }
+    }
+    for first in ["purge", "invalidate"] {
+        match bk_find_delimited_token(lower, first, 0) {
+            .Some(pos) => {
+                if bk_find_delimited_token(lower, "cloudfront", pos + first.len()).is_some() {
+                    return true
+                }
+            }
+            .None => {}
         }
     }
     false
 }
 
 fn bk_label_deploys(label: str) -> bool {
-    let lower = ascii_lower(label)
-    if bk_lower_contains_any(lower, [
-        "deploy", "kubectl", "helm", "argocd", "publish", "release", "testflight",
-        "app store", "app-store", "app_store",
-    ]) {
+    if bk_deployment_name_text(label) || bk_distribution_label_text(label) {
         return true
     }
-    if (lower.contains("upload") || lower.contains("sync")) && lower.contains("s3") {
-        return true
-    }
-    if (lower.contains("purge") || lower.contains("invalidate")) && lower.contains("cloudfront") {
-        return true
-    }
-    if lower.contains("fastlane") && bk_lower_contains_any(lower, [
-        "upload", "beta", "pilot", "deliver", "deploy", "publish", "release", "testflight",
-    ]) {
-        return true
-    }
-    false
+    bk_has_delimited_token(label, "fastlane") && bk_mobile_lane_text(label)
 }
 
 fn bk_plugin_deploys(step: BuildkiteStep) -> bool {
     for plugin in step.plugins.clone() {
-        let base = plugin.base_name
-        if base.ends_with("-deploy") && base.len() > 7 {
-            return true
-        }
-    }
-    false
-}
-
-fn bk_words_have_push(args: Vec<str>) -> bool {
-    for arg in args {
-        if arg == "--push" {
+        let base = ascii_lower(plugin.base_name)
+        if base == "deploy" || base.ends_with("-deploy") {
             return true
         }
     }
@@ -862,9 +936,8 @@ fn bk_aws_flags() -> Vec<str> {
 
 fn bk_aws_publishes(words: Vec<str>) -> bool {
     let value_opts = bk_aws_value_options()
-    let options = invocation_options(words, value_opts)
     let flags = bk_aws_flags()
-    for option in options.clone() {
+    for option in invocation_options(words, value_opts) {
         if !flags.contains(option.name.clone()) && !value_opts.contains(option.name.clone()) {
             return false
         }
@@ -876,53 +949,121 @@ fn bk_aws_publishes(words: Vec<str>) -> bool {
     if operands[0] == "cloudfront" && operands[1] == "create-invalidation" {
         return true
     }
-    if operands[0] == "s3" && (operands[1] == "sync" || operands[1] == "cp") && operands.len() >= 4 {
+    if operands[0] == "s3" && (operands[1] == "sync" || operands[1] == "cp")
+        && operands.len() >= 4 && operands[2].len() > 0
+    {
         return operands[3].starts_with("s3://")
     }
     false
 }
 
-fn bk_docker_value_options() -> Vec<str> {
-    "--add-host|--allow|--annotation|--attest|--build-arg|--build-context|--builder|--cache-from|--cache-to|--cgroup-parent|--cpu-period|--cpu-quota|--cpu-shares|--cpuset-cpus|--cpuset-mems|--file|--iidfile|--isolation|--label|--memory|--memory-swap|--metadata-file|--network|--output|--platform|--progress|--provenance|--secret|--security-opt|--shm-size|--ssh|--tag|--target|--ulimit|-f|-t|-o|-m"
-        .split("|")
-}
-
-fn bk_docker_build_pushes(args: Vec<str>) -> bool {
-    let value_opts = bk_docker_value_options()
-    let i: u64 = 0
-    while i < args.len() {
-        let arg = args[i].clone()
-        if arg == "--help" || arg == "-h" {
-            return false
-        }
-        if arg == "--push" {
-            return true
-        }
-        if arg.starts_with("--push=") {
-            let v = arg[7..].clone()
-            return v == "true" || v == "1"
-        }
-        if value_opts.contains(arg.clone()) {
-            i += 2
-            continue
-        }
-        i += 1
-    }
-    false
-}
-
-fn bk_is_deploy_script_word(word: str) -> bool {
-    let lower = ascii_lower(word)
-    let has_name = lower.contains("deploy") || lower.contains("publish") || lower.contains("release")
-    if !has_name {
+fn bk_docker_publishes(lower: Vec<str>) -> bool {
+    if lower.len() == 0 || lower.contains("--help") {
         return false
     }
-    for ext in [".js", ".mjs", ".cjs", ".ts", ".sh", ".py", ".rb", ".pl"] {
-        if lower.ends_with(ext) {
-            return true
+    let action = if lower.len() > 1 { lower[1].clone() } else { "" }
+    let subcommand = if lower.len() > 2 { lower[2].clone() } else { "" }
+    if action == "push" || (action == "image" && subcommand == "push") {
+        return true
+    }
+    let args: Vec<str> = if action == "build" {
+        lower.slice(2, lower.len())
+    } else if action == "buildx" && subcommand == "build" {
+        lower.slice(3, lower.len())
+    } else {
+        return false
+    }
+    docker_build_flag(args, "--push")
+}
+
+fn bk_fastlane_publishes(lower: Vec<str>) -> bool {
+    if lower.len() == 0 {
+        return false
+    }
+    let start: Option<u64> = if lower[0] == "fastlane" {
+        .Some(0)
+    } else if lower.len() >= 3 && lower[0] == "bundle" && lower[1] == "exec"
+        && lower[2] == "fastlane"
+    {
+        .Some(2)
+    } else {
+        .None
+    }
+    let .Some(start_idx) = start else { return false }
+    let invocation = lower.slice(start_idx, lower.len())
+    for option in invocation_options(invocation, "--env".split(" ")) {
+        if in_strs(["--help", "-h", "--version"], option.name) {
+            return false
         }
     }
+    let operands = invocation_operands(invocation, "--env".split(" "))
+    let first_op = if operands.len() > 0 { operands[0].clone() } else { "" }
+    if in_strs(["action", "lanes", "list"], first_op) {
+        return false
+    }
+    let lane_index: u64 = if in_strs(["ios", "android", "mac", "run"], first_op) { 1 } else { 0 }
+    let lane = if lane_index < operands.len() {
+        operands[lane_index].clone()
+    } else {
+        ""
+    }
+    if in_strs(["pilot", "deliver"], lane) {
+        let next = if lane_index + 1 < operands.len() {
+            operands[lane_index + 1].clone()
+        } else {
+            ""
+        }
+        if in_strs(
+            ["list", "download", "init", "generate_metadata", "validate"],
+            next,
+        ) {
+            return false
+        }
+    }
+    bk_mobile_lane_text(lane)
+}
+
+fn bk_tool_has_builder_segment(tool: str) -> bool {
+    let lower = ascii_lower(tool)
+    let mut_pos: u64 = 0
+    while mut_pos + 7 <= lower.len() {
+        let rel = lower[mut_pos..].find("builder") ?? lower.len()
+        if rel >= lower.len() {
+            return false
+        }
+        let idx = mut_pos + rel
+        let before = if idx == 0 { 0 } else { lower.byte(idx - 1) }
+        let after_idx = idx + 7
+        let after = if after_idx >= lower.len() { 0 } else { lower.byte(after_idx) }
+        let before_ok = idx == 0 || before == 45 || before == 95
+        let after_ok = after_idx >= lower.len() || after == 45 || after == 95
+        if before_ok && after_ok {
+            return true
+        }
+        mut_pos = idx + 1
+    }
     false
+}
+
+fn bk_other_builder_publishes(lower: Vec<str>) -> bool {
+    if lower.len() < 2 {
+        return false
+    }
+    let tool = lower[0].clone()
+    let allowed = in_strs(
+        [
+            "depot", "drivah", "podman", "buildah", "buildctl", "nerdctl", "pack", "earthly",
+        ],
+        tool,
+    ) || bk_tool_has_builder_segment(tool)
+    if !allowed {
+        return false
+    }
+    if !in_strs(["build", "bud", "bake"], lower[1]) {
+        return false
+    }
+    let args = lower.slice(2, lower.len())
+    !docker_build_flag(args, "--help") && docker_build_flag(args, "--push")
 }
 
 fn bk_words_deploy(words: Vec<str>) -> bool {
@@ -938,73 +1079,20 @@ fn bk_words_deploy(words: Vec<str>) -> bool {
     }
     let tool = lower[0].clone()
     let action = if lower.len() > 1 { lower[1].clone() } else { "" }
-    let task = if lower.len() > 2 { lower[2].clone() } else { "" }
-    if tool == "aws" {
-        return bk_aws_publishes(lower)
-    }
-    if tool == "docker" {
-        if lower.len() < 2 || lower.contains("--help") || lower.contains("-h") {
-            return false
-        }
-        if action == "push" {
-            return true
-        }
-        if action == "image" && task == "push" {
-            return true
-        }
-        if action == "build" || (action == "buildx" && task == "build") {
-            let start: u64 = if action == "build" { 2 } else { 3 }
-            return bk_docker_build_pushes(lower.slice(start, lower.len()))
-        }
-        return false
-    }
-    if tool == "make" || tool == "just" || tool == "task" {
-        let l2 = action.clone()
-        if l2.contains("deploy") || l2.contains("publish") || l2.contains("release")
-            || l2.contains("rollout")
-        {
-            return true
-        }
-    }
-    if tool == "npm" && action == "publish" {
+    if bk_deployment_name_text(invocation_work_name(lower)) {
         return true
     }
-    if tool == "kubectl" && (action == "apply" || action == "rollout") {
+    if (tool == "make" || tool == "just" || tool == "task") && bk_deployment_name_text(action) {
         return true
     }
-    if tool == "helm" && (action == "upgrade" || action == "install") {
+    if bk_fastlane_publishes(lower) || bk_other_builder_publishes(lower) {
         return true
     }
-    if tool == "terraform" && action == "apply" {
+    if tool == "docker" && bk_docker_publishes(lower) {
         return true
     }
-    if tool == "goreleaser" {
+    if tool == "aws" && bk_aws_publishes(lower) {
         return true
-    }
-    if tool == "serverless" && action == "deploy" {
-        return true
-    }
-    if tool == "cdk" && action == "deploy" {
-        return true
-    }
-    if tool == "semantic-release" || (tool == "npx" && action == "semantic-release") {
-        return true
-    }
-    if tool == "buildkite-agent" && action == "pipeline" && task == "upload" {
-        return true
-    }
-    if tool == "fastlane" || (tool == "bundle" && action == "exec" && task == "fastlane") {
-        let joined = br_join(lower, " ")
-        if bk_lower_contains_any(joined, [
-            "upload", "beta", "pilot", "deliver", "deploy", "publish", "release", "testflight",
-        ]) {
-            return true
-        }
-    }
-    for w in lower.clone() {
-        if bk_is_deploy_script_word(w) {
-            return true
-        }
     }
     false
 }
@@ -1063,12 +1151,15 @@ fn bk_fixed_relative_path(reference: str) -> bool {
     if reference.len() == 0 || reference.starts_with("/") || !reference.contains("/") {
         return false
     }
+    if reference.contains("__shell_substitution__") {
+        return false
+    }
     for segment in reference.split("/") {
         if segment == ".." {
             return false
         }
     }
-    for bad in ["$", "`", "*", "?", "{", "}", "~", "\\"] {
+    for bad in ["$", "`", "*", "?", "{", "}", "~", "\\", "\0"] {
         if reference.contains(bad) {
             return false
         }
@@ -1076,103 +1167,507 @@ fn bk_fixed_relative_path(reference: str) -> bool {
     true
 }
 
-fn bk_norm_script(reference: str) -> str {
-    mbc_posix_normalize(reference.replace("\\", "/"))
+fn bk_posix_norm_decl(raw: str) -> str {
+    let norm = mbc_posix_normalize(raw)
+    let mut_end = norm.len()
+    while mut_end > 1 && norm.byte(mut_end - 1) == 47 {
+        mut_end -= 1
+    }
+    let result = norm[..mut_end].clone()
+    if result.len() == 0 {
+        "/"
+    } else {
+        result
+    }
 }
 
-fn bk_script_text(
-    scan_opt: Option<RepositoryScanContext>,
-    reference: str,
-    depth: u64,
-    seen: Vec<str>,
-) -> str {
-    if depth >= 4 {
-        return "unknown"
-    }
-    if !bk_fixed_relative_path(reference) {
-        return "unknown"
-    }
-    let normalized = bk_norm_script(reference)
-    if seen.contains(normalized.clone()) {
-        return "unknown"
-    }
-    let .Some(scan) = scan_opt else { return "unknown" }
-    let text_opt = scan.cached_text(normalized)
-    let .Some(text) = text_opt else { return "unknown" }
-    if text.contains("\0") {
-        return "unknown"
-    }
-    if text.starts_with("#!") {
-        let line_end = text.find("\n") ?? text.len()
-        let shebang = ascii_lower(text[..line_end].clone())
-        if !shebang.contains("bash") && !shebang.contains("sh") {
-            return "unknown"
-        }
-    }
-    let next_seen = seen.clone()
-    next_seen.push(normalized)
-    bk_text_deployment_evidence(text, scan_opt, depth + 1, next_seen)
+fn bk_plugin_identifier_is_docker(name: str) -> bool {
+    let hash = name.find("#") ?? name.len()
+    let without_version = name[..hash].clone()
+    without_version == "docker" || without_version == "buildkite-plugins/docker"
 }
 
-fn bk_invocation_evidence(
-    original: Vec<str>,
-    scan_opt: Option<RepositoryScanContext>,
-    depth: u64,
-    seen: Vec<str>,
-) -> str {
-    let unwrapped = unwrap_buildkite_command(original)
-    let .Some(words) = unwrapped else { return "unknown" }
-    if bk_words_deploy(words) {
-        return "publication"
-    }
-    match bk_shell_reference(words) {
-        .Some(reference) => {
-            if reference.len() == 0 {
-                return "unknown"
+fn bk_plugin_allows_checkout_scripts(plugin: BuildkitePlugin) -> bool {
+    let is_docker = bk_plugin_identifier_is_docker(plugin.name)
+    let has_workdir = false
+    let blocked = false
+    let mount_bad = false
+    let mut_workdir = "/workdir"
+    let workdir_bad = false
+    let destinations: Vec<str> = Vec.new()
+    let _list_bad = false
+    let .Map(pairs) = plugin.config else { return true }
+    for pair in pairs {
+        if pair.key == "command" || pair.key == "entrypoint" || pair.key == "shell" {
+            blocked = true
+        } else if pair.key == "workdir" {
+            has_workdir = true
+            match pair.value {
+                .Str(s) => {
+                    if !s.starts_with("/") || s.contains("$") || s.contains("`")
+                        || s.contains("\\")
+                    {
+                        workdir_bad = true
+                    } else {
+                        mut_workdir = s.clone()
+                    }
+                }
+                _ => workdir_bad = true
             }
-            bk_script_text(scan_opt, reference, depth, seen)
+        } else if pair.key == "mount-checkout" {
+            match pair.value {
+                .Bool(b) => if !b { mount_bad = true },
+                .Int(i) => if i != 1 { mount_bad = true },
+                .Str(s) => if !in_strs(["true", "on", "1"], s) { mount_bad = true },
+                _ => mount_bad = true
+            }
+        } else if pair.key == "volumes" || pair.key == "mounts" || pair.key == "tmpfs" {
+            let is_tmpfs = pair.key == "tmpfs"
+            match pair.value {
+                .Seq(items) => {
+                    for item in items {
+                        match item {
+                            .Str(s) => {
+                                if s.contains("$") || s.contains("`") {
+                                    _list_bad = true
+                                } else {
+                                    let parts = s.split(":")
+                                    let dest: str = if is_tmpfs {
+                                        if parts.len() > 0 { parts[0].clone() } else { "" }
+                                    } else if parts.len() >= 2 {
+                                        parts[1].clone()
+                                    } else {
+                                        ""
+                                    }
+                                    if dest.len() == 0 || !dest.starts_with("/") {
+                                        _list_bad = true
+                                    } else {
+                                        destinations.push(dest.clone())
+                                    }
+                                }
+                            }
+                            _ => _list_bad = true
+                        }
+                    }
+                }
+                _ => _list_bad = true
+            }
         }
-        .None => "no-evidence"
+    }
+    if blocked {
+        return false
+    }
+    if !is_docker {
+        return !has_workdir
+    }
+    if mount_bad || workdir_bad {
+        return false
+    }
+    let root = bk_posix_norm_decl(mut_workdir)
+    if root == "/" {
+        return false
+    }
+    for dest in destinations {
+        let target = bk_posix_norm_decl(dest)
+        if target == "/" || root == target || target.starts_with("${root}/")
+            || root.starts_with("${target}/")
+        {
+            return false
+        }
+    }
+    true
+}
+
+fn bk_step_allows_checkout_scripts(step: BuildkiteStep) -> bool {
+    for plugin in step.plugins {
+        if !bk_plugin_allows_checkout_scripts(plugin) {
+            return false
+        }
+    }
+    true
+}
+
+fn bk_step_deploys_evidence(step: BuildkiteStep) -> bool {
+    if bk_label_deploys(step.label) || bk_plugin_deploys(step)
+        || step.metadata_deploy
+    {
+        return true
+    }
+    bk_text_deploys(br_step_text(step))
+}
+
+fn bk_text_deploys(source: str) -> bool {
+    for inv in shell_non_display_invocations(source, false) {
+        let unwrapped = unwrap_buildkite_command(inv)
+        let .Some(words) = unwrapped else { continue }
+        if bk_words_deploy(words) {
+            return true
+        }
+    }
+    for inv in shell_non_display_invocations(source, true) {
+        let unwrapped = unwrap_buildkite_command(inv)
+        let .Some(words) = unwrapped else { continue }
+        if bk_words_deploy(words) {
+            return true
+        }
+    }
+    false
+}
+
+struct BkEffects {
+    changed_directory: bool
+    writes: Vec<str>
+    dynamic_write: bool
+}
+
+struct BkScriptState {
+    scan_opt: Option<RepositoryScanContext>
+    file_read: Set<str>
+    file_text: Map<str, str>
+    bytes: u64
+    commands: u64
+}
+
+fn bk_script_state_new(scan_opt: Option<RepositoryScanContext>) -> BkScriptState {
+    BkScriptState {
+        scan_opt: scan_opt.clone(),
+        file_read: Set.new(),
+        file_text: Map.new(),
+        bytes: 0,
+        commands: 0,
     }
 }
 
-fn bk_text_deployment_evidence(
+fn bk_effects_new() -> BkEffects {
+    BkEffects {
+        changed_directory: false,
+        writes: Vec.new(),
+        dynamic_write: false,
+    }
+}
+
+fn bk_is_fd_write_target(target: str) -> bool {
+    if target.len() < 2 || target.byte(0) != 38 {
+        return false
+    }
+    let i: u64 = 1
+    while i < target.len() {
+        let b = target.byte(i)
+        if b < 48 || b > 57 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn bk_record_write(target: str, mut effects: BkEffects) {
+    if bk_is_fd_write_target(target) {
+        return
+    }
+    if target.len() == 0 || effects.changed_directory || target.starts_with("/") {
+        effects.dynamic_write = true
+        return
+    }
+    for bad in ["$", "`", "*", "?", "{", "}", "~", "\\"] {
+        if target.contains(bad) {
+            effects.dynamic_write = true
+            return
+        }
+    }
+    let normalized = mbc_posix_normalize(target)
+    if !effects.writes.contains(normalized.clone()) {
+        effects.writes.push(normalized)
+    }
+}
+
+fn bk_collect_writes(original: Vec<str>, mut effects: BkEffects) {
+    let unwrapped = unwrap_buildkite_command(original)
+    let words = match unwrapped {
+        .Some(v) => v,
+        .None => original
+    }
+    let i: u64 = 0
+    while i < words.len() {
+        if words[i] == ">" {
+            let mut_idx = i
+            while mut_idx + 1 < words.len() && words[mut_idx + 1] == ">" {
+                mut_idx += 1
+            }
+            if mut_idx + 1 < words.len() {
+                bk_record_write(words[mut_idx + 1].clone(), mut effects)
+            } else {
+                bk_record_write("", mut effects)
+            }
+        }
+        i += 1
+    }
+    if words.len() == 0 {
+        return
+    }
+    let tool = words[0]
+    if tool != "curl" && tool != "wget" {
+        return
+    }
+    let extra: Vec<str> = if tool == "wget" {
+        "-O --output-document".split(" ")
+    } else {
+        Vec.new()
+    }
+    for option in invocation_options(words, extra) {
+        if tool == "curl" && option.name == "-O" {
+            effects.dynamic_write = true
+            continue
+        }
+        if in_strs(
+            ["--output", "-o", "-O", "--output-document"],
+            option.name,
+        ) {
+            match option.value {
+                .Some(value) => bk_record_write(value, mut effects),
+                .None => bk_record_write("", mut effects)
+            }
+        }
+    }
+}
+
+fn bk_script_read_file(mut state: BkScriptState, normalized: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(scan) = state.scan_opt.clone() else { return .None }
+    match scan.cached_text(normalized) {
+        .Some(text) => {
+            if text.len() > 65536 || text.len() + state.bytes > 262144 {
+                return .None
+            }
+            state.bytes += text.len()
+            return .Some(text)
+        }
+        .None => {}
+    }
+    let root = std.path.resolve(scan.repo_root) ?? mbc_posix_normalize(scan.repo_root)
+    let target = scan.resolve(normalized)
+    let stat_res = try std.sys.Fs.stat(target)
+    let stat = match stat_res {
+        .Ok(st) => st,
+        .Err(_) => return .None
+    }
+    let resolved = std.path.resolve(target) ?? target.clone()
+    let rel_check = std.path.relative(root, resolved)
+    if rel_check == ".." || rel_check.starts_with("../") || rel_check.starts_with("/") {
+        return .None
+    }
+    if stat.len > 65536 || stat.len + state.bytes > 262144 {
+        return .None
+    }
+    let text = std.sys.Fs.read_text(target) ?? { return .None }
+    if text.contains("\0") || text.len() > 65536 || text.len() + state.bytes > 262144 {
+        return .None
+    }
+    state.bytes += text.len()
+    .Some(text)
+}
+
+fn bk_script_read(mut state: BkScriptState, reference: str) -> Option<str> needs { std.sys.Fs } {
+    let normalized = mbc_posix_normalize(reference.replace("\\", "/"))
+    if state.file_read.contains(normalized.clone()) {
+        return state.file_text.lookup(normalized)
+    }
+    if !bk_fixed_relative_path(reference) || state.file_read.len() >= 16 {
+        return .None
+    }
+    let text_opt = bk_script_read_file(mut state, normalized)
+    let _ = state.file_read.insert(normalized.clone())
+    match text_opt {
+        .Some(text) => {
+            let _ = state.file_text.insert(normalized, text.clone())
+            .Some(text)
+        }
+        .None => .None
+    }
+}
+
+fn bk_shebang_supports_shell(line: str) -> bool {
+    let lower = ascii_lower(line)
+    for name in ["bash", "sh"] {
+        let mut_pos: u64 = 0
+        while mut_pos + name.len() <= lower.len() {
+            let rel = lower[mut_pos..].find(name) ?? lower.len()
+            if rel >= lower.len() {
+                break
+            }
+            let idx = mut_pos + rel
+            let before_ok = if idx == 0 {
+                true
+            } else {
+                let b = lower.byte(idx - 1)
+                !bk_ascii_alnum(b) && b != 95
+            }
+            let after_idx = idx + name.len()
+            let after_ok = if after_idx >= lower.len() {
+                true
+            } else {
+                let b = lower.byte(after_idx)
+                b == 32 || b == 9 || b == 10 || b == 13
+            }
+            if before_ok && after_ok {
+                return true
+            }
+            mut_pos = idx + 1
+        }
+    }
+    false
+}
+
+fn bk_scan_text(
     source: str,
-    scan_opt: Option<RepositoryScanContext>,
-    depth: u64,
-    seen: Vec<str>,
-) -> str {
-    let invocations = shell_non_display_invocations(source, false)
-    for inv in invocations {
-        let result = bk_invocation_evidence(inv, scan_opt, depth, seen)
-        if result == "publication" {
-            return "publication"
-        }
-        if result == "unknown" {
-            return "unknown"
-        }
-    }
-    "no-evidence"
-}
-
-fn bk_step_deploy_evidence(
-    pipeline: BuildkitePipeline,
-    step: BuildkiteStep,
-    scan_opt: Option<RepositoryScanContext>,
-) -> str {
-    if bk_label_deploys(step.label) || bk_plugin_deploys(step) {
+    active: Vec<str>,
+    references_allowed: bool,
+    mut effects: BkEffects,
+    mut state: BkScriptState,
+) -> str needs { std.sys.Fs } {
+    if bk_text_deploys(source) {
         return "publication"
     }
-    let text = br_step_text(step)
-    bk_text_deployment_evidence(text, scan_opt, 0, Vec.new())
+    if has_shell_input_document(source) {
+        return "unknown"
+    }
+    let invocations = shell_invocations(source, false)
+    let unwrapped: Vec<Option<Vec<str>>> = Vec.new()
+    let has_references = false
+    for inv in invocations.clone() {
+        let u = unwrap_buildkite_command(inv)
+        match u {
+            .None => {
+                has_references = true
+                unwrapped.push(.None)
+            }
+            .Some(words) => {
+                if bk_shell_reference(words).is_some() {
+                    has_references = true
+                }
+                unwrapped.push(.Some(words))
+            }
+        }
+    }
+    let mut_unknown = has_references && !references_allowed
+    let i: u64 = 0
+    while i < invocations.len() {
+        let original = invocations[i].clone()
+        let words_opt = unwrapped[i].clone()
+        state.commands += 1
+        if state.commands > 512 {
+            return "unknown"
+        }
+        bk_collect_writes(original, mut effects)
+        for reference in active {
+            if effects.writes.contains(reference) {
+                mut_unknown = true
+            }
+        }
+        let .Some(words) = words_opt else {
+            mut_unknown = true
+            i += 1
+            continue
+        }
+        let tool = if words.len() > 0 { words[0].clone() } else { "" }
+        if tool == "eval" || tool.starts_with("-") || tool.contains("$") || tool.contains("`")
+            || tool.contains("__shell_substitution__")
+        {
+            mut_unknown = true
+        }
+        if tool == "cd" || tool == "pushd" || tool == "popd" {
+            effects.changed_directory = true
+        }
+        match bk_shell_reference(words) {
+            .Some(reference) => {
+                let normalized = mbc_posix_normalize(reference)
+                let blocked = mut_unknown || effects.changed_directory || effects.dynamic_write
+                    || effects.writes.contains(normalized.clone())
+                    || !bk_fixed_relative_path(reference)
+                    || active.len() >= 4
+                    || active.contains(normalized.clone())
+                if blocked {
+                    mut_unknown = true
+                    i += 1
+                    continue
+                }
+                let text_opt = bk_script_read(mut state, reference)
+                let .Some(text) = text_opt else {
+                    mut_unknown = true
+                    i += 1
+                    continue
+                }
+                if text.contains("\0") {
+                    mut_unknown = true
+                    i += 1
+                    continue
+                }
+                if text.starts_with("#!") {
+                    let line_end = text.find("\n") ?? text.len()
+                    if !bk_shebang_supports_shell(text[..line_end].clone()) {
+                        mut_unknown = true
+                        i += 1
+                        continue
+                    }
+                }
+                let next_active = active.clone()
+                next_active.push(normalized)
+                let result = bk_scan_text(
+                    text,
+                    next_active,
+                    true,
+                    mut effects,
+                    mut state,
+                )
+                if result == "publication" {
+                    return "publication"
+                }
+                if result == "unknown" {
+                    mut_unknown = true
+                }
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    if mut_unknown {
+        "unknown"
+    } else {
+        "no-evidence"
+    }
+}
+
+fn bk_pipeline_evidence(
+    pipeline: BuildkitePipeline,
+    scan_opt: Option<RepositoryScanContext>,
+) -> Vec<str> needs { std.sys.Fs } {
+    let state = bk_script_state_new(scan_opt)
+    let out: Vec<str> = Vec.new()
+    for step in pipeline.steps.clone() {
+        if bk_step_deploys_evidence(step) {
+            out.push("publication")
+            continue
+        }
+        let effects = bk_effects_new()
+        let allowed = bk_step_allows_checkout_scripts(step)
+        let result = bk_scan_text(
+            br_step_text(step),
+            Vec.new(),
+            allowed,
+            mut effects,
+            mut state,
+        )
+        out.push(result)
+    }
+    out
 }
 
 pub fn collect_buildkite_missing_cancel_on_build_failing(
     pipelines: Vec<BuildkitePipeline>,
     scan_opt: Option<RepositoryScanContext>,
-) -> Vec<Diagnostic> {
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
     for pipeline in pipelines {
+        let evidences = bk_pipeline_evidence(pipeline, scan_opt)
         let has_cancel_flag = {
             let found = false
             for step in pipeline.steps.clone() {
@@ -1203,7 +1698,7 @@ pub fn collect_buildkite_missing_cancel_on_build_failing(
                 si += 1
                 continue
             }
-            let evidence = bk_step_deploy_evidence(pipeline, step, scan_opt)
+            let evidence = if si < evidences.len() { evidences[si].clone() } else { "no-evidence" }
             let deploys = evidence != "no-evidence"
             if step.parallelism >= 2 && !deploys {
                 concurrent_step = .Some(si)
@@ -1227,7 +1722,7 @@ pub fn collect_buildkite_missing_cancel_on_build_failing(
         let idx = concurrent_step ?? 0
         let step = pipeline.steps[idx].clone()
         let label = br_step_label(step, "unnamed")
-        let loc = br_step_location(step)
+        let loc = br_step_buildkite_rule_location(step)
         let diagnostic = Diagnostic.new(
             "missing-cancel-on-build-failing",
             .Suggestion,
@@ -1268,6 +1763,9 @@ fn bk_heavy_name(text: str, include_go: bool) -> bool {
                     }
                 }
                 if include_go && token == "go" {
+                    return true
+                }
+                if !include_go && (token == "deploy" || token == "release") {
                     return true
                 }
             }
@@ -1331,9 +1829,67 @@ fn bk_step_commands_heavy(step: BuildkiteStep) -> bool {
     bk_commands_heavy_text_if_changed(source, step.label)
 }
 
-fn bk_step_deploys_direct(step: BuildkiteStep) -> bool {
-    if bk_label_deploys(step.label) || bk_plugin_deploys(step) || step.metadata_deploy {
-        return true
+fn bk_is_deploy_script_word(word: str) -> bool {
+    let lower = ascii_lower(word)
+    for name in ["deploy", "publish", "release"] {
+        let mut_pos: u64 = 0
+        while mut_pos + name.len() <= lower.len() {
+            let rel = lower[mut_pos..].find(name) ?? lower.len()
+            if rel >= lower.len() {
+                break
+            }
+            let idx = mut_pos + rel
+            let before_ok = if idx == 0 {
+                true
+            } else {
+                let b = lower.byte(idx - 1)
+                !(b >= 48 && b <= 57) && !(b >= 65 && b <= 90) && !(b >= 97 && b <= 122)
+                    && b != 95
+            }
+            if before_ok {
+                let mut_end = idx + name.len()
+                while mut_end < lower.len() {
+                    let b = lower.byte(mut_end)
+                    let allowed = (b >= 48 && b <= 57) || (b >= 65 && b <= 90)
+                        || (b >= 97 && b <= 122) || b == 95 || b == 45
+                    if !allowed {
+                        break
+                    }
+                    mut_end += 1
+                }
+                if mut_end < lower.len() && lower.byte(mut_end) == 46 {
+                    let rest = lower[mut_end + 1..].clone()
+                    for ext in ["js", "mjs", "cjs", "ts", "sh", "py", "rb", "pl"] {
+                        if rest == ext || rest.starts_with("${ext}.") {
+                            return true
+                        }
+                        // Word boundary after the extension: the next byte must not be a word character.
+                        if rest.starts_with(ext) {
+                            let after = ext.len()
+                            if after < rest.len() {
+                                let b = rest.byte(after)
+                                let is_word = (b >= 48 && b <= 57) || (b >= 65 && b <= 90)
+                                    || (b >= 97 && b <= 122) || b == 95
+                                if !is_word {
+                                    return true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            mut_pos = idx + 1
+        }
+    }
+    false
+}
+
+fn bk_step_missing_if_changed_deploys(step: BuildkiteStep) -> bool {
+    for plugin in step.plugins.clone() {
+        let base = ascii_lower(plugin.base_name)
+        if base.contains("deploy") || base.contains("release") || base.contains("publish") {
+            return true
+        }
     }
     let source = br_step_text(step)
     let invocations: Vec<Vec<str>> = Vec.new()
@@ -1344,10 +1900,30 @@ fn bk_step_deploys_direct(step: BuildkiteStep) -> bool {
         invocations.push(inv.clone())
     }
     for inv in invocations {
-        let unwrapped = unwrap_buildkite_command(inv)
-        let .Some(words) = unwrapped else { continue }
-        if bk_words_deploy(words) {
+        if inv.len() == 0 {
+            continue
+        }
+        let tool = inv[0].clone()
+        let action = if inv.len() > 1 { inv[1].clone() } else { "" }
+        let task = if inv.len() > 2 { inv[2].clone() } else { "" }
+        if tool == "buildkite-agent" && action == "pipeline" && task == "upload" {
             return true
+        }
+        if (tool == "kubectl" && (action == "apply" || action == "rollout"))
+            || (tool == "helm" && (action == "upgrade" || action == "install"))
+            || (tool == "terraform" && action == "apply")
+            || (tool == "npm" && action == "publish")
+            || tool == "semantic-release"
+            || tool == "goreleaser"
+            || (tool == "serverless" && action == "deploy")
+            || (tool == "cdk" && action == "deploy")
+        {
+            return true
+        }
+        for word in inv.clone() {
+            if bk_is_deploy_script_word(word) {
+                return true
+            }
         }
     }
     false
@@ -1415,19 +1991,11 @@ fn bk_step_only_untraceable_script(step: BuildkiteStep, scan_opt: Option<Reposit
     if script_refs.len() == 0 {
         return false
     }
-    let .Some(scan) = scan_opt else { return true }
-    let trace_text = source.clone()
-    for reference in script_refs {
-        let normalized = mbc_posix_normalize(reference)
-        let text_opt = scan.cached_text(normalized)
-        let .Some(text) = text_opt else { return true }
-        if text.len() > 131072 {
-            return true
-        }
-        trace_text.push("\n")
-        trace_text.push(text)
+    let trace = trace_command_references(source, scan_opt)
+    if trace.unresolved || !trace.delegates {
+        return true
     }
-    !bk_commands_heavy_text_if_changed(trace_text, "")
+    !bk_commands_heavy_text_if_changed(trace.text, "")
 }
 
 fn bk_step_pinned_to_branches(step: BuildkiteStep) -> bool {
@@ -1490,29 +2058,13 @@ fn bk_step_has_own_detection(step: BuildkiteStep) -> bool {
 pub fn collect_buildkite_missing_if_changed(
     pipelines: Vec<BuildkitePipeline>,
     scan_opt: Option<RepositoryScanContext>,
-) -> Vec<Diagnostic> {
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let findings: Vec<Diagnostic> = Vec.new()
     for pipeline in pipelines {
-        let pipeline_deploys = {
-            let any = false
-            for step in pipeline.steps.clone() {
-                if bk_step_deploys_direct(step) {
-                    any = true
-                }
-            }
-            any
-        }
-        if pipeline_deploys {
-            continue
-        }
+        let evidences = bk_pipeline_evidence(pipeline, scan_opt)
         let any_non_no_evidence = {
             let any = false
-            for step in pipeline.steps.clone() {
-                let evidence = bk_step_deploy_evidence(
-                    pipeline,
-                    step,
-                    scan_opt,
-                )
+            for evidence in evidences {
                 if evidence != "no-evidence" {
                     any = true
                 }
@@ -1531,7 +2083,7 @@ pub fn collect_buildkite_missing_if_changed(
             if step.if_changed_present {
                 continue
             }
-            if bk_step_deploys_direct(step) {
+            if bk_step_missing_if_changed_deploys(step) {
                 continue
             }
             if bk_only_annotates_or_sets_metadata(step) {

@@ -491,60 +491,49 @@ fn pnx_count_workspace_members(text: str) -> Option<u64> {
     }
 }
 
-fn pnx_resolve_project(scan: RepositoryScanContext, directory: str, has_nextest_hint: bool) -> Option<RustProject> {
-    let mut_current = directory.clone()
-    let _default_workspace = ""
-    let fallback_dir = ""
-    let found = false
-    let depth: u64 = 0
-    while depth < 128 {
-        let manifest = if mut_current == "." {
-            "Cargo.toml"
+fn pnx_path_unowned(scan: RepositoryScanContext, relative: str) -> bool {
+    let target = relative.trim().clone()
+    if scan.unowned_paths.contains(target.clone()) {
+        return true
+    }
+    let mut_current = target
+    while mut_current.contains("/") {
+        let slash = mut_current.rfind("/") ?? mut_current.len()
+        if slash >= mut_current.len() {
+            break
+        }
+        mut_current = mut_current[..slash].clone()
+        if scan.unowned_paths.contains(mut_current.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn pnx_resolve_project(
+    scan: RepositoryScanContext,
+    directory: str,
+    explicit: bool,
+) -> Option<RustProject> {
+    let info_opt = rdn_lookup_cargo_project(scan, directory, explicit)
+    let .Some(info) = info_opt else { return .None }
+    // A nextest config symlink or linked directory is not owned evidence.
+    for filename in [".config/nextest.toml", "nextest.toml"] {
+        let relative = if info.directory == "." {
+            filename.clone()
         } else {
-            "$mut_current/Cargo.toml"
+            "${info.directory}/${filename}"
         }
-        if scan.cached_has_text(manifest) {
-            let text = scan.cached_text(manifest) ?? ""
-            if pnx_toml_has_workspace(text) {
-                let members = pnx_count_workspace_members(text)
-                let nextest = scan.cached_has_text(if mut_current == "." { ".config/nextest.toml" } else { "$mut_current/.config/nextest.toml" })
-                    || scan.cached_has_text(if mut_current == "." { "nextest.toml" } else { "$mut_current/nextest.toml" })
-                    || ascii_lower(pnx_strip_toml_comments(text)).contains("nextest")
-                return .Some(RustProject {
-                    directory: mut_current.clone(),
-                    has_workspace: true,
-                    member_count: members,
-                    uses_nextest: nextest,
-                })
-            }
-            if fallback_dir.len() == 0 {
-                fallback_dir = mut_current.clone()
-                found = true
-            }
+        if pnx_path_unowned(scan, relative) {
+            return .None
         }
-        if mut_current == "." {
-            break
-        }
-        mut_current = pnx_cargo_parent(mut_current)
-        if mut_current.len() == 0 {
-            break
-        }
-        depth += 1
     }
-    if found {
-        let manifest = if fallback_dir == "." { "Cargo.toml" } else { "$fallback_dir/Cargo.toml" }
-        let text = scan.cached_text(manifest) ?? ""
-        let nextest = scan.cached_has_text(if fallback_dir == "." { ".config/nextest.toml" } else { "$fallback_dir/.config/nextest.toml" })
-            || scan.cached_has_text(if fallback_dir == "." { "nextest.toml" } else { "$fallback_dir/nextest.toml" })
-            || ascii_lower(pnx_strip_toml_comments(text)).contains("nextest")
-        return .Some(RustProject {
-            directory: fallback_dir.clone(),
-            has_workspace: false,
-            member_count: .None,
-            uses_nextest: nextest,
-        })
-    }
-    .None
+    .Some(RustProject {
+        directory: info.directory,
+        has_workspace: info.has_workspace,
+        member_count: info.member_count,
+        uses_nextest: info.uses_nextest,
+    })
 }
 
 fn pnx_read_project(
@@ -647,7 +636,7 @@ fn pnx_read_project(
         target.clone()
     }
     match context.scan_context {
-        .Some(scan) => pnx_resolve_project(scan, start_dir, false),
+        .Some(scan) => pnx_resolve_project(scan, start_dir, has_manifest),
         .None => .None
     }
 }

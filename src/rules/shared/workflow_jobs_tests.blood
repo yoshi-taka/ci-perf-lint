@@ -2,7 +2,7 @@ namespace actions_performance_lint
 
 test "step conditions that are statically disabled" {
     assert step_condition_is_statically_disabled(false, .Some("false"))
-    assert step_condition_is_statically_disabled(false, .Some("${{ false }}"))
+    assert step_condition_is_statically_disabled(false, .Some("$${{ false }}"))
     assert step_condition_is_statically_disabled(
         false,
         .Some("steps.cache.outputs.cache-hit == false"),

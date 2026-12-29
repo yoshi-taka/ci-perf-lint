@@ -426,6 +426,10 @@ test "source audit keeps mixed static and dynamic import source order and ignore
 
     let broken = source_audit_parse("a.ts", "import { broken")
     assert broken.failed
+    assert source_audit_parse("setup.ts", "import { setupServer } from 'msw/node'; syntax error !").failed
+    assert source_audit_parse("eslint.config.js", "export default broken syntax").failed
+    assert !source_audit_parse("valid.js", "export default new Config").failed
+    assert !source_audit_parse("valid.ts", "a\nb").failed
 }
 
 test "source audit scoped eslint and oxlint directives match families precisely" {

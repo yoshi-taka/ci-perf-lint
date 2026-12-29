@@ -119,7 +119,7 @@ fn jcd_jvm_commands(text: str) -> Vec<JcdCommand> {
             if lower_name.starts_with("-xshare:")
                 || lower_name == "-xx:sharedarchivefile"
                 || lower_name == "-xx:archiveclassesatexit"
-                || lower_name == "-xx:droploadedclasslist"
+                || lower_name == "-xx:dumploadedclasslist"
                 || (name == "-D" && {
                     let v = option.value ?? ""
                     v.starts_with("argLine=") || v.starts_with("jvmArgs=")
@@ -296,11 +296,74 @@ fn jcd_meta() -> RuleMeta {
     )
 }
 
+fn jcd_scan_has_src_subdir(scan: RepositoryScanContext, subdir: str) -> bool {
+    for root in ["src/main", "src/test"] {
+        let dir = "$root/$subdir"
+        if scan.cached_has(dir) || scan.cached_has_prefix("$dir/") {
+            return true
+        }
+    }
+    false
+}
+
+fn jcd_scan_has_root_file(scan: RepositoryScanContext, name: str) -> bool {
+    scan.cached_has(name)
+        || scan.cached_has_prefix("$name/")
+        || scan.cached_text(name) is .Some(_)
+}
+
+fn jcd_uses_jvm(context: RuleContext, workflows: Vec<WorkflowDocument>) -> bool {
+    let .Some(scan) = context.scan_context.clone() else { return false }
+    if jcd_scan_has_src_subdir(scan, "java")
+        || jcd_scan_has_src_subdir(scan, "kotlin")
+        || jcd_scan_has_src_subdir(scan, "scala")
+        || jcd_scan_has_src_subdir(scan, "groovy")
+    {
+        return true
+    }
+    for name in [
+        "pom.xml", "mvnw", "mvnw.cmd", "gradlew", "gradlew.bat",
+        "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
+        "build.sbt",
+    ] {
+        if jcd_scan_has_root_file(scan, name) {
+            return true
+        }
+    }
+    if rd_maven_uses_maven(context, workflows) {
+        return true
+    }
+    let empty_env: Map<str, YamlValue> = Map.new()
+    for workflow in workflows {
+        for job in workflow.jobs {
+            for step in job.steps {
+                let cwd = workflow_working_directory(workflow, job, step)
+                for command in collect_gradle_commands(
+                    step.run ?? "",
+                    empty_env,
+                    .Some(cwd),
+                ) {
+                    match find_gradle_build_root(scan, command.directory) {
+                        .Some(_) => return true,
+                        .None => {}
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 pub fn collect_jvm_cds_opportunity_repository(
     context: RuleContext,
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings: Vec<Diagnostic> = Vec.new()
+    if context.scan_context is .Some(_) {
+        if !jcd_uses_jvm(context, workflows) {
+            return findings
+        }
+    }
     let relevant_w: Vec<u64> = Vec.new()
     let relevant_j: Vec<u64> = Vec.new()
     let relevant_s: Vec<u64> = Vec.new()
@@ -365,7 +428,7 @@ pub fn collect_jvm_cds_opportunity_repository(
                     if runtime_all.contains("-xshare:")
                         || runtime_all.contains("-xx:sharedarchivefile")
                         || runtime_all.contains("-xx:archiveclassesatexit")
-                        || runtime_all.contains("-xx:droploadedclasslist")
+                        || runtime_all.contains("-xx:dumploadedclasslist")
                         || runtime_all.contains("appcds")
                     {
                         mut_has_cds = true

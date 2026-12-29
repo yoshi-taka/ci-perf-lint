@@ -1,0 +1,2652 @@
+namespace actions_performance_lint
+
+// Python repository dependency diagnostics: scientific packages, Moto,
+// Pyright, production mypy bundles, and pytest-xdist adoption.
+// These ports keep the TypeScript evidence boundaries and are wired from the
+// repository dispatcher.
+
+fn rpy_has(scan: RepositoryScanContext, relative: str) -> bool {
+    scan.cached_has(relative) || scan.cached_text(relative).is_some()
+}
+
+fn rpy_cached(scan: RepositoryScanContext, relative: str) -> Option<str> {
+    scan.cached_text(relative)
+}
+
+fn rpy_read(scan: RepositoryScanContext, relative: str) -> Option<str> needs { std.sys.Fs } {
+    match scan.cached_text(relative) {
+        .Some(text) => return .Some(text),
+        .None => {}
+    }
+    let text = std.sys.Fs.read_text(scan.resolve(relative)) ?? { return .None }
+    .Some(text)
+}
+
+fn rpy_is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn rpy_is_word(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn rpy_digits(text: str, start: u64) -> Option<(u64, u64)> {
+    let i = start
+    if i >= text.len() || text.byte(i) < 48 || text.byte(i) > 57 {
+        return .None
+    }
+    let value: u64 = 0
+    while i < text.len() && text.byte(i) >= 48 && text.byte(i) <= 57 {
+        value = value * 10 + (text.byte(i) - 48).to_u64()
+        i += 1
+    }
+    .Some((value, i))
+}
+
+// ── Scientific Python dependencies ──────────
+
+struct RpySciPin {
+    file_name: str
+    line: u64
+    spec: str
+    resolved: bool
+}
+
+fn rpy_sci_cmp(a: (u64, u64, u64), b: (u64, u64, u64)) -> Ordering {
+    if a.0 != b.0 {
+        return if a.0 < b.0 { .Less } else { .Greater }
+    }
+    if a.1 != b.1 {
+        return if a.1 < b.1 { .Less } else { .Greater }
+    }
+    if a.2 != b.2 {
+        return if a.2 < b.2 { .Less } else { .Greater }
+    }
+    .Equal
+}
+
+fn rpy_sci_allows_below(spec: str, milestone: (u64, u64, u64)) -> bool {
+    let semi = spec.find(";") ?? spec.len()
+    let cleaned = spec[..semi].trim().clone()
+    if cleaned.len() == 0 {
+        return false
+    }
+    let lower: (u64, u64, u64) = (0, 0, 0)
+    let lower_inclusive = true
+    let upper: Option<(u64, u64, u64)> = .None
+    let upper_inclusive = false
+    for raw_token in cleaned.split(",") {
+        let token = raw_token.trim().clone()
+        if token.len() == 0 {
+            return false
+        }
+        let op = ""
+        let mut_i: u64 = 0
+        for candidate in ["^", "~=", "~", "==", ">=", "<=", ">", "<", "="] {
+            if token.starts_with(candidate) {
+                op = candidate.clone()
+                mut_i = candidate.len()
+                break
+            }
+        }
+        while mut_i < token.len() && rpy_is_ws(token.byte(mut_i)) {
+            mut_i += 1
+        }
+        let major_opt = rpy_digits(token, mut_i)
+        let .Some((major, after_major)) = major_opt else { return false }
+        mut_i = after_major
+        let minor: u64 = 0
+        let patch: u64 = 0
+        let has_minor = false
+        let has_patch = false
+        let wildcard = false
+        if mut_i < token.len() && token.byte(mut_i) == 46 {
+            if mut_i + 1 < token.len() && token.byte(mut_i + 1) == 42 {
+                wildcard = true
+                mut_i += 2
+            } else {
+                let minor_opt = rpy_digits(token, mut_i + 1)
+                let .Some((value, after)) = minor_opt else { return false }
+                minor = value
+                has_minor = true
+                mut_i = after
+            }
+        }
+        if mut_i < token.len() && token.byte(mut_i) == 46 {
+            if mut_i + 1 < token.len() && token.byte(mut_i + 1) == 42 {
+                wildcard = true
+                mut_i += 2
+            } else {
+                let patch_opt = rpy_digits(token, mut_i + 1)
+                let .Some((value, after)) = patch_opt else { return false }
+                patch = value
+                has_patch = true
+                mut_i = after
+            }
+        }
+        if mut_i < token.len() && token.byte(mut_i) == 46 {
+            if mut_i + 1 < token.len() && token.byte(mut_i + 1) == 42 {
+                wildcard = true
+                mut_i += 2
+            } else {
+                return false
+            }
+        }
+        if mut_i < token.len() {
+            return false
+        }
+        let version = (major, minor, patch)
+        let token_lower: Option<(u64, u64, u64)> = .None
+        let token_upper: Option<(u64, u64, u64)> = .None
+        let token_lower_inc = true
+        let token_upper_inc = false
+        let wants_default_op = op.len() == 0 || op == "=" || op == "=="
+        if op == ">" || op == ">=" {
+            if wildcard {
+                return false
+            }
+            token_lower = .Some(version)
+            if op == ">" {
+                token_lower_inc = false
+            }
+        } else if op == "<" || op == "<=" {
+            if wildcard {
+                return false
+            }
+            token_upper = .Some(version)
+            if op == "<=" {
+                token_upper_inc = true
+            }
+        } else {
+            token_lower = .Some(version)
+            if wildcard {
+                let up: (u64, u64, u64) = if has_minor {
+                    (major, minor + 1, 0)
+                } else {
+                    (major + 1, 0, 0)
+                }
+                token_upper = .Some(up)
+            } else if op == "^" {
+                let up: (u64, u64, u64) = if major > 0 {
+                    (major + 1, 0, 0)
+                } else {
+                    (major, minor + 1, 0)
+                }
+                token_upper = .Some(up)
+            } else if op == "~" || op == "~=" {
+                let up: (u64, u64, u64) = if !has_minor || (op == "~=" && !has_patch) {
+                    (major + 1, 0, 0)
+                } else {
+                    (major, minor + 1, 0)
+                }
+                token_upper = .Some(up)
+            } else if wants_default_op {
+                token_upper = .Some(version)
+                token_upper_inc = true
+            } else {
+                return false
+            }
+        }
+        match token_lower {
+            .Some(tl) => {
+                let order = rpy_sci_cmp(tl, lower)
+                if order == .Greater {
+                    lower = tl
+                    lower_inclusive = token_lower_inc
+                } else if order == .Equal {
+                    lower_inclusive = lower_inclusive && token_lower_inc
+                }
+            }
+            .None => {}
+        }
+        match token_upper {
+            .Some(tu) => match upper {
+                .None => {
+                    upper = .Some(tu)
+                    upper_inclusive = token_upper_inc
+                }
+                .Some(current) => {
+                    let order = rpy_sci_cmp(tu, current)
+                    if order == .Less {
+                        upper = .Some(tu)
+                        upper_inclusive = token_upper_inc
+                    } else if order == .Equal {
+                        upper_inclusive = upper_inclusive && token_upper_inc
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    let range_ok = match upper {
+        .None => true,
+        .Some(up) => {
+            let order = rpy_sci_cmp(lower, up)
+            order == .Less || (order == .Equal && lower_inclusive && upper_inclusive)
+        }
+    }
+    range_ok && rpy_sci_cmp(lower, milestone) == .Less
+}
+
+fn rpy_sci_clean_line(raw: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == 34 {
+            let start = i
+            i += 1
+            let found = false
+            while i < raw.len() {
+                let c = raw.byte(i)
+                if c == 92 && i + 1 < raw.len() {
+                    i += 2
+                    continue
+                }
+                if c == 34 {
+                    i += 1
+                    found = true
+                    break
+                }
+                i += 1
+            }
+            if found {
+                out.push(raw[start..i].clone())
+            } else {
+                out.push(raw[start..].clone())
+                i = raw.len()
+            }
+            continue
+        }
+        if b == 39 {
+            let start = i
+            i += 1
+            let found = false
+            while i < raw.len() {
+                if raw.byte(i) == 39 {
+                    i += 1
+                    found = true
+                    break
+                }
+                i += 1
+            }
+            if found {
+                out.push(raw[start..i].clone())
+            } else {
+                out.push(raw[start..].clone())
+                i = raw.len()
+            }
+            continue
+        }
+        if b == 35 {
+            break
+        }
+        let end = utf8_char_end(raw, i)
+        out.push(raw[i..end].clone())
+        i = end
+    }
+    out.trim().clone()
+}
+
+fn rpy_sci_remove_quoted(line: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == 34 {
+            i += 1
+            while i < line.len() {
+                let c = line.byte(i)
+                if c == 92 && i + 1 < line.len() {
+                    i += 2
+                    continue
+                }
+                if c == 34 {
+                    i += 1
+                    break
+                }
+                i += 1
+            }
+            continue
+        }
+        if b == 39 {
+            i += 1
+            while i < line.len() {
+                if line.byte(i) == 39 {
+                    i += 1
+                    break
+                }
+                i += 1
+            }
+            continue
+        }
+        let end = utf8_char_end(line, i)
+        out.push(line[i..end].clone())
+        i = end
+    }
+    out
+}
+
+fn rpy_sci_name_char(b: u8) -> bool {
+    rpy_is_word(b) || b == 46 || b == 45
+}
+
+fn rpy_sci_req_spec(line: str, package: str) -> Option<str> {
+    let lower = ascii_lower(line)
+    if !lower.starts_with(package) {
+        return .None
+    }
+    let have_rest = false
+    let mut_pos = package.len()
+    if mut_pos < line.len() && rpy_sci_name_char(line.byte(mut_pos)) {
+        return .None
+    }
+    if mut_pos < line.len() && line.byte(mut_pos) == 91 {
+        let close_rel = line[mut_pos + 1..].find("]") ?? line.len()
+        if close_rel > 0 && mut_pos + 1 + close_rel < line.len() {
+            let content = line[mut_pos + 1..mut_pos + 1 + close_rel].clone()
+            let valid = true
+            for i in 0..content.len() {
+                let c = content.byte(i)
+                if !(rpy_is_word(c) || c == 44 || c == 32 || c == 46 || c == 45) {
+                    valid = false
+                }
+            }
+            if valid {
+                mut_pos += close_rel + 2
+            }
+        }
+    }
+    while mut_pos < line.len() && rpy_is_ws(line.byte(mut_pos)) {
+        mut_pos += 1
+    }
+    let _ = have_rest
+    .Some(line[mut_pos..].trim().clone())
+}
+
+fn rpy_sci_key_value_package(line: str, package: str) -> Option<str> {
+    let mut_pos: u64 = 0
+    if mut_pos < line.len() && (line.byte(mut_pos) == 34 || line.byte(mut_pos) == 39) {
+        mut_pos += 1
+    }
+    if !starts_with_at(line, mut_pos, package) {
+        return .None
+    }
+    mut_pos += package.len()
+    if mut_pos < line.len() && (line.byte(mut_pos) == 34 || line.byte(mut_pos) == 39) {
+        mut_pos += 1
+    }
+    while mut_pos < line.len() && rpy_is_ws(line.byte(mut_pos)) {
+        mut_pos += 1
+    }
+    if mut_pos >= line.len() || line.byte(mut_pos) != 61 {
+        return .None
+    }
+    mut_pos += 1
+    while mut_pos < line.len() && rpy_is_ws(line.byte(mut_pos)) {
+        mut_pos += 1
+    }
+    if mut_pos >= line.len() {
+        return .None
+    }
+    let value = line[mut_pos..].trim().clone()
+    if value.len() == 0 {
+        return .None
+    }
+    if value.byte(0) == 34 || value.byte(0) == 39 {
+        let mut_i: u64 = 1
+        while mut_i < value.len() && value.byte(mut_i) != 34 && value.byte(mut_i) != 39 {
+            mut_i += 1
+        }
+        if mut_i < value.len() && mut_i > 1 {
+            return .Some(value[1..mut_i].clone())
+        }
+        return .None
+    }
+    if value.byte(0) == 123 {
+        let close = value.find("}") ?? value.len()
+        let block = value[..close].clone()
+        let mut_pos2: u64 = 0
+        while mut_pos2 < block.len() {
+            let rel = block[mut_pos2..].find("version") ?? block.len()
+            if rel >= block.len() {
+                break
+            }
+            let idx = mut_pos2 + rel
+            let before_ok = idx == 0 || !rpy_is_word(block.byte(idx - 1))
+            let after = idx + 7
+            let after_ok = after >= block.len() || !rpy_is_word(block.byte(after))
+            if before_ok && after_ok {
+                let mut_j = after
+                while mut_j < block.len() && rpy_is_ws(block.byte(mut_j)) {
+                    mut_j += 1
+                }
+                if mut_j < block.len() && block.byte(mut_j) == 61 {
+                    mut_j += 1
+                    while mut_j < block.len() && rpy_is_ws(block.byte(mut_j)) {
+                        mut_j += 1
+                    }
+                    if mut_j < block.len()
+                        && (block.byte(mut_j) == 34 || block.byte(mut_j) == 39)
+                    {
+                        mut_j += 1
+                        let start = mut_j
+                        while mut_j < block.len() && block.byte(mut_j) != 34
+                            && block.byte(mut_j) != 39
+                        {
+                            mut_j += 1
+                        }
+                        if mut_j > start {
+                            return .Some(block[start..mut_j].clone())
+                        }
+                    }
+                }
+            }
+            mut_pos2 = idx + 7
+        }
+    }
+    .None
+}
+
+fn rpy_sci_dependency_table(section: str, file_name: str) -> bool {
+    if file_name == "Pipfile" {
+        return section == "packages" || section == "dev-packages"
+    }
+    if !section.starts_with("tool.poetry") {
+        return false
+    }
+    let rest = section["tool.poetry".len()..].clone()
+    if rest == ".dependencies" || rest == ".dev-dependencies" {
+        return true
+    }
+    if !rest.starts_with(".group.") {
+        return false
+    }
+    let after = rest[".group.".len()..].clone()
+    let dot = after.find(".") ?? return false
+    if dot == 0 {
+        return false
+    }
+    let group = after[..dot].clone()
+    for i in 0..group.len() {
+        let b = group.byte(i)
+        if !(rpy_is_word(b) || b == 45) {
+            return false
+        }
+    }
+    let tail = after[dot..].clone()
+    tail == ".dependencies" || tail == ".dev-dependencies"
+}
+
+fn rpy_sci_array_specs(line: str, package_lower: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < line.len() {
+        let q = line.byte(i)
+        if q == 34 || q == 39 {
+            let quote = q
+            let mut_j = i + 1
+            while mut_j < line.len() && line.byte(mut_j) != quote {
+                mut_j += 1
+            }
+            if mut_j < line.len() {
+                let content = line[i + 1..mut_j].clone()
+                let lower = ascii_lower(content)
+                if lower.starts_with(package_lower) {
+                    let mut_pos = package_lower.len()
+                    let boundary_ok = mut_pos >= content.len()
+                        || !rpy_sci_name_char(content.byte(mut_pos))
+                    if boundary_ok {
+                        if mut_pos < content.len() && content.byte(mut_pos) == 91 {
+                            let close_rel = content[mut_pos + 1..].find("]") ?? content.len()
+                            if close_rel > 0 && mut_pos + 1 + close_rel < content.len() {
+                                let extras = content[mut_pos + 1..mut_pos + 1 + close_rel].clone()
+                                let valid = true
+                                for k in 0..extras.len() {
+                                    let c = extras.byte(k)
+                                    if !(rpy_is_word(c) || c == 44 || c == 32 || c == 46
+                                        || c == 45)
+                                    {
+                                        valid = false
+                                    }
+                                }
+                                if valid {
+                                    mut_pos += close_rel + 2
+                                }
+                            }
+                        }
+                        while mut_pos < content.len()
+                            && rpy_is_ws(content.byte(mut_pos))
+                        {
+                            mut_pos += 1
+                        }
+                        out.push(content[mut_pos..].trim().clone())
+                    }
+                }
+                i = mut_j + 1
+                continue
+            }
+            break
+        }
+        i += 1
+    }
+    out
+}
+
+fn rpy_sci_is_install_assign(line: str) -> bool {
+    if !line.starts_with("install_requires") {
+        return false
+    }
+    let mut_i: u64 = "install_requires".len()
+    while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    mut_i < line.len() && line.byte(mut_i) == 61
+}
+
+fn rpy_sci_strip_install_prefix(line: str) -> str {
+    if !line.starts_with("install_requires") {
+        return line.clone()
+    }
+    let mut_i: u64 = "install_requires".len()
+    while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i >= line.len() || line.byte(mut_i) != 61 {
+        return line.clone()
+    }
+    mut_i += 1
+    line[mut_i..].trim().clone()
+}
+
+fn rpy_sci_header_section(line: str) -> Option<str> {
+    if !line.starts_with("[") {
+        return .None
+    }
+    let close_rel = line[1..].find("]") ?? line.len()
+    if close_rel == 0 || 1 + close_rel >= line.len() {
+        return .None
+    }
+    .Some(line[1..1 + close_rel].clone())
+}
+
+fn rpy_sci_is_numeric_version(spec: str) -> bool {
+    let parts = spec.split(".")
+    if parts.len() < 1 || parts.len() > 3 {
+        return false
+    }
+    for part in parts {
+        if part.len() == 0 {
+            return false
+        }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if b < 48 || b > 57 {
+                return false
+            }
+        }
+    }
+    true
+}
+
+fn rpy_sci_lock_pins(text: str, package: str) -> Vec<(str, u64)> {
+    let pins: Vec<(str, u64)> = Vec.new()
+    let mut_in_package = false
+    let mut_name = ""
+    let mut_version = ""
+    let mut_version_line: u64 = 0
+    let line_no: u64 = 0
+    for raw in text.split("\n") {
+        line_no += 1
+        let trimmed = raw.replace("\r", "").trim().clone()
+        if trimmed.starts_with("[") {
+            if mut_name == package {
+                pins.push((mut_version.clone(), mut_version_line))
+            }
+            mut_name = ""
+            mut_version = ""
+            mut_version_line = 0
+            mut_in_package = rpy_is_package_header(trimmed)
+            continue
+        }
+        if !mut_in_package {
+            continue
+        }
+        match rpy_toml_quoted_field(trimmed, "name") {
+            .Some(value) => { mut_name = value }
+            .None => {}
+        }
+        match rpy_toml_quoted_field(trimmed, "version") {
+            .Some(value) => {
+                mut_version = value
+                mut_version_line = line_no
+            }
+            .None => {}
+        }
+    }
+    if mut_name == package {
+        pins.push((mut_version.clone(), mut_version_line))
+    }
+    pins
+}
+
+fn rpy_sci_declaration_pin(
+    file_name: str,
+    text: str,
+    package: str,
+    milestone: (u64, u64, u64),
+) -> Option<RpySciPin> {
+    let package_lower = ascii_lower(package)
+    let section = ""
+    let array_depth: i64 = 0
+    let in_install = false
+    let line_no: u64 = 0
+    for raw_line in text.split("\n") {
+        line_no += 1
+        let line = rpy_sci_clean_line(raw_line)
+        if line.len() == 0 || line.starts_with("#") || line.starts_with(";") {
+            continue
+        }
+        if line.starts_with("[") {
+            match rpy_sci_header_section(line) {
+                .Some(value) => {
+                    section = value
+                    array_depth = 0
+                    in_install = false
+                    continue
+                }
+                .None => {}
+            }
+        }
+        let specs: Vec<str> = Vec.new()
+        if file_name.ends_with(".txt") {
+            match rpy_sci_req_spec(line, package_lower) {
+                .Some(spec) => specs.push(spec),
+                .None => {}
+            }
+        } else if file_name == "setup.cfg" {
+            if raw_line.len() > 0 && !rpy_is_ws(raw_line.byte(0)) {
+                in_install = section == "options" && rpy_sci_is_install_assign(line)
+            }
+            if in_install {
+                let stripped = rpy_sci_strip_install_prefix(line)
+                match rpy_sci_req_spec(stripped, package_lower) {
+                    .Some(spec) => specs.push(spec),
+                    .None => {}
+                }
+            }
+        } else {
+            if rpy_sci_dependency_table(section, file_name) {
+                match rpy_sci_key_value_package(line, package) {
+                    .Some(spec) => specs.push(spec.clone()),
+                    .None => {}
+                }
+            }
+            let in_array_section = (section == "project"
+                && (array_depth > 0 || rpy_is_dependencies_array_start(line)))
+                || section == "project.optional-dependencies"
+                || section == "dependency-groups"
+            if in_array_section {
+                for spec in rpy_sci_array_specs(line, package_lower) {
+                    specs.push(spec.clone())
+                }
+                let structure = rpy_sci_remove_quoted(line)
+                let opens = {
+                    let count: i64 = 0
+                    for i in 0..structure.len() {
+                        if structure.byte(i) == 91 {
+                            count += 1
+                        }
+                    }
+                    count
+                }
+                let closes = {
+                    let count: i64 = 0
+                    for i in 0..structure.len() {
+                        if structure.byte(i) == 93 {
+                            count += 1
+                        }
+                    }
+                    count
+                }
+                array_depth += opens - closes
+            }
+        }
+        for candidate in specs {
+            if rpy_sci_allows_below(candidate, milestone) {
+                return .Some(RpySciPin {
+                    file_name: file_name.clone(),
+                    line: line_no,
+                    spec: candidate.clone(),
+                    resolved: false,
+                })
+            }
+        }
+    }
+    .None
+}
+
+fn rpy_is_dependencies_array_start(line: str) -> bool {
+    let lower = ascii_lower(line)
+    if !lower.starts_with("dependencies") {
+        return false
+    }
+    let mut_i: u64 = "dependencies".len()
+    while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i >= line.len() || line.byte(mut_i) != 61 {
+        return false
+    }
+    mut_i += 1
+    while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    mut_i < line.len() && line.byte(mut_i) == 91
+}
+
+fn rpy_find_scientific_below(
+    scan: RepositoryScanContext,
+    package: str,
+    milestone: (u64, u64, u64),
+) -> Option<RpySciPin> {
+    for file_name in ["uv.lock", "poetry.lock"] {
+        if !rpy_has(scan, file_name) {
+            continue
+        }
+        let .Some(text) = rpy_cached(scan, file_name) else { continue }
+        for pin in rpy_sci_lock_pins(text, package) {
+            if rpy_sci_is_numeric_version(pin.0)
+                && rpy_sci_allows_below(pin.0, milestone)
+            {
+                return .Some(RpySciPin {
+                    file_name: file_name.clone(),
+                    line: pin.1,
+                    spec: pin.0.clone(),
+                    resolved: true,
+                })
+            }
+        }
+    }
+    for file_name in [
+        "pyproject.toml",
+        "requirements.txt",
+        "requirements-dev.txt",
+        "requirements-test.txt",
+        "dev-requirements.txt",
+        "setup.cfg",
+        "Pipfile",
+    ] {
+        if !rpy_has(scan, file_name) {
+            continue
+        }
+        let .Some(text) = rpy_cached(scan, file_name) else { continue }
+        match rpy_sci_declaration_pin(file_name, text, package, milestone) {
+            .Some(pin) => return .Some(pin),
+            .None => {}
+        }
+    }
+    .None
+}
+
+struct RpySciAdvice {
+    why: str,
+    suggestion: str,
+    measurement_hint: str,
+    ai_handoff: str,
+}
+
+priv fn rpy_sci_build_finding(
+    context: RuleContext,
+    rule_id: str,
+    pin: RpySciPin,
+    message: str,
+    advice: RpySciAdvice,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let meta = RuleMeta.new(
+        rule_id,
+        .Warning,
+        .High,
+        "docs/rules/${rule_id}.md",
+    )
+    let diagnostic = rd_build_diagnostic(
+        context,
+        meta,
+        pin.file_name,
+        message,
+        advice.why,
+        advice.suggestion,
+        advice.measurement_hint,
+        advice.ai_handoff,
+        45,
+        .None,
+        .None,
+    )
+    diagnostic.location.line = pin.line
+    diagnostic.location.column = 1
+    findings.push(diagnostic)
+    findings
+}
+
+pub fn collect_prefer_numpy_2_5(context: RuleContext) -> Vec<Diagnostic> {
+    let .Some(scan) = context.scan_context else { return Vec.new() }
+    let .Some(pin) = rpy_find_scientific_below(scan, "numpy", (2, 5, 0)) else {
+        return Vec.new()
+    }
+    let message = if pin.resolved {
+        "${pin.file_name} resolves numpy ${pin.spec}, below NumPy 2.5.".clone()
+    } else {
+        "${pin.file_name} allows numpy versions below 2.5 (${pin.spec}); raise the minimum version.".clone()
+    }
+    rpy_sci_build_finding(
+        context,
+        "prefer-numpy-2-5",
+        pin,
+        message,
+        RpySciAdvice {
+            why: "NumPy 2.5 adds faster reductions on small/medium contiguous arrays and batched searchsorted, relevant to numerical tests and fixture processing. Earlier 2.x releases improve sorting, strings, unique, scalar calculations and ndindex. Gains depend on operations, dtypes, array layout, hardware and build; this is not a measurement of total CI savings.",
+            suggestion: "Require numpy >=2.5 and Python >=3.12, update old resolutions and compatible downstream packages, and check numerical, dtype and copy semantics. Keep intentional old-version compatibility coverage.",
+            measurement_hint: "Compare fixture construction, numerical test duration, peak memory, installation and total CI time. Verify numerical tolerances, dtypes and required ordering without weakening assertions. Keep BLAS threads and test-worker counts comparable.",
+            ai_handoff: "Update ${pin.file_name}:${pin.line} to numpy >=2.5 and regenerate the existing lockfile. Use Python >=3.12 and check pandas/SciPy and other compiled dependencies for compatible wheels; rebuild local extensions for the NumPy 2 ABI when migrating from 1.x. Use Ruff NPY201 for supported API migrations, then review removed APIs, scalar type promotion/precision, Windows default integer width, copy=False behavior and unstable sort ordering. Preserve compatibility jobs and test intent; do not relax assertions merely to pass. Measure fixture setup, execution, memory and installation with comparable BLAS/test parallelism. Do not replace NumPy with JAX, CuPy or PyTorch solely because of its version: require workload and execution-environment evidence, including JIT warmup and device-transfer costs.".clone(),
+        },
+    )
+}
+
+pub fn collect_prefer_polars_2_1(context: RuleContext) -> Vec<Diagnostic> {
+    let .Some(scan) = context.scan_context else { return Vec.new() }
+    let .Some(pin) = rpy_find_scientific_below(scan, "polars", (2, 1, 0)) else {
+        return Vec.new()
+    }
+    let message = if pin.resolved {
+        "${pin.file_name} resolves polars ${pin.spec}, below Polars 2.1.".clone()
+    } else {
+        "${pin.file_name} allows polars versions below 2.1 (${pin.spec}); raise the minimum version.".clone()
+    }
+    rpy_sci_build_finding(
+        context,
+        "prefer-polars-2-1",
+        pin,
+        message,
+        RpySciAdvice {
+            why: "Polars 2.0 defaults lazy collection to the streaming engine and adds query optimizations and initial spill-to-disk support. 2.1 adds streaming out-of-core groupby, better spill-memory budgeting and lower-memory dataframe construction. Eager operations remain in-memory, and neither every query nor every CI test benefits.",
+            suggestion: "Require polars >=2.1 and Python >=3.11, update old resolutions, and review dtype, row-order and I/O behavior changes.",
+            measurement_hint: "Compare fixture construction, lazy query/test duration, peak memory and spill I/O on representative CI data. Verify values and explicit ordering without assuming every operation can spill.",
+            ai_handoff: "Update ${pin.file_name}:${pin.line} to polars >=2.1, use Python >=3.11 and regenerate the existing lockfile. Follow the version migration guides, preserving compatibility jobs and test intent. Review stricter dtypes, null handling, and lazy joins/groupby/unpivot row ordering; sort explicitly or use supported maintain_order options where required. Eager operations do not automatically become streaming. Check buffer seek(0) on I/O round trips. Measure fixture construction, execution, memory and spill I/O without weakening assertions.".clone(),
+        },
+    )
+}
+
+pub fn collect_prefer_scipy_1_18(context: RuleContext) -> Vec<Diagnostic> {
+    let .Some(scan) = context.scan_context else { return Vec.new() }
+    let .Some(pin) = rpy_find_scientific_below(scan, "scipy", (1, 18, 0)) else {
+        return Vec.new()
+    }
+    let message = if pin.resolved {
+        "${pin.file_name} resolves scipy ${pin.spec}, below SciPy 1.18.".clone()
+    } else {
+        "${pin.file_name} allows scipy versions below 1.18 (${pin.spec}); raise the minimum version.".clone()
+    }
+    rpy_sci_build_finding(
+        context,
+        "prefer-scipy-1-18",
+        pin,
+        message,
+        RpySciAdvice {
+            why: "SciPy 1.18 moves batching loops for QR, eigenvalue, least-squares and SVD routines into compiled code, improves other linear algebra operations and reduces cached FFT plan memory. Earlier milestones improve sparse solves, statistics, imports and batched operations. Benefits depend on the functions, inputs and BLAS/LAPACK backend; a version alone does not prove slow tests or total CI savings.",
+            suggestion: "Require scipy >=1.18, Python >=3.12 and NumPy >=2.0, update compatible dependencies and regenerate the lockfile. Review removed APIs, result shapes/dtypes and numerical behavior while preserving intentional compatibility coverage.",
+            measurement_hint: "Compare imports, fixture setup, numerical test duration, peak memory, installation and total CI time with comparable hardware, BLAS backend/thread counts and test workers. Validate residuals, convergence and dtypes with justified rtol/atol; do not widen tolerances merely to pass.",
+            ai_handoff: "Prepare a dependency update for ${pin.file_name}:${pin.line} to scipy >=1.18, Python >=3.12 and NumPy >=2.0, then regenerate the existing lockfile and verify compatible wheels/downstream packages. Keep intentional older-version compatibility jobs. Resolve deprecations and removed APIs, and review batched shapes, sparse array versus matrix semantics, result dtypes and RNG behavior. NumPy 1-to-2 migration also needs ABI and scalar type-promotion checks. Numerical results may change with algorithm, BLAS/LAPACK, CPU or threading changes: compare known solutions, residuals, convergence and high-precision references where appropriate. Distinguish rounding differences, accuracy fixes, intentional behavior changes and regressions; do not weaken assertions or widen rtol/atol merely to pass. Measure imports, setup, execution and memory under comparable conditions. New APIs such as vectorized optimization need explicit code changes; do not assume upgrading enables them.".clone(),
+        },
+    )
+}
+
+pub fn collect_prefer_pandas_v2_or_polars(context: RuleContext) -> Vec<Diagnostic> {
+    let .Some(scan) = context.scan_context else { return Vec.new() }
+    let .Some(pin) = rpy_find_scientific_below(scan, "pandas", (2, 0, 0)) else {
+        return Vec.new()
+    }
+    let message = if pin.resolved {
+        "${pin.file_name} resolves pandas ${pin.spec}, below pandas 2.".clone()
+    } else {
+        "${pin.file_name} allows pandas versions below 2 (${pin.spec}); raise the minimum version.".clone()
+    }
+    rpy_sci_build_finding(
+        context,
+        "prefer-pandas-v2-or-polars",
+        pin,
+        message,
+        RpySciAdvice {
+            why: "Legacy pandas 0.x/1.x misses faster equality assertions introduced in 2.2, default Copy-on-Write and string dtype in 3.0, and groupby, Arrow, concat/merge and rolling improvements in 3.1. Polars 2.1 is an alternative with parallel lazy execution and improved streaming memory management. Benefits depend on the workload, not just the version.",
+            suggestion: "Require pandas >=3.1 and update old resolutions, or migrate suitable dataframe processing to Polars >=2.1. Both require Python >=3.11. Preserve dtype, index, missing-value, ordering, and mutation semantics, and retain intentional old-version compatibility coverage.",
+            measurement_hint: "Compare fixture setup, equality assertions, data-processing tests, peak memory, installation, and total CI time. Verify equivalent results without weakening assertions; Arrow-backed pandas strings require PyArrow.",
+            ai_handoff: "Review ${pin.file_name}:${pin.line}; choose pandas >=3.1 or Polars >=2.1 and regenerate the existing lockfile. Update Python to >=3.11 and check NumPy and downstream dependencies. Keep deliberate pandas 0/1 compatibility jobs. For pandas, use 2.3 as a migration checkpoint if useful, resolve deprecations, replace chained assignment with .loc, and review Copy-on-Write, string dtype and read-only arrays. For Polars, rewrite APIs explicitly and check null/index semantics, lazy execution and row ordering. Preserve test intent and assertions; measure setup, test execution and memory separately.".clone(),
+        },
+    )
+}
+
+pub fn collect_prefer_pandas_3_1(context: RuleContext) -> Vec<Diagnostic> {
+    let .Some(scan) = context.scan_context else { return Vec.new() }
+    if rpy_find_scientific_below(scan, "pandas", (2, 0, 0)).is_some() {
+        return Vec.new()
+    }
+    let .Some(pin) = rpy_find_scientific_below(scan, "pandas", (3, 1, 0)) else {
+        return Vec.new()
+    }
+    let message = if pin.resolved {
+        "${pin.file_name} resolves pandas ${pin.spec}, below pandas 3.1.".clone()
+    } else {
+        "${pin.file_name} allows pandas versions below 3.1 (${pin.spec}); raise the minimum version.".clone()
+    }
+    rpy_sci_build_finding(
+        context,
+        "prefer-pandas-3-1",
+        pin,
+        message,
+        RpySciAdvice {
+            why: "pandas 3.0 makes Copy-on-Write and dedicated string dtype the default; 3.1 improves sorted-key groupby, Arrow reductions/casts, dtype access, concat/merge and rolling. pandas 2.2 also accelerated dataframe/series equality assertions. Actual test and memory gains depend on operations and configuration.",
+            suggestion: "Require pandas >=3.1 and Python >=3.11, update resolved versions, and migrate removed APIs, chained assignments, copy/view assumptions and string dtype expectations.",
+            measurement_hint: "Compare fixture setup, dataframe assertions, processing test duration and peak memory before and after upgrading; verify equivalent values and intentional dtype/mutation behavior.",
+            ai_handoff: "Update ${pin.file_name}:${pin.line} to pandas >=3.1 and regenerate the existing lockfile. Use Python >=3.11 and compatible NumPy/downstream packages. When migrating from 2.x, resolve warnings on 2.3 and test Copy-on-Write and new string dtype before upgrading. Replace chained assignment with .loc, review read-only arrays and removed APIs, and update tests only for intentional semantic changes. Preserve compatibility jobs and do not weaken assertions. Measure test setup, execution and memory.".clone(),
+        },
+    )
+}
+
+// ── Moto repository pins ────────────────────
+
+fn rpy_is_package_header(line: str) -> bool {
+    if !line.starts_with("[[package]]") {
+        return false
+    }
+    let mut_i: u64 = "[[package]]".len()
+    while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    mut_i >= line.len() || line.byte(mut_i) == 35
+}
+
+fn rpy_toml_quoted_field(line: str, key: str) -> Option<str> {
+    if !line.starts_with(key) {
+        return .None
+    }
+    let mut_i: u64 = key.len()
+    while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i >= line.len() || line.byte(mut_i) != 61 {
+        return .None
+    }
+    mut_i += 1
+    while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i >= line.len() || (line.byte(mut_i) != 34 && line.byte(mut_i) != 39) {
+        return .None
+    }
+    mut_i += 1
+    let start = mut_i
+    while mut_i < line.len() && line.byte(mut_i) != 34 && line.byte(mut_i) != 39 {
+        mut_i += 1
+    }
+    if mut_i <= start || mut_i >= line.len() {
+        return .None
+    }
+    let value = line[start..mut_i].clone()
+    mut_i += 1
+    while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i < line.len() && line.byte(mut_i) != 35 {
+        return .None
+    }
+    .Some(value)
+}
+
+fn rpy_moto_version_below_5121(version: str) -> bool {
+    let parts = version.split(".")
+    if parts.len() != 3 {
+        return false
+    }
+    let major = std.num.parse_u64(parts[0].clone()) ?? { return false }
+    let minor = std.num.parse_u64(parts[1].clone()) ?? { return false }
+    let patch = std.num.parse_u64(parts[2].clone()) ?? { return false }
+    rpy_sci_cmp((major, minor, patch), (5, 1, 21)) == .Less
+}
+
+fn rpy_moto_lock_pins(text: str) -> Vec<(str, u64)> {
+    let pins: Vec<(str, u64)> = Vec.new()
+    let mut_name = ""
+    let mut_version = ""
+    let mut_version_line: u64 = 0
+    let line_no: u64 = 0
+    for raw in text.split("\n") {
+        line_no += 1
+        let line = raw.replace("\r", "").trim().clone()
+        if line.starts_with("[") {
+            if mut_name == "moto" && mut_version.len() > 0 {
+                pins.push((mut_version.clone(), mut_version_line))
+            }
+            mut_name = ""
+            mut_version = ""
+            mut_version_line = 0
+            if !rpy_is_package_header(line) {
+                continue
+            }
+            continue
+        }
+        match rpy_toml_quoted_field(line, "name") {
+            .Some(value) => { mut_name = value }
+            .None => {}
+        }
+        match rpy_toml_quoted_field(line, "version") {
+            .Some(value) => {
+                mut_version = value
+                mut_version_line = line_no
+            }
+            .None => {}
+        }
+    }
+    if mut_name == "moto" && mut_version.len() > 0 {
+        pins.push((mut_version, mut_version_line))
+    }
+    pins
+}
+
+fn rpy_moto_requirement_version(line: str) -> Option<(str, u64)> {
+    let trimmed = line.trim().clone()
+    let lower = ascii_lower(trimmed)
+    if trimmed.len() < 4 || !lower.starts_with("moto") {
+        return .None
+    }
+    let mut_i: u64 = 4
+    if mut_i < trimmed.len() && trimmed.byte(mut_i) == 91 {
+        let close_rel = trimmed[mut_i + 1..].find("]") ?? trimmed.len()
+        if close_rel == 0 || mut_i + 1 + close_rel >= trimmed.len() {
+            return .None
+        }
+        let extras = trimmed[mut_i + 1..mut_i + 1 + close_rel].clone()
+        for k in 0..extras.len() {
+            let c = extras.byte(k)
+            if !(rpy_is_word(c) || c == 44 || c == 32 || c == 46 || c == 45) {
+                return .None
+            }
+        }
+        mut_i += close_rel + 2
+    }
+    while mut_i < trimmed.len() && rpy_is_ws(trimmed.byte(mut_i)) {
+        mut_i += 1
+    }
+    if !starts_with_at(trimmed, mut_i, "==") {
+        return .None
+    }
+    mut_i += 2
+    while mut_i < trimmed.len() && rpy_is_ws(trimmed.byte(mut_i)) {
+        mut_i += 1
+    }
+    let version_start = mut_i
+    let major_opt = rpy_digits(trimmed, mut_i)
+    let .Some((_major, after_major)) = major_opt else { return .None }
+    mut_i = after_major
+    if mut_i >= trimmed.len() || trimmed.byte(mut_i) != 46 {
+        return .None
+    }
+    let minor_opt = rpy_digits(trimmed, mut_i + 1)
+    let .Some((_minor, after_minor)) = minor_opt else { return .None }
+    mut_i = after_minor
+    if mut_i >= trimmed.len() || trimmed.byte(mut_i) != 46 {
+        return .None
+    }
+    let patch_opt = rpy_digits(trimmed, mut_i + 1)
+    let .Some((_patch, after_patch)) = patch_opt else { return .None }
+    mut_i = after_patch
+    let version = trimmed[version_start..mut_i].clone()
+    while mut_i < trimmed.len() && rpy_is_ws(trimmed.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i < trimmed.len() && trimmed.byte(mut_i) == 59 {
+        // Semicolon environment marker: consume until optional comment.
+        while mut_i < trimmed.len() && trimmed.byte(mut_i) != 35 {
+            mut_i += 1
+        }
+    }
+    if mut_i < trimmed.len() && trimmed.byte(mut_i) == 35 {
+        // trailing comment
+    } else if mut_i < trimmed.len() {
+        return .None
+    }
+    .Some((version, 0))
+}
+
+pub fn collect_prefer_moto_5_1_21(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let .Some(scan) = context.scan_context else { return findings }
+    let meta = RuleMeta.new(
+        "prefer-moto-5-1-21",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-moto-5-1-21.md",
+    )
+    let why = "Moto 5.1.21 includes a DynamoDB Query deepcopy optimization while preserving result isolation; the author's local benchmarks report 57.2 to 15.7 ms/query and 56.4 to 17.1 ms/query. Earlier releases also improved server startup/reset through lazy service loading (2.2.7), region loading (2.3.0), Lambda image reuse (4.1.8), and URL matching (4.1.13, with a related memory-leak fix in 4.2.3). These are cumulative, workload-specific improvements, not a claim that 5.1.21 speeds up every service or the whole CI suite."
+    let suggestion = "Upgrade Moto to 5.1.21 or a later compatible stable release and update the relevant lockfile or image pin. When crossing major versions, migrate individual mock decorators to mock_aws, remove MotoServer's service argument, and review IAM managed-policy loading and test-state isolation. Preserve test coverage and supported Python versions."
+    let measurement = "Compare server startup, first request, reset time, peak memory, and complete AWS test-suite duration. For DynamoDB-heavy tests, also compare Query latency; verify returned-item isolation and AWS response assertions remain intact."
+    for file_name in ["uv.lock", "poetry.lock"] {
+        if !rpy_has(scan, file_name) {
+            continue
+        }
+        let .Some(text) = rpy_cached(scan, file_name) else { return findings }
+        let pins = rpy_moto_lock_pins(text)
+        if pins.len() == 0 {
+            return findings
+        }
+        let all_below = true
+        for pin in pins.clone() {
+            if !rpy_moto_version_below_5121(pin.0) {
+                all_below = false
+            }
+        }
+        if all_below {
+            let pin = pins[0].clone()
+            let diagnostic = rd_build_diagnostic(
+                context,
+                meta,
+                file_name,
+                "${file_name} pins Moto ${pin.0}, below the Moto 5.1.21 performance milestone.".clone(),
+                why,
+                suggestion,
+                measurement,
+                "Review ${file_name}:${pin.1} and upgrade Moto ${pin.0} to 5.1.21 or later. Update the dependency declaration and regenerate the lockfile with the existing package manager. Review mock_aws, server arguments, IAM policy loading, supported Python versions, and test-state isolation without weakening assertions.".clone(),
+                50,
+                .None,
+                .None,
+            )
+            diagnostic.location.line = pin.1
+            diagnostic.location.column = 1
+            findings.push(diagnostic.clone())
+        }
+        return findings
+    }
+    for file_name in ["requirements.txt", "requirements-dev.txt", "dev-requirements.txt"] {
+        if !rpy_has(scan, file_name) {
+            continue
+        }
+        let .Some(text) = rpy_cached(scan, file_name) else { continue }
+        let line_no: u64 = 0
+        for raw in text.split("\n") {
+            line_no += 1
+            match rpy_moto_requirement_version(raw) {
+                .Some(pair) => {
+                    let version = pair.0
+                    if !rpy_moto_version_below_5121(version) {
+                        continue
+                    }
+                    let diagnostic = rd_build_diagnostic(
+                        context,
+                        meta,
+                        file_name,
+                        "${file_name} pins Moto $version, below the Moto 5.1.21 performance milestone.".clone(),
+                        why,
+                        suggestion,
+                        measurement,
+                        "Review ${file_name}:$line_no and upgrade Moto $version to 5.1.21 or later. Update the dependency declaration and regenerate the lockfile with the existing package manager. Review mock_aws, server arguments, IAM policy loading, supported Python versions, and test-state isolation without weakening assertions.".clone(),
+                        50,
+                        .None,
+                        .None,
+                    )
+                    diagnostic.location.line = line_no
+                    diagnostic.location.column = 1
+                    findings.push(diagnostic)
+                    return findings
+                }
+                .None => {}
+            }
+        }
+    }
+    findings
+}
+
+// ── Mypy in production bundles ──────────────
+
+fn rpy_mypy_word_col(line: str) -> Option<u64> {
+    let pos: u64 = 0
+    while pos + 4 <= line.len() {
+        let rel = line[pos..].find("mypy") ?? line.len()
+        if rel >= line.len() || pos + rel + 4 > line.len() {
+            return .None
+        }
+        let idx = pos + rel
+        let before_ok = idx == 0 || !rpy_is_word(line.byte(idx - 1))
+        let after = idx + 4
+        let after_ok = after >= line.len() || !rpy_is_word(line.byte(after))
+        if before_ok && after_ok {
+            return .Some(idx)
+        }
+        pos = idx + 4
+    }
+    .None
+}
+
+fn rpy_mypy_production_section(section: str) -> bool {
+    section == "project.dependencies"
+        || section == "tool.poetry.dependencies"
+        || section == "tool.poetry.extras"
+        || section.starts_with("tool.poetry.extras.")
+}
+
+fn rpy_mypy_check_pyproject(text: str) -> Option<(u64, u64, str)> {
+    let current_section = ""
+    let in_project_deps = false
+    let line_no: u64 = 0
+    for raw in text.split("\n") {
+        line_no += 1
+        let line = raw.replace("\r", "").clone()
+        let trimmed = line.trim().clone()
+        if trimmed.starts_with("[") && trimmed.ends_with("]") && trimmed.len() > 2 {
+            let close = trimmed.find("]") ?? trimmed.len()
+            if close == trimmed.len() - 1 {
+                current_section = trimmed[1..close].clone()
+                in_project_deps = false
+                continue
+            }
+        }
+        if current_section == "project"
+            && (trimmed.starts_with("dependencies") || trimmed.starts_with("optional-dependencies"))
+        {
+            let mut_i: u64 = if trimmed.starts_with("optional-dependencies") {
+                "optional-dependencies".len()
+            } else {
+                "dependencies".len()
+            }
+            while mut_i < trimmed.len() && rpy_is_ws(trimmed.byte(mut_i)) {
+                mut_i += 1
+            }
+            if mut_i < trimmed.len() && trimmed.byte(mut_i) == 61 {
+                mut_i += 1
+                while mut_i < trimmed.len() && rpy_is_ws(trimmed.byte(mut_i)) {
+                    mut_i += 1
+                }
+                if mut_i < trimmed.len() && trimmed.byte(mut_i) == 91 {
+                    in_project_deps = trimmed.starts_with("dependencies")
+                    if in_project_deps {
+                        match rpy_mypy_word_col(line) {
+                            .Some(col) => return .Some((line_no, col + 1, "project")),
+                            .None => {}
+                        }
+                    }
+                    continue
+                }
+            }
+        }
+        if in_project_deps {
+            if trimmed == "]" {
+                in_project_deps = false
+                continue
+            }
+            match rpy_mypy_word_col(line) {
+                .Some(col) => return .Some((line_no, col + 1, "project")),
+                .None => {}
+            }
+            continue
+        }
+        if rpy_mypy_production_section(current_section) {
+            match rpy_mypy_word_col(line) {
+                .Some(col) => {
+                    return .Some((line_no, col + 1, current_section.clone()))
+                }
+                .None => {}
+            }
+        }
+    }
+    .None
+}
+
+fn rpy_mypy_check_requirements(text: str) -> Option<(u64, u64, str)> {
+    let line_no: u64 = 0
+    for raw in text.split("\n") {
+        line_no += 1
+        let line = raw.replace("\r", "").clone()
+        let trimmed = line.trim().clone()
+        if trimmed.starts_with("#") || trimmed.starts_with("-") {
+            continue
+        }
+        match rpy_mypy_word_col(line) {
+            .Some(col) => return .Some((line_no, col + 1, "")),
+            .None => {}
+        }
+    }
+    .None
+}
+
+fn rpy_mypy_check_setup_py(text: str) -> Option<(u64, u64, str)> {
+    let line_no: u64 = 0
+    for raw in text.split("\n") {
+        line_no += 1
+        let line = raw.replace("\r", "").clone()
+        let lower = ascii_lower(line)
+        let idx = lower.find("install_requires") ?? line.len()
+        if idx < line.len() {
+            let mut_i = idx + "install_requires".len()
+            while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+                mut_i += 1
+            }
+            if mut_i < line.len() && line.byte(mut_i) == 61 {
+                match rpy_mypy_word_col(line) {
+                    .Some(col) => return .Some((line_no, col + 1, "")),
+                    .None => {}
+                }
+            }
+        }
+    }
+    .None
+}
+
+fn rpy_mypy_check_setup_cfg(text: str) -> Option<(u64, u64, str)> {
+    let in_options = false
+    let in_install_requires = false
+    let line_no: u64 = 0
+    for raw in text.split("\n") {
+        line_no += 1
+        let line = raw.replace("\r", "").clone()
+        let trimmed = line.trim().clone()
+        if trimmed == "[options]" {
+            in_options = true
+            in_install_requires = false
+            continue
+        }
+        if trimmed.starts_with("[") {
+            in_options = false
+            in_install_requires = false
+            continue
+        }
+        if in_options && trimmed.starts_with("install_requires") {
+            let boundary_ok = trimmed.len() == "install_requires".len()
+                || !rpy_is_word(trimmed.byte("install_requires".len()))
+            if !boundary_ok {
+                continue
+            }
+            let mut_i: u64 = "install_requires".len()
+            while mut_i < trimmed.len() && rpy_is_ws(trimmed.byte(mut_i)) {
+                mut_i += 1
+            }
+            if mut_i < trimmed.len() && trimmed.byte(mut_i) == 61 {
+                in_install_requires = true
+            } else {
+                in_install_requires = false
+            }
+            match rpy_mypy_word_col(line) {
+                .Some(col) => return .Some((line_no, col + 1, "options")),
+                .None => {}
+            }
+            continue
+        }
+        if in_install_requires && trimmed.len() == 0 {
+            in_install_requires = false
+            continue
+        }
+        if in_install_requires {
+            match rpy_mypy_word_col(line) {
+                .Some(col) => return .Some((line_no, col + 1, "options")),
+                .None => {}
+            }
+        }
+    }
+    .None
+}
+
+fn rpy_mypy_check_pipfile(text: str) -> Option<(u64, u64, str)> {
+    let in_packages = false
+    let line_no: u64 = 0
+    for raw in text.split("\n") {
+        line_no += 1
+        let line = raw.replace("\r", "").clone()
+        let trimmed = line.trim().clone()
+        if trimmed == "[packages]" {
+            in_packages = true
+            continue
+        }
+        if trimmed.starts_with("[") {
+            in_packages = false
+            continue
+        }
+        if in_packages {
+            match rpy_mypy_word_col(line) {
+                .Some(col) => return .Some((line_no, col + 1, "packages")),
+                .None => {}
+            }
+        }
+    }
+    .None
+}
+
+struct RpyCdkMypyAsset {
+    asset_path: str
+    example_file: str
+}
+
+fn rpy_mypy_dist_info(name: str) -> bool {
+    if !name.starts_with("mypy-") || !name.ends_with(".dist-info") {
+        return false
+    }
+    let end = name.len() - ".dist-info".len()
+    if end <= "mypy-".len() {
+        return false
+    }
+    for i in "mypy-".len()..end {
+        let b = name.byte(i)
+        if !(b >= 48 && b <= 57) && b != 46 {
+            return false
+        }
+    }
+    true
+}
+
+fn rpy_mypy_cdk_assets(scan: RepositoryScanContext) -> Vec<RpyCdkMypyAsset> {
+    let results: Vec<RpyCdkMypyAsset> = Vec.new()
+    let .Some(manifest_text) = rpy_cached(scan, "cdk.out/manifest.json") else {
+        return results
+    }
+    let .Some(manifest) = parse_package_json_object_text(manifest_text) else {
+        return results
+    }
+    let artifacts = manifest.get("artifacts") ?? .Null
+    let pairs = match artifacts {
+        .Map(values) => values,
+        _ => return results
+    }
+    let all_paths = scan.cached_paths()
+    for pair in pairs {
+        let artifact = pair.value
+        let is_asset = match artifact.get("type") {
+            .Some(.Str(kind)) => kind == "aws:cdk:asset",
+            _ => false
+        }
+        if !is_asset {
+            continue
+        }
+        let asset_path = match artifact.get("path") {
+            .Some(.Str(value)) => if value.len() > 0 { value.clone() } else { continue },
+            _ => continue
+        }
+        let prefix = "cdk.out/${asset_path}/"
+        let found_index: Option<u64> = .None
+        let pi: u64 = 0
+        while pi < all_paths.len() {
+            if found_index.is_none() {
+                let relative_path = all_paths[pi]
+                if relative_path.starts_with(prefix) {
+                    let seg_start = prefix.len()
+                    let mut_si = prefix.len()
+                    while mut_si <= relative_path.len() {
+                        if mut_si == relative_path.len() || relative_path.byte(mut_si) == 47 {
+                            let segment = relative_path[seg_start..mut_si]
+                            if segment == "mypy" || segment == "mypy_extensions"
+                                || rpy_mypy_dist_info(segment)
+                            {
+                                found_index = .Some(pi)
+                                break
+                            }
+                            seg_start = mut_si + 1
+                        }
+                        mut_si += 1
+                    }
+                }
+            }
+            if found_index.is_some() {
+                break
+            }
+            pi += 1
+        }
+        match found_index {
+            .Some(index) => {
+                results.push(RpyCdkMypyAsset {
+                    asset_path: "cdk.out/${asset_path}",
+                    example_file: all_paths[index].clone(),
+                })
+            }
+            .None => {}
+        }
+    }
+    results
+}
+
+pub fn collect_avoid_mypy_production_bundle(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let .Some(scan) = context.scan_context else { return findings }
+    let meta = RuleMeta.new(
+        "avoid-mypy-production-bundle",
+        .Warning,
+        .High,
+        "docs/rules/avoid-mypy-production-bundle.md",
+    )
+    let hit_file = ""
+    let hit_line: u64 = 0
+    let hit_col: u64 = 0
+    let hit_section = ""
+    let mut_found = false
+    for file_name in ["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "Pipfile"] {
+        if mut_found {
+            break
+        }
+        if !rpy_has(scan, file_name) {
+            continue
+        }
+        let .Some(text) = rpy_cached(scan, file_name) else { continue }
+        let result = if file_name == "pyproject.toml" {
+            rpy_mypy_check_pyproject(text)
+        } else if file_name == "requirements.txt" {
+            rpy_mypy_check_requirements(text)
+        } else if file_name == "setup.py" {
+            rpy_mypy_check_setup_py(text)
+        } else if file_name == "setup.cfg" {
+            rpy_mypy_check_setup_cfg(text)
+        } else {
+            rpy_mypy_check_pipfile(text)
+        }
+        match result {
+            .Some(value) => {
+                hit_file = file_name.clone()
+                hit_line = value.0
+                hit_col = value.1
+                hit_section = value.2
+                mut_found = true
+            }
+            .None => {}
+        }
+    }
+    if mut_found {
+        let message = if hit_section.len() > 0 {
+            "mypy is declared in a production dependency section ($hit_section) in $hit_file.".clone()
+        } else {
+            "mypy is declared in $hit_file, which appears to be a production dependency file.".clone()
+        }
+        let diagnostic = rd_build_diagnostic(
+            context,
+            meta,
+            hit_file,
+            message,
+            "mypy is a type checker and development tool. Including it in production dependencies increases bundle size, installation time, and attack surface without providing runtime value.",
+            "Move mypy to a development dependency group (for example, dev-dependencies, dev-packages, or dependency-groups.dev).",
+            "Compare bundle size or dependency install time before and after moving mypy to dev dependencies.",
+            "Review $hit_file and move mypy from the production dependency section to the appropriate development dependency section. Do not change any other dependencies.".clone(),
+            60,
+            .None,
+            .None,
+        )
+        diagnostic.location.line = hit_line
+        diagnostic.location.column = hit_col
+        findings.push(diagnostic)
+    }
+    let cdk_results = rpy_mypy_cdk_assets(scan)
+    for cdk in cdk_results {
+        let diagnostic = rd_build_diagnostic(
+            context,
+            meta,
+            "cdk.out/manifest.json",
+            "CDK asset at ${cdk.asset_path} contains mypy package files (for example, ${cdk.example_file}).".clone(),
+            "CDK assets are deployed to AWS as-is. Bundling mypy (a development-only type checker) into production assets inflates deployment package size and Lambda cold-start latency.",
+            "Configure CDK bundling to exclude development dependencies, or add mypy to the bundling exclusion list.",
+            "Compare CDK asset size and deployment time before and after excluding mypy from the bundle.",
+            "Review the CDK bundling configuration for the asset containing ${cdk.example_file}. Exclude mypy and other development-only packages from production bundles.".clone(),
+            70,
+            .None,
+            .None,
+        )
+        diagnostic.location.line = 1
+        diagnostic.location.column = 1
+        findings.push(diagnostic)
+    }
+    findings
+}
+
+// ── Pyright milestone pins ──────────────────
+
+fn rpy_pyright_toml_line(raw: str) -> (str, str) {
+    let syntax = ""
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        let c = raw.byte(i)
+        if quote != 0 {
+            if c == 92 && quote == 34 {
+                i += 1
+                if i < raw.len() {
+                    i += 1
+                }
+                continue
+            }
+            if c == quote {
+                quote = 0
+            }
+            i += 1
+            continue
+        }
+        if c == 34 || c == 39 {
+            quote = c
+            i += 1
+            continue
+        }
+        if c == 35 {
+            return (raw[..i].trim().clone(), syntax)
+        }
+        let end = utf8_char_end(raw, i)
+        syntax.push(raw[i..end].clone())
+        i = end
+    }
+    (raw.trim().clone(), syntax)
+}
+
+fn rpy_pyright_version_prefix(text: str, start: u64) -> Option<(str, u64)> {
+    let major_opt = rpy_digits(text, start)
+    let .Some((_major, after_major)) = major_opt else { return .None }
+    let mut_i = after_major
+    if mut_i >= text.len() || text.byte(mut_i) != 46 {
+        return .None
+    }
+    let minor_opt = rpy_digits(text, mut_i + 1)
+    let .Some((_minor, after_minor)) = minor_opt else { return .None }
+    mut_i = after_minor
+    if mut_i >= text.len() || text.byte(mut_i) != 46 {
+        return .None
+    }
+    let patch_opt = rpy_digits(text, mut_i + 1)
+    let .Some((_patch, after_patch)) = patch_opt else { return .None }
+    mut_i = after_patch
+    if starts_with_at(text, mut_i, ".post") {
+        let post_opt = rpy_digits(text, mut_i + 5)
+        let .Some((_post, after_post)) = post_opt else { return .None }
+        mut_i = after_post
+    }
+    .Some((text[start..mut_i].clone(), mut_i))
+}
+
+fn rpy_pyright_version_below(version: str) -> bool {
+    let parsed = rpy_pyright_version_prefix(version, 0)
+    let .Some((prefix, end)) = parsed else { return false }
+    if end != version.len() {
+        return false
+    }
+    let major_opt = rpy_digits(prefix, 0)
+    let .Some((major, after_major)) = major_opt else { return false }
+    if after_major >= prefix.len() || prefix.byte(after_major) != 46 {
+        return false
+    }
+    let minor_opt = rpy_digits(prefix, after_major + 1)
+    let .Some((minor, after_minor)) = minor_opt else { return false }
+    if after_minor >= prefix.len() || prefix.byte(after_minor) != 46 {
+        return false
+    }
+    let patch_opt = rpy_digits(prefix, after_minor + 1)
+    let .Some((patch, _)) = patch_opt else { return false }
+    major < 1 || (major == 1 && (minor < 1 || (minor == 1 && patch < 372)))
+}
+
+fn rpy_pyright_basename(path: str) -> str {
+    let slash = path.rfind("/") ?? path.len()
+    if slash < path.len() {
+        path[slash + 1..].clone()
+    } else {
+        path.clone()
+    }
+}
+
+fn rpy_pyright_candidate_file(path: str) -> bool {
+    let base = rpy_pyright_basename(path)
+    if base == "pyproject.toml" || base == "poetry.lock" || base == "uv.lock" {
+        return true
+    }
+    let req_prefix = base.starts_with("requirements") || base.starts_with("dev-requirements")
+        || base.starts_with("constraints")
+    let req_ext = base.ends_with(".txt") || base.ends_with(".in") || base.ends_with(".lock")
+    if req_prefix && req_ext {
+        let letters = true
+        let prefix_len = if base.starts_with("requirements") {
+            "requirements".len()
+        } else if base.starts_with("dev-requirements") {
+            "dev-requirements".len()
+        } else {
+            "constraints".len()
+        }
+        let stem_end = base.len() - if base.ends_with(".lock") {
+            ".lock".len()
+        } else if base.ends_with(".txt") {
+            ".txt".len()
+        } else {
+            ".in".len()
+        }
+        if stem_end >= prefix_len {
+            for i in prefix_len..stem_end {
+                let b = base.byte(i)
+                if !(rpy_is_word(b) || b == 46 || b == 45) {
+                    letters = false
+                }
+            }
+            if letters {
+                return true
+            }
+        }
+    }
+    let dirs = ["/requirements/", "/req/", "/reqs/"]
+    for dir in dirs {
+        if path.starts_with("${dir[1..]}") || path.contains(dir) {
+            if path.ends_with(".txt") || path.ends_with(".in") || path.ends_with(".lock") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn rpy_pyright_section_is_poetry_deps(section: str) -> bool {
+    if !section.starts_with("tool.poetry") {
+        return false
+    }
+    let rest = section["tool.poetry".len()..].clone()
+    let candidate = if rest.starts_with(".group.") {
+        let after = rest[".group.".len()..].clone()
+        let dot = after.find(".") ?? return false
+        if dot == 0 {
+            return false
+        }
+        after[dot..].clone()
+    } else {
+        rest
+    }
+    candidate == ".dependencies" || candidate == ".dev-dependencies"
+}
+
+fn rpy_pyright_poetry_pin(line: str) -> Option<str> {
+    if !line.starts_with("pyright") {
+        return .None
+    }
+    let mut_i: u64 = 7
+    if mut_i < line.len() && rpy_is_word(line.byte(mut_i)) {
+        return .None
+    }
+    while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i >= line.len() || line.byte(mut_i) != 61 {
+        return .None
+    }
+    mut_i += 1
+    while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i >= line.len() || (line.byte(mut_i) != 34 && line.byte(mut_i) != 39) {
+        return .None
+    }
+    mut_i += 1
+    let parsed = rpy_pyright_version_prefix(line, mut_i)
+    let .Some((version, after)) = parsed else { return .None }
+    mut_i = after
+    if mut_i >= line.len() || (line.byte(mut_i) != 34 && line.byte(mut_i) != 39) {
+        return .None
+    }
+    mut_i += 1
+    while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i < line.len() && line.byte(mut_i) != 35 {
+        return .None
+    }
+    .Some(version)
+}
+
+fn rpy_pyright_key_char(b: u8) -> bool {
+    rpy_is_word(b) || b == 34 || b == 39 || b == 46 || b == 45
+}
+
+fn rpy_pyright_array_start(line: str) -> bool {
+    let mut_i: u64 = 0
+    while mut_i < line.len() && rpy_pyright_key_char(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i == 0 {
+        return false
+    }
+    while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i >= line.len() || line.byte(mut_i) != 61 {
+        return false
+    }
+    mut_i += 1
+    while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    mut_i < line.len() && line.byte(mut_i) == 91
+}
+
+fn rpy_pyright_value_assign(line: str) -> bool {
+    let mut_i: u64 = 0
+    while mut_i < line.len() && rpy_pyright_key_char(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i == 0 {
+        return false
+    }
+    while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i >= line.len() || line.byte(mut_i) != 61 {
+        return false
+    }
+    mut_i += 1
+    mut_i >= line.len() || line.byte(mut_i) != 61
+}
+
+fn rpy_pyright_dependencies_assign(line: str) -> bool {
+    if !line.starts_with("dependencies") {
+        return false
+    }
+    let mut_i: u64 = "dependencies".len()
+    while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    if mut_i >= line.len() || line.byte(mut_i) != 61 {
+        return false
+    }
+    mut_i += 1
+    while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+        mut_i += 1
+    }
+    mut_i < line.len() && line.byte(mut_i) == 91
+}
+
+fn rpy_pyright_extras_ok(extras: str) -> bool {
+    if extras.len() == 0 {
+        return false
+    }
+    for i in 0..extras.len() {
+        let b = extras.byte(i)
+        if !(rpy_is_word(b) || b == 44 || b == 45) {
+            return false
+        }
+    }
+    true
+}
+
+fn rpy_pyright_parse_requirement_prefix(content: str, start: u64) -> Option<(str, u64)> {
+    if !starts_with_at(content, start, "pyright") {
+        return .None
+    }
+    let mut_i = start + 7
+    if mut_i < content.len() && content.byte(mut_i) == 91 {
+        let close_rel = content[mut_i + 1..].find("]") ?? content.len()
+        if close_rel == 0 || mut_i + 1 + close_rel >= content.len() {
+            return .None
+        }
+        let extras = content[mut_i + 1..mut_i + 1 + close_rel].clone()
+        if !rpy_pyright_extras_ok(extras) {
+            return .None
+        }
+        mut_i += close_rel + 2
+    }
+    while mut_i < content.len() && rpy_is_ws(content.byte(mut_i)) {
+        mut_i += 1
+    }
+    if !starts_with_at(content, mut_i, "==") {
+        return .None
+    }
+    mut_i += 2
+    while mut_i < content.len() && rpy_is_ws(content.byte(mut_i)) {
+        mut_i += 1
+    }
+    let parsed = rpy_pyright_version_prefix(content, mut_i)
+    let .Some((version, after)) = parsed else { return .None }
+    .Some((version, after))
+}
+
+fn rpy_pyright_array_pins(line: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < line.len() {
+        let q = line.byte(i)
+        if q == 34 || q == 39 {
+            let quote = q
+            let mut_j = i + 1
+            while mut_j < line.len() && line.byte(mut_j) != quote {
+                mut_j += 1
+            }
+            if mut_j < line.len() {
+                let content = line[i + 1..mut_j].clone()
+                match rpy_pyright_parse_requirement_prefix(content, 0) {
+                    .Some(pair) => {
+                        let version = pair.0
+                        let after = pair.1
+                        let mut_pos = after
+                        while mut_pos < content.len() && rpy_is_ws(content.byte(mut_pos)) {
+                            mut_pos += 1
+                        }
+                        if mut_pos == content.len() {
+                            out.push(version)
+                        } else if content.byte(mut_pos) == 59 {
+                            out.push(version)
+                        }
+                    }
+                    .None => {}
+                }
+                i = mut_j + 1
+                continue
+            }
+            break
+        }
+        i += 1
+    }
+    out
+}
+
+fn rpy_pyright_requirement_pin(line: str) -> Option<str> {
+    let parsed = rpy_pyright_parse_requirement_prefix(line, 0)
+    let .Some((version, after)) = parsed else { return .None }
+    if after >= line.len() {
+        return .Some(version)
+    }
+    let b = line.byte(after)
+    if rpy_is_ws(b) || b == 59 || b == 92 {
+        return .Some(version)
+    }
+    .None
+}
+
+fn rpy_pyright_find_pins(file_name: str, text: str) -> Vec<(str, u64)> {
+    let pins: Vec<(str, u64)> = Vec.new()
+    let base = rpy_pyright_basename(file_name)
+    if base == "uv.lock" || base == "poetry.lock" {
+        let name: Option<str> = .None
+        let version: Option<(str, u64)> = .None
+        let package_record = false
+        let line_no: u64 = 0
+        for raw in text.split("\n") {
+            line_no += 1
+            let line = raw.replace("\r", "").trim().clone()
+            if line.starts_with("[") {
+                if name == .Some("pyright") {
+                    match version {
+                        .Some(v) => pins.push(v),
+                        .None => {}
+                    }
+                }
+                name = .None
+                version = .None
+                package_record = rpy_is_package_header(line)
+            }
+            if !package_record {
+                continue
+            }
+            match rpy_toml_quoted_field(line, "name") {
+                .Some(value) => { name = Option<str>.Some(value) }
+                .None => {}
+            }
+            match rpy_toml_quoted_field(line, "version") {
+                .Some(value) => { version = Option<(str, u64)>.Some((value, line_no)) }
+                .None => {}
+            }
+        }
+        if name == .Some("pyright") {
+            match version {
+                .Some(v) => pins.push(v),
+                .None => {}
+            }
+        }
+        return pins
+    }
+    let section = ""
+    let dependency_array = false
+    let line_no: u64 = 0
+    for raw in text.split("\n") {
+        line_no += 1
+        let (line, syntax) = rpy_pyright_toml_line(raw)
+        if line.starts_with("#") {
+            continue
+        }
+        if base == "pyproject.toml" {
+            if line.starts_with("[") {
+                let close_rel = line[1..].find("]") ?? line.len()
+                if close_rel > 0 && 1 + close_rel < line.len() {
+                    section = line[1..1 + close_rel].clone()
+                    dependency_array = false
+                    continue
+                }
+            }
+            if rpy_pyright_section_is_poetry_deps(section) {
+                match rpy_pyright_poetry_pin(line) {
+                    .Some(version) => pins.push((version, line_no)),
+                    .None => {}
+                }
+                continue
+            }
+            if rpy_pyright_array_start(line) {
+                dependency_array = section == "dependency-groups"
+                    || section == "project.optional-dependencies"
+                    || (section == "project" && rpy_pyright_dependencies_assign(line))
+            } else if rpy_pyright_value_assign(line) {
+                dependency_array = false
+            }
+            if dependency_array {
+                for version in rpy_pyright_array_pins(line) {
+                    pins.push((version.clone(), line_no))
+                }
+            }
+            if syntax.contains("]") {
+                dependency_array = false
+            }
+            continue
+        }
+        match rpy_pyright_requirement_pin(line) {
+            .Some(version) => pins.push((version, line_no)),
+            .None => {}
+        }
+    }
+    pins
+}
+
+pub fn collect_prefer_pyright_performance_milestone(
+    context: RuleContext,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let .Some(scan) = context.scan_context else { return findings }
+    let files: Vec<str> = Vec.new()
+    for path in scan.cached_paths() {
+        if rpy_pyright_candidate_file(path) {
+            files.push(path.clone())
+        }
+    }
+    files.sort()
+    for file_name in files {
+        if !rpy_has(scan, file_name) {
+            continue
+        }
+        let .Some(text) = rpy_read(scan, file_name) else { continue }
+        for pin in rpy_pyright_find_pins(file_name, text) {
+            if !rpy_pyright_version_below(pin.0) {
+                continue
+            }
+            let meta = RuleMeta.new(
+                "prefer-pyright-performance-milestone",
+                .Warning,
+                .High,
+                "docs/rules/prefer-pyright-performance-milestone.md",
+            )
+            let diagnostic = rd_build_diagnostic(
+                context,
+                meta,
+                file_name,
+                "Pyright ${pin.0} is pinned below the 1.1.372 performance milestone.".clone(),
+                "Pyright 1.1.372 optimized internal data structures for V8, with an upstream-reported average 12% improvement in type-analyzer performance. End-to-end CI savings depend on the project.",
+                "Upgrade the Pyright pin to at least 1.1.372, regenerate the relevant lockfile, and review any changed diagnostics.",
+                "Compare Pyright wall-clock time on the same runner and inputs before and after upgrading.",
+                "Review the Pyright ${pin.0} pin in $file_name. Upgrade to at least 1.1.372 and refresh the relevant lockfile. Run the existing type-check command and review diagnostic changes; do not suppress new errors automatically or change checking scope.".clone(),
+                30,
+                .None,
+                .None,
+            )
+            diagnostic.location.line = pin.1
+            diagnostic.location.column = 1
+            findings.push(diagnostic)
+            return findings
+        }
+    }
+    findings
+}
+
+// ── pytest-xdist installed but not used ─────
+
+fn rpy_xx_word_contains_ci(text: str, word: str) -> bool {
+    let lower = ascii_lower(text)
+    let wlen = word.len()
+    let pos: u64 = 0
+    while pos < lower.len() {
+        let rel = lower[pos..].find(word) ?? lower.len()
+        if rel >= lower.len() {
+            return false
+        }
+        let idx = pos + rel
+        let before_ok = idx == 0 || !rpy_is_word(lower.byte(idx - 1))
+        let after = idx + wlen
+        let after_ok = after >= lower.len() || !rpy_is_word(lower.byte(after))
+        if before_ok && after_ok {
+            return true
+        }
+        pos = idx + wlen
+    }
+    false
+}
+
+fn rpy_xx_has_xdist_deps(scan: RepositoryScanContext) -> bool {
+    if rpy_has(scan, "pyproject.toml") {
+        match rpy_cached(scan, "pyproject.toml") {
+            .Some(text) => {
+                if rpy_xx_word_contains_ci(text, "pytest-xdist") {
+                    return true
+                }
+            }
+            .None => {}
+        }
+    }
+    for file_name in ["requirements.txt", "requirements-dev.txt", "requirements-test.txt"] {
+        match rpy_cached(scan, file_name) {
+            .Some(text) => {
+                for raw in text.split("\n") {
+                    let line = raw.replace("\r", "").trim().clone()
+                    if line.starts_with("pytest-xdist") {
+                        if line.len() == "pytest-xdist".len()
+                            || !rpy_is_word(line.byte("pytest-xdist".len()))
+                        {
+                            return true
+                        }
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    for file_name in ["Pipfile.lock", "poetry.lock", "uv.lock"] {
+        match rpy_cached(scan, file_name) {
+            .Some(text) => {
+                if rpy_xx_word_contains_ci(text, "pytest-xdist") {
+                    return true
+                }
+            }
+            .None => {}
+        }
+    }
+    false
+}
+
+fn rpy_xx_has_xdist_flag(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let at_start = i == 0 || rpy_is_ws(text.byte(i - 1))
+        if at_start {
+            if starts_with_at(text, i, "-n") {
+                let after = i + 2
+                if after >= text.len() {
+                    return true
+                }
+                let b = text.byte(after)
+                if rpy_is_ws(b) || (b >= 48 && b <= 57) {
+                    return true
+                }
+                if starts_with_at(text, after, "auto") || starts_with_at(text, after, "logical") {
+                    return true
+                }
+            }
+            if starts_with_at(text, i, "--numprocesses") {
+                let after = i + "--numprocesses".len()
+                if after >= text.len() || rpy_is_ws(text.byte(after)) || text.byte(after) == 61 {
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn rpy_xx_ini_addopts_enables(text: str) -> bool {
+    for raw in text.split("\n") {
+        let line = raw.replace("\r", "").clone()
+        if !line.starts_with("addopts") {
+            continue
+        }
+        let mut_i: u64 = "addopts".len()
+        while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+            mut_i += 1
+        }
+        if mut_i >= line.len() || line.byte(mut_i) != 61 {
+            continue
+        }
+        mut_i += 1
+        while mut_i < line.len() && rpy_is_ws(line.byte(mut_i)) {
+            mut_i += 1
+        }
+        if rpy_xx_has_xdist_flag(line[mut_i..].clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn rpy_xx_toml_addopts_enables(text: str) -> bool {
+    let mut_pos: u64 = 0
+    while mut_pos < text.len() {
+        let rel = text[mut_pos..].find("addopts") ?? text.len()
+        if rel >= text.len() {
+            return false
+        }
+        let idx = mut_pos + rel
+        let mut_i = idx + "addopts".len()
+        while mut_i < text.len() && rpy_is_ws(text.byte(mut_i)) {
+            mut_i += 1
+        }
+        if mut_i < text.len() && text.byte(mut_i) == 61 {
+            mut_i += 1
+            while mut_i < text.len() && rpy_is_ws(text.byte(mut_i)) {
+                mut_i += 1
+            }
+            if mut_i < text.len() && (text.byte(mut_i) == 34 || text.byte(mut_i) == 39) {
+                let quote = text.byte(mut_i)
+                mut_i += 1
+                let start = mut_i
+                while mut_i < text.len() && text.byte(mut_i) != quote {
+                    mut_i += 1
+                }
+                if rpy_xx_has_xdist_flag(text[start..mut_i].clone()) {
+                    return true
+                }
+            }
+        }
+        mut_pos = idx + "addopts".len()
+    }
+    false
+}
+
+fn rpy_xx_config_enables_xdist(scan: RepositoryScanContext) -> bool {
+    for file_name in ["pytest.ini", "setup.cfg", "tox.ini"] {
+        match rpy_cached(scan, file_name) {
+            .Some(text) => {
+                if rpy_xx_ini_addopts_enables(text) {
+                    return true
+                }
+            }
+            .None => {}
+        }
+    }
+    match rpy_cached(scan, "pyproject.toml") {
+        .Some(text) => {
+            if rpy_xx_toml_addopts_enables(text) {
+                return true
+            }
+        }
+        .None => {}
+    }
+    false
+}
+
+fn rpy_xx_suite_looks_large(scan: RepositoryScanContext) -> bool {
+    let paths = scan.cached_paths()
+    for dir in ["tests", "test", "specs"] {
+        let prefix = "${dir}/"
+        let count: u64 = 0
+        let pi: u64 = 0
+        while pi < paths.len() {
+            let path = paths[pi]
+            if path.starts_with(prefix) {
+                let rest = path[prefix.len()..]
+                if !rest.contains("/") && rest.starts_with("test_") && rest.ends_with(".py") {
+                    count += 1
+                    if count >= 30 {
+                        return true
+                    }
+                }
+            }
+            pi += 1
+        }
+    }
+    false
+}
+
+fn rpy_xx_env_assignment(word: str) -> bool {
+    if word.len() == 0 {
+        return false
+    }
+    let first = word.byte(0)
+    if !((first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95) {
+        return false
+    }
+    let mut_i: u64 = 1
+    while mut_i < word.len() {
+        let b = word.byte(mut_i)
+        if b == 61 {
+            return true
+        }
+        if !rpy_is_word(b) {
+            return false
+        }
+        mut_i += 1
+    }
+    false
+}
+
+fn rpy_xx_var_start(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn rpy_xx_expand_env(segment: str, env: Map<str, YamlValue>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < segment.len() {
+        let b = segment.byte(i)
+        if b == 39 {
+            let start = i
+            i += 1
+            while i < segment.len() && segment.byte(i) != 39 {
+                i += 1
+            }
+            if i < segment.len() {
+                i += 1
+            }
+            out.push(segment[start..i].clone())
+            continue
+        }
+        if b == 36 && i + 1 < segment.len() {
+            let next = segment.byte(i + 1)
+            if next == 123 {
+                let name_start = i + 2
+                if name_start < segment.len() && rpy_xx_var_start(segment.byte(name_start)) {
+                    let mut_j = name_start + 1
+                    while mut_j < segment.len() && rpy_is_word(segment.byte(mut_j)) {
+                        mut_j += 1
+                    }
+                    if mut_j < segment.len() && segment.byte(mut_j) == 125 {
+                        let token_end = mut_j + 1
+                        let name = segment[name_start..mut_j].clone()
+                        let replacement: Option<str> = match env.lookup(name.clone()) {
+                            .Some(.Str(value)) => {
+                                if !value.contains("$") && !value.contains("`")
+                                    && !value.contains("\n")
+                                {
+                                    Option<str>.Some(value.clone())
+                                } else {
+                                    Option<str>.None
+                                }
+                            }
+                            _ => Option<str>.None,
+                        };
+                        match replacement {
+                            .Some(value) => out.push(value),
+                            .None => out.push(segment[i..token_end].clone()),
+                        }
+                        i = token_end
+                        continue
+                    }
+                }
+            } else if rpy_xx_var_start(next) {
+                let name_start = i + 1
+                let mut_j = name_start + 1
+                while mut_j < segment.len() && rpy_is_word(segment.byte(mut_j)) {
+                    mut_j += 1
+                }
+                let token_end = mut_j
+                let name = segment[name_start..mut_j].clone()
+                let replacement: Option<str> = match env.lookup(name.clone()) {
+                    .Some(.Str(value)) => {
+                        if !value.contains("$") && !value.contains("`")
+                            && !value.contains("\n")
+                        {
+                            Option<str>.Some(value.clone())
+                        } else {
+                            Option<str>.None
+                        }
+                    }
+                    _ => Option<str>.None,
+                };
+                match replacement {
+                    .Some(value) => out.push(value),
+                    .None => out.push(segment[i..token_end].clone()),
+                }
+                i = token_end
+                continue
+            }
+        }
+        let end = utf8_char_end(segment, i)
+        out.push(segment[i..end].clone())
+        i = end
+    }
+    out
+}
+
+fn rpy_xx_is_python_runner(word: str) -> bool {
+    if word.starts_with("python") {
+        let rest = word["python".len()..].clone()
+        if rest.len() == 0 {
+            return true
+        }
+        // python\d*(?:\.\d+)?
+        let mut_i: u64 = 0
+        while mut_i < rest.len() && rest.byte(mut_i) >= 48 && rest.byte(mut_i) <= 57 {
+            mut_i += 1
+        }
+        if mut_i == rest.len() {
+            return true
+        }
+        if rest.byte(mut_i) == 46 {
+            mut_i += 1
+            let start = mut_i
+            while mut_i < rest.len() && rest.byte(mut_i) >= 48 && rest.byte(mut_i) <= 57 {
+                mut_i += 1
+            }
+            return mut_i > start && mut_i == rest.len()
+        }
+        return false
+    }
+    word == "uv" || word == "poetry" || word == "pdm"
+}
+
+fn rpy_xx_marker_word(arg: str) -> bool {
+    for marker in [
+        "integration", "e2e", "smoke", "db", "database", "migration", "alembic", "django",
+    ] {
+        let pos: u64 = 0
+        while pos < arg.len() {
+            let rel = arg[pos..].find(marker) ?? arg.len()
+            if rel >= arg.len() {
+                break
+            }
+            let idx = pos + rel
+            let before_ok = idx == 0 || !rpy_is_word(arg.byte(idx - 1))
+            let after = idx + marker.len()
+            let after_ok = after >= arg.len() || !rpy_is_word(arg.byte(after))
+            if before_ok && after_ok {
+                return true
+            }
+            pos = idx + marker.len()
+        }
+    }
+    false
+}
+
+fn rpy_xx_source_line(source: str, target_line: u64) -> str {
+    let line_no: u64 = 1
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= source.len() {
+        if i == source.len() || source.byte(i) == 10 {
+            if line_no == target_line {
+                let mut_end = i
+                if mut_end > start && source.byte(mut_end - 1) == 13 {
+                    mut_end -= 1
+                }
+                return source[start..mut_end].clone()
+            }
+            line_no += 1
+            start = i + 1
+        }
+        i += 1
+    }
+    ""
+}
+
+fn rpy_xx_block_offset(workflow: WorkflowDocument, step: WorkflowStep, base_line: u64) -> u64 {
+    let line = rpy_xx_source_line(workflow.source(), base_line)
+    let trimmed = line.trim().clone()
+    let idx = trimmed.rfind("run:") ?? return 0
+    let after = trimmed[idx + 4..].trim().clone()
+    if after.starts_with("|") || after.starts_with(">") {
+        return 1
+    }
+    0
+}
+
+pub fn collect_pytest_xdist_installed_but_not_used_repository(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let .Some(scan) = context.scan_context else { return findings }
+    if !rpy_xx_has_xdist_deps(scan) || rpy_xx_config_enables_xdist(scan) {
+        return findings
+    }
+    if !rpy_xx_suite_looks_large(scan) {
+        return findings
+    }
+    let meta = RuleMeta.new(
+        "pytest-xdist-installed-but-not-used",
+        .Warning,
+        .High,
+        "docs/rules/pytest-xdist-installed-but-not-used.md",
+    )
+    for workflow in workflows {
+        for job in workflow.jobs {
+            for step in job.steps {
+                let run = step.run ?? ""
+                if run.len() == 0 {
+                    continue
+                }
+                let env = workflow_step_env(workflow, job, step)
+                let search_start: u64 = 0
+                for segment in shell_command_segments(run) {
+                    let rel = run[search_start..].find(segment) ?? run.len()
+                    let found = search_start + rel < run.len()
+                    let index = if found { search_start + rel } else { run.len() }
+                    if found {
+                        search_start = index + segment.len()
+                    }
+                    let expanded = rpy_xx_expand_env(segment, env)
+                    let .Some(words) = static_shell_words(expanded) else { continue }
+                    let executable = {
+                        let mut_i: u64 = 0
+                        while mut_i < words.len()
+                            && rpy_xx_env_assignment(words[mut_i])
+                        {
+                            mut_i += 1
+                        }
+                        mut_i
+                    }
+                    let pytest_index = {
+                        let found_idx: u64 = words.len()
+                        let mut_i: u64 = 0
+                        while mut_i < words.len() {
+                            if words[mut_i] == "pytest" {
+                                found_idx = mut_i
+                                break
+                            }
+                            mut_i += 1
+                        }
+                        found_idx
+                    }
+                    if pytest_index >= words.len() || executable >= words.len() {
+                        continue
+                    }
+                    if pytest_index != executable {
+                        let first = words[executable]
+                        if !rpy_xx_is_python_runner(first) {
+                            continue
+                        }
+                        let wanted = if first.starts_with("python") {
+                            "-m"
+                        } else {
+                            "run"
+                        }
+                        let has_wanted = false
+                        let mut_i = executable
+                        while mut_i < pytest_index {
+                            if words[mut_i] == wanted {
+                                has_wanted = true
+                            }
+                            mut_i += 1
+                        }
+                        if !has_wanted {
+                            continue
+                        }
+                    }
+                    let args: Vec<str> = if pytest_index + 1 <= words.len() {
+                        words[pytest_index + 1..].to_vec()
+                    } else {
+                        Vec.new()
+                    };
+                    let joined = {
+                        let out = ""
+                        let ai: u64 = 0
+                        while ai < args.len() {
+                            if ai > 0 {
+                                out.push(" ")
+                            }
+                            out.push(args[ai].clone())
+                            ai += 1
+                        }
+                        out
+                    };
+                    if rpy_xx_has_xdist_flag(joined) {
+                        continue
+                    }
+                    let mut_skip = false
+                    for arg in args.clone() {
+                        if arg == "--pdb" || arg == "--trace" || arg == "--forked" || arg == "-s"
+                            || arg == "--capture=no"
+                        {
+                            mut_skip = true
+                        }
+                    }
+                    if mut_skip {
+                        continue
+                    }
+                    let ai: u64 = 0
+                    while ai < args.len() {
+                        if ai > 0 && args[ai - 1] == "-m"
+                            && rpy_xx_marker_word(args[ai].clone())
+                        {
+                            mut_skip = true
+                        }
+                        ai += 1
+                    }
+                    if mut_skip {
+                        continue
+                    }
+                    let mut_py_count: u64 = 0
+                    for arg in args.clone() {
+                        if arg.ends_with(".py") || arg.contains(".py::") {
+                            mut_py_count += 1
+                        }
+                    }
+                    if mut_py_count == 1 {
+                        continue
+                    }
+                    let base_line = match step.run_node {
+                        .Some(node) => workflow.doc.location(workflow.relative_path, node).line,
+                        .None => 1
+                    }
+                    let line_offset = if found {
+                        line_column_for_index(run, index).0 - 1
+                    } else {
+                        0
+                    }
+                    let block_offset = rpy_xx_block_offset(workflow, step, base_line)
+                    let line = base_line + line_offset + block_offset
+                    let message = "pytest-xdist is installed, but this CI command runs pytest without parallel workers: ${segment}".clone()
+                    let why = "For a large test suite, pytest-xdist can reduce wall-clock time by distributing tests across CPU cores. Since the project already includes pytest-xdist as a dependency, parallel execution was likely intended but not enabled in CI."
+                    let suggestion = "Add -n auto to the pytest command, or configure addopts = -n auto in pytest.ini, setup.cfg, tox.ini, or pyproject.toml."
+                    let measurement = "Compare test job duration with and without -n auto. The speedup depends on CPU count and test isolation compatibility."
+                    let ai_hand = "Review ${workflow.relative_path} and add -n auto to the pytest command. If the test suite has interdependency issues, consider the --dist worksteal scheduler instead of the default load scope.".clone()
+                    let diagnostic = rd_build_diagnostic(
+                        context,
+                        meta,
+                        workflow.relative_path,
+                        message,
+                        why,
+                        suggestion,
+                        measurement,
+                        ai_hand,
+                        60,
+                        .None,
+                        .None,
+                    )
+                    diagnostic.location.line = line
+                    diagnostic.location.column = 1
+                    findings.push(diagnostic)
+                }
+            }
+        }
+    }
+    findings
+}

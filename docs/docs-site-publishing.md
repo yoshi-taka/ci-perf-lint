@@ -18,7 +18,7 @@ page registry. Do not edit `site/dist/` by hand.
 Build the docs site with:
 
 ```sh
-bun run docs:build
+bun run --cwd site build
 ```
 
 This does:
@@ -34,7 +34,6 @@ index and sitemap. Edits update its content, title, summary, and table of conten
 Renamed/deleted rules disappear from the next output; fix any incoming links as
 part of the rename/deletion. Stale pages and assets are not retained.
 
-`bun run docs:sync` remains a compatibility alias for the complete build.
 Running `bun run build` from `site/` uses the same pipeline.
 
 Build output:
@@ -46,7 +45,7 @@ site/dist
 ## Local preview
 
 ```sh
-bun run docs:dev
+bun run --cwd site dev
 ```
 
 This builds once, serves on `http://127.0.0.1:4321`, and watches rule docs, public
@@ -57,7 +56,7 @@ Failed rebuilds report an error and keep serving the previous successful output.
 To serve an existing build without watching:
 
 ```sh
-bun run docs:preview
+bun run --cwd site preview
 ```
 
 Pass `--port <number>` or `--host <address>` to the workspace dev/preview command
@@ -157,13 +156,12 @@ For urgent docs fixes outside a release, explicitly approve a reviewed descendan
 commit and advance `docs-main` to it without force. This is an exception: the
 site will no longer describe exactly the last stable release.
 
-Run `bun run docs:test` for site-only regression tests. It runs from the site
-workspace with `site/bunfig.toml`, skipping the product test preload, so no `fast-check` or other
-package installation is needed. Product tests keep using the root test setup.
+Run `bun run --cwd site test` for site-only regression tests. Product tests
+run with `blood test` at the repository root.
 
 ## OG image prototype
 
-Run `bun run --filter ci-perf-lint-site og:prototype` after building the site.
+Run `bun run --cwd site og:prototype` after building the site.
 It writes three review images to `site/dist/og-prototype/`: `home.png`,
 `missing-concurrency.png`, and `long-rule.png`. These are prototypes, not
 production OG metadata; the next site build clears them.

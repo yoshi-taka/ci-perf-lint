@@ -116,7 +116,7 @@ fn has_outputs_cache_hit_false(condition: str) -> bool {
 
 fn normalize_condition(text: str) -> str {
     let t = text.trim()
-    if t.starts_with("${{") {
+    if t.starts_with("$${{") {
         t = t[3..].trim()
     }
     if t.ends_with("}}") {

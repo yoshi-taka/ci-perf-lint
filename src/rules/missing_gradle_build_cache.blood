@@ -103,7 +103,7 @@ pub fn check_missing_gradle_build_cache(
     workflow: WorkflowDocument,
     context: RuleContext,
 ) -> Vec<Diagnostic> {
-    if !context.frameworks.uses_gradle {
+    if !rd_context_uses_gradle_for_rule(context, workflow) {
         return Vec.new()
     }
     let findings = Vec.new()

@@ -751,6 +751,12 @@ test "package dependency milestones for azurite, msw, nock, and moto" {
         "package.json",
         "{\n  \"devDependencies\": {\n    \"azurite\": \"^3.35.0\"\n  }\n}",
     )
+    ctx.scan_context = .Some(az.clone())
+    assert collect_prefer_azurite_3_36(ctx).is_empty()
+    let _ = az.text_cache.insert(
+        "package.json",
+        "{\n  \"devDependencies\": {\n    \"azurite\": \"3.35.0\"\n  }\n}",
+    )
     ctx.scan_context = .Some(az)
     let azf = collect_prefer_azurite_3_36(ctx)
     assert azf.len() == 1
@@ -760,7 +766,7 @@ test "package dependency milestones for azurite, msw, nock, and moto" {
     assert azf[0].location.path == "package.json"
     assert azf[0].location.line == 3
     assert azf[0].location.column == 5
-    assert azf[0].message.contains("^3.35.0")
+    assert azf[0].message.contains("3.35.0")
 
     let msw = RepositoryScanContext.new(".")
     let _ = msw.known_paths.insert("package.json")
@@ -781,7 +787,7 @@ test "package dependency milestones for azurite, msw, nock, and moto" {
     let _ = nock.known_paths.insert("package.json")
     let _ = nock.text_cache.insert(
         "package.json",
-        "{\"dependencies\":{\"nock\":\"^13.5.4\"}}",
+        "{\"dependencies\":{\"nock\":\"13.5.4\"}}",
     )
     ctx.scan_context = .Some(nock)
     let nockf = collect_prefer_nock_memory_fixes(ctx)
@@ -889,6 +895,7 @@ test "mypy installed version diagnostics cover 1.x and 2.x milestones" {
 }
 
 test "uv and pyright repository diagnostics detect old pins" {
+    provide { std.sys.SystemFs } {
     let ctx = RuleContext.new()
     ctx.primary_workflow_path = .Some(".github/workflows/ci.yml")
     let uv = RepositoryScanContext.new(".")
@@ -961,6 +968,7 @@ test "uv and pyright repository diagnostics detect old pins" {
     )
     ctx.scan_context = .Some(pyright_modern)
     assert collect_prefer_pyright_performance_milestone(ctx).len() == 0
+    }
 }
 
 test "webpack latest patch and MSW 2 memory-fix diagnostics" {
@@ -994,7 +1002,7 @@ test "webpack latest patch and MSW 2 memory-fix diagnostics" {
     let _ = msw.known_paths.insert("package.json")
     let _ = msw.text_cache.insert(
         "package.json",
-        "{\"devDependencies\":{\"msw\":\"^2.11.0\"}}",
+        "{\"devDependencies\":{\"msw\":\"2.11.0\"}}",
     )
     let _ = msw.known_paths.insert("src/server.ts")
     let _ = msw.text_cache.insert(
@@ -1018,7 +1026,7 @@ test "webpack latest patch and MSW 2 memory-fix diagnostics" {
     assert mf[0].scope == .Some(.Repository)
     assert mf[0].score == 50
     assert mf[0].location.path == "package.json"
-    assert mf[0].message.contains("MSW ^2.11.0")
+    assert mf[0].message.contains("MSW 2.11.0")
     assert mf[0].message.contains("src/server.ts")
     assert mf[0].message.contains("2.12.8")
 
@@ -1061,7 +1069,7 @@ test "Prisma minor performance milestones report the newest major line only" {
     let _ = p6.known_paths.insert("package.json")
     let _ = p6.text_cache.insert(
         "package.json",
-        "{\n  \"dependencies\": {\n    \"prisma\": \"^6.15.0\",\n    \"@prisma/client\": \"^6.15.0\"\n  }\n}",
+        "{\n  \"dependencies\": {\n    \"prisma\": \"6.15.0\",\n    \"@prisma/client\": \"6.15.0\"\n  }\n}",
     )
     ctx.scan_context = .Some(p6)
     let f6 = collect_prefer_prisma_6_minor_performance_milestone(ctx)
@@ -1071,8 +1079,8 @@ test "Prisma minor performance milestones report the newest major line only" {
     assert f6[0].score == 44
     assert f6[0].location.path == "package.json"
     assert f6[0].location.line == 3
-    assert f6[0].message == "Repository is on Prisma 6 at ^6.15.0, below the 6.16.0 performance milestone."
-    assert f6[0].ai_handoff.contains("currently ^6.15.0")
+    assert f6[0].message == "Repository is on Prisma 6 at 6.15.0, below the 6.16.0 performance milestone."
+    assert f6[0].ai_handoff.contains("currently 6.15.0")
     assert collect_prefer_prisma_5_minor_performance_milestone(ctx).len() == 0
 
     let p7 = RepositoryScanContext.new(".")
@@ -1102,7 +1110,7 @@ test "Prisma minor performance milestones report the newest major line only" {
     let _ = p4.known_paths.insert("package.json")
     let _ = p4.text_cache.insert(
         "package.json",
-        "{\"dependencies\":{\"prisma\":\"^4.7.1\"}}",
+        "{\"dependencies\":{\"prisma\":\"4.7.1\"}}",
     )
     ctx.scan_context = .Some(p4)
     let f4 = collect_prefer_prisma_4_minor_performance_milestone(ctx)
@@ -1512,7 +1520,7 @@ test "Testcontainers Node fixed sleep diagnostic detects awaited padding" {
     let _ = scan.known_paths.insert("test/db.test.ts")
     let _ = scan.text_cache.insert(
         "test/db.test.ts",
-        "import { GenericContainer } from \"testcontainers\";\nconst container = new GenericContainer(\"redis:7\");\nawait container.start();\nawait new Promise((resolve) => setTimeout(resolve, 750));\n",
+        "import { GenericContainer } from \"testcontainers\";\n\nawait new GenericContainer(\"redis:7\").start();\nawait new Promise((resolve) => setTimeout(resolve, 750));\n",
     )
     ctx.scan_context = .Some(scan.clone())
     let findings = collect_testcontainers_node_fixed_sleep_after_start(ctx)
@@ -1804,7 +1812,7 @@ test "ESLint import plugin and Jest 30 repository diagnostics" {
 
     let jest30 = RuleContext.new()
     jest30.primary_workflow_path = .Some(".github/workflows/ci.yml")
-    jest30.jest.version_spec = .Some("^30.4.0")
+    jest30.jest.version_spec = .Some("30.4.0")
     jest30.jest.major = .Some(30)
     jest30.jest.minor = .Some(4)
     let j30 = collect_prefer_jest_30_for_jest_29(jest30)

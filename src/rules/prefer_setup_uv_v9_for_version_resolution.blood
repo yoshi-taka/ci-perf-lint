@@ -284,15 +284,14 @@ fn uv_resolves_latest_by_default(
         .None => return false
     }
     let raw_directory = uv_with_value(workflow, step, "working-directory")
-    let directory: Option<str> = match uv_literal_input(raw_directory, env) {
-        .Some(d) => {
-            if d == "$${{ github.workspace }}" {
-                .Some(".")
-            } else {
-                .Some(d)
-            }
-        }
-        .None => .None
+    let workspace_literal = match raw_directory {
+        .Some(.Str(s)) => s == "$${{ github.workspace }}",
+        _ => false
+    }
+    let directory: Option<str> = if workspace_literal {
+        .Some(".")
+    } else {
+        uv_literal_input(raw_directory, env)
     }
     let .Some(dir) = directory else { return false }
     let relative_dir = if dir.len() == 0 { "." } else { dir.clone() }

@@ -75,6 +75,49 @@ fn rd_gradle_build_cache_not_configured_meta() -> RuleMeta {
     )
 }
 
+fn rd_workflows_use_gradle(scan: RepositoryScanContext, workflows: Vec<WorkflowDocument>) -> bool {
+    let empty_env: Map<str, YamlValue> = Map.new()
+    for workflow in workflows {
+        for job in workflow.jobs {
+            for step in job.steps {
+                let cwd = workflow_working_directory(workflow, job, step)
+                for command in collect_gradle_commands(step.run ?? "", empty_env, .Some(cwd)) {
+                    match find_gradle_build_root(scan, command.directory) {
+                        .Some(_) => return true,
+                        .None => {}
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn rd_context_uses_gradle(context: RuleContext, workflows: Vec<WorkflowDocument>) -> bool {
+    if context.frameworks.uses_gradle {
+        return true
+    }
+    match context.scan_context {
+        .Some(scan) => rd_workflows_use_gradle(scan, workflows),
+        .None => false
+    }
+}
+
+fn rd_context_uses_gradle_for_rule(
+    context: RuleContext,
+    workflow: WorkflowDocument,
+) -> bool {
+    if context.frameworks.uses_gradle {
+        return true
+    }
+    let .Some(scan) = context.scan_context else { return false }
+    let mut_all = context.all_workflows.clone()
+    if mut_all.len() == 0 {
+        mut_all.push(workflow.clone())
+    }
+    rd_workflows_use_gradle(scan, mut_all)
+}
+
 fn rd_strip_gradle_comments(text: str) -> str {
     // Replace comments with spaces while preserving newlines and offsets.
     let out = ""
@@ -224,16 +267,29 @@ fn rd_normalize_module(value: str) -> str {
     mut_v.replace(":", "/")
 }
 
+fn rd_gradle_module_dir_skipped(segment: str) -> bool {
+    if segment.len() == 0 || segment.starts_with(".") {
+        return true
+    }
+    segment == "build" || segment == "buildSrc" || segment == "build-logic"
+        || segment == "node_modules"
+}
+
+fn rd_gradle_build_file_basename(name: str) -> bool {
+    let lower = ascii_lower(name)
+    lower == "build.gradle" || lower == "build.gradle.kts"
+}
+
 fn rd_count_gradle_modules(scan: RepositoryScanContext, root: str) -> u64 {
     let settings_names = "settings.gradle|settings.gradle.kts".split("|")
     for name in settings_names {
         let p = mbc_posix_join(root, name)
-        match scan.cached_text(p) {
-            .Some(text) => return rd_included_module_count(text) + 1,
-            .None => {}
+        if scan.cached_has(p) {
+            let text = scan.cached_text(p) ?? ""
+            return rd_included_module_count(text) + 1
         }
     }
-    // Fallback count build.gradle files under root.
+    // Fallback count build.gradle files under root, skipping build tooling dirs.
     let count: u64 = 0
     for p in scan.cached_paths() {
         let in_root = if root == "." {
@@ -241,9 +297,36 @@ fn rd_count_gradle_modules(scan: RepositoryScanContext, root: str) -> u64 {
         } else {
             p.starts_with("$root/")
         }
-        if in_root && (p.ends_with("/build.gradle") || p == "build.gradle"
-            || p.ends_with("/build.gradle.kts") || p == "build.gradle.kts")
-        {
+        if !in_root {
+            continue
+        }
+        let rel = if root == "." {
+            p.clone()
+        } else if p.len() > root.len() + 1 {
+            p[root.len() + 1..].clone()
+        } else {
+            ""
+        }
+        if rel.len() == 0 {
+            continue
+        }
+        let parts = rel.split("/")
+        if parts.len() == 0 {
+            continue
+        }
+        let base = parts[parts.len() - 1].clone()
+        if !rd_gradle_build_file_basename(base) {
+            continue
+        }
+        let mut_skip = false
+        let pi: u64 = 0
+        while pi + 1 < parts.len() {
+            if rd_gradle_module_dir_skipped(parts[pi].clone()) {
+                mut_skip = true
+            }
+            pi += 1
+        }
+        if !mut_skip {
             count += 1
         }
     }
@@ -262,7 +345,7 @@ pub fn collect_gradle_parallel_not_enabled(
     context: RuleContext,
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
-    if !context.frameworks.uses_gradle {
+    if !rd_context_uses_gradle(context, workflows) {
         return Vec.new()
     }
     let .Some(scan) = context.scan_context else { return Vec.new() }
@@ -359,7 +442,7 @@ pub fn collect_gradle_build_cache_not_configured_with_cache(
     workflows: Vec<WorkflowDocument>,
     mut cache: RepositoryTextCache,
 ) -> Vec<Diagnostic> needs { std.sys.Fs } {
-    if !context.frameworks.uses_gradle {
+    if !rd_context_uses_gradle(context, workflows) {
         return Vec.new()
     }
     let .Some(scan) = context.scan_context else { return Vec.new() }
@@ -446,8 +529,6 @@ pub fn collect_gradle_build_cache_not_configured_with_cache(
     ))
     findings
 }
-
-
 
 fn rd_typescript_dependency_location(text: str) -> (u64, u64) {
     let lower = ascii_lower(text)
@@ -907,15 +988,15 @@ struct RdLargeFile {
 
 fn rd_format_size(bytes: u64) -> str {
     if bytes >= 1073741824 {
-        let tenths = (bytes * 10) / 1073741824
+        let tenths = (bytes * 10 + 536870912) / 1073741824
         return "${tenths / 10}.${tenths % 10} GB"
     }
     if bytes >= 1048576 {
-        let tenths = (bytes * 10) / 1048576
+        let tenths = (bytes * 10 + 524288) / 1048576
         return "${tenths / 10}.${tenths % 10} MB"
     }
     if bytes >= 1024 {
-        let tenths = (bytes * 10) / 1024
+        let tenths = (bytes * 10 + 512) / 1024
         return "${tenths / 10}.${tenths % 10} KB"
     }
     "${bytes} B"
@@ -981,8 +1062,12 @@ fn rd_compare_large_files(a: RdLargeFile, b: RdLargeFile) -> Ordering {
 
 fn rd_workflows_have_sparse_checkout(workflows: Vec<WorkflowDocument>) -> bool {
     for wf in workflows {
-        if wf.source().contains("sparse-checkout") {
-            return true
+        for job in wf.jobs {
+            for step in job.steps {
+                if !starts_with_ci(step.uses ?? "", "actions/checkout@") { continue }
+                let .Some(.Str(paths)) = step.with_cache.get("sparse-checkout") else { continue }
+                if paths.trim().len() > 0 { return true }
+            }
         }
     }
     false
@@ -2827,7 +2912,8 @@ pub fn collect_outdated_husky_version(context: RuleContext) -> Vec<Diagnostic> {
     }
     let minor_opt = context.husky.version_minor
     let patch_opt = context.husky.version_patch
-    if !rd_husky_at_or_below_911(major, minor_opt, patch_opt) {
+    if !rd_husky_at_or_below_911(major, minor_opt, patch_opt)
+        || !(version_spec_is_below(spec, (9, 1, 2)) ?? false) {
         return findings
     }
     if context.husky.hook_file_count == 0 {
@@ -2998,14 +3084,6 @@ pub fn collect_redundant_bootstrap_in_husky_hook(context: RuleContext) -> Vec<Di
     findings
 }
 
-
-struct RdScientificPin {
-    file_name: str
-    line: u64
-    spec: str
-    resolved: bool
-}
-
 fn rd_sci_trim_quotes(value: str) -> str {
     let s = value.trim().clone()
     if s.starts_with("\"") || s.starts_with("'") {
@@ -3020,588 +3098,6 @@ fn rd_sci_trim_quotes(value: str) -> str {
     }
     s
 }
-
-fn rd_sci_allows_below(spec: str, milestone: (u64, u64, u64)) -> bool {
-    let semi = spec.find(";") ?? spec.len()
-    let cleaned = spec[..semi].trim().clone()
-    if cleaned.len() == 0 {
-        return false
-    }
-    let lower: (u64, u64, u64) = (0, 0, 0)
-    let lower_inclusive = true
-    let upper: Option<(u64, u64, u64)> = .None
-    let upper_inclusive = false
-    for raw_token in cleaned.split(",") {
-        let t = raw_token.trim().clone()
-        if t.len() == 0 {
-            return false
-        }
-        let op = "=="
-        let mut_i: u64 = 0
-        let ops = ["^", "~=", "~", "==", ">=", "<=", ">", "<", "="]
-        for candidate in ops {
-            if t.starts_with(candidate) {
-                op = candidate.clone()
-                mut_i = candidate.len()
-                break
-            }
-        }
-        while mut_i < t.len() && (t.byte(mut_i) == 32 || t.byte(mut_i) == 9) {
-            mut_i += 1
-        }
-        let (major, after_major, any_major) = rd_parse_digits_at(t, mut_i)
-        if !any_major {
-            return false
-        }
-        mut_i = after_major
-        let minor: u64 = 0
-        let patch: u64 = 0
-        let has_minor = false
-        let has_patch = false
-        let wildcard = false
-        if mut_i < t.len() && t.byte(mut_i) == 46 {
-            if mut_i + 1 < t.len() && t.byte(mut_i + 1) == 42 {
-                wildcard = true
-                mut_i += 2
-            } else {
-                let (v, after, any) = rd_parse_digits_at(t, mut_i + 1)
-                if !any {
-                    return false
-                }
-                minor = v
-                has_minor = true
-                mut_i = after
-            }
-        }
-        if mut_i < t.len() && t.byte(mut_i) == 46 {
-            if mut_i + 1 < t.len() && t.byte(mut_i + 1) == 42 {
-                wildcard = true
-                mut_i += 2
-            } else {
-                let (v, after, any) = rd_parse_digits_at(t, mut_i + 1)
-                if !any {
-                    return false
-                }
-                patch = v
-                has_patch = true
-                mut_i = after
-            }
-        }
-        if mut_i < t.len() && t.byte(mut_i) == 46 {
-            if mut_i + 1 < t.len() && t.byte(mut_i + 1) == 42 {
-                wildcard = true
-                mut_i += 2
-            } else {
-                return false
-            }
-        }
-        while mut_i < t.len() && (t.byte(mut_i) == 32 || t.byte(mut_i) == 9) {
-            mut_i += 1
-        }
-        if mut_i < t.len() {
-            return false
-        }
-        let version = (major, minor, patch)
-        let token_lower: Option<(u64, u64, u64)> = .None
-        let token_upper: Option<(u64, u64, u64)> = .None
-        let token_lower_inc = true
-        let token_upper_inc = false
-        if op == ">" || op == ">=" {
-            if wildcard {
-                return false
-            }
-            token_lower = .Some(version)
-            if op == ">" {
-                token_lower_inc = false
-            }
-        } else if op == "<" || op == "<=" {
-            if wildcard {
-                return false
-            }
-            token_upper = .Some(version)
-            if op == "<=" {
-                token_upper_inc = true
-            }
-        } else {
-            token_lower = .Some(version)
-            if wildcard {
-                token_upper = .Some(if has_minor { (major, minor + 1, 0) } else { (major + 1, 0, 0) })
-            } else if op == "^" {
-                token_upper = .Some(if major > 0 { (major + 1, 0, 0) } else { (major, minor + 1, 0) })
-            } else if op == "~" || op == "~=" {
-                let up: (u64, u64, u64) = if !has_minor || (op == "~=" && !has_patch) {
-                    (major + 1, 0, 0)
-                } else {
-                    (major, minor + 1, 0)
-                }
-                token_upper = .Some(up)
-            } else {
-                token_upper = .Some(version)
-                token_upper_inc = true
-            }
-        }
-        match token_lower {
-            .Some(tl) => {
-                let c = rd_triple_cmp(tl, lower)
-                if c == .Greater {
-                    lower = tl
-                    lower_inclusive = token_lower_inc
-                } else if c == .Equal {
-                    lower_inclusive = lower_inclusive && token_lower_inc
-                }
-            }
-            .None => {}
-        }
-        match token_upper {
-            .Some(tu) => match upper {
-                .None => {
-                    upper = .Some(tu)
-                    upper_inclusive = token_upper_inc
-                }
-                .Some(u) => {
-                    let c = rd_triple_cmp(tu, u)
-                    if c == .Less {
-                        upper = .Some(tu)
-                        upper_inclusive = token_upper_inc
-                    } else if c == .Equal {
-                        upper_inclusive = upper_inclusive && token_upper_inc
-                    }
-                }
-            }
-            .None => {}
-        }
-    }
-    let range_order: Option<Ordering> = match upper {
-        .Some(u) => .Some(rd_triple_cmp(lower, u)),
-        .None => .None
-    }
-    let range_ok = match range_order {
-        .None => true,
-        .Some(c) => c == .Less || (c == .Equal && lower_inclusive && upper_inclusive)
-    }
-    range_ok && rd_triple_cmp(lower, milestone) == .Less
-}
-
-fn rd_sci_is_numeric_version(spec: str) -> bool {
-    let parts = spec.split(".")
-    if parts.len() < 1 || parts.len() > 3 {
-        return false
-    }
-    for part in parts {
-        let p = part.trim().clone()
-        if p.len() == 0 {
-            return false
-        }
-        for i in 0..p.len() {
-            let b = p.byte(i)
-            if b < 48 || b > 57 {
-                return false
-            }
-        }
-    }
-    true
-}
-
-fn rd_sci_lock_pins(file_name: str, text: str, package: str, milestone: (u64, u64, u64)) -> Option<RdScientificPin> {
-    let in_package = false
-    let name = ""
-    let version = ""
-    let version_line: u64 = 0
-    let line_no: u64 = 0
-    let lines = text.split("\n")
-    let _ = file_name
-    for raw in lines.clone() {
-        line_no += 1
-        let line = raw.trim().clone()
-        let is_header = line.starts_with("[")
-        if is_header {
-            if name == package && version.len() > 0 {
-                if rd_sci_is_numeric_version(version) && rd_sci_allows_below(version, milestone) {
-                    return .Some(RdScientificPin {
-                        file_name: file_name.clone(),
-                        line: version_line,
-                        spec: version.clone(),
-                        resolved: true,
-                    })
-                }
-            }
-            name = ""
-            version = ""
-            in_package = line == "[[package]]"
-            continue
-        }
-        if !in_package {
-            continue
-        }
-        if line.starts_with("name") && line.contains("=") {
-            let eq = line.find("=") ?? line.len()
-            let v = rd_sci_trim_quotes(line[eq + 1..].clone())
-            // Remove trailing comment after quote is already stripped loosely; enough for TOML.
-            name = v
-            continue
-        }
-        if line.starts_with("version") && line.contains("=") {
-            let eq = line.find("=") ?? line.len()
-            let v = rd_sci_trim_quotes(line[eq + 1..].clone())
-            version = v
-            version_line = line_no
-        }
-    }
-    if name == package && version.len() > 0 {
-        if rd_sci_is_numeric_version(version) && rd_sci_allows_below(version, milestone) {
-            return .Some(RdScientificPin {
-                file_name: file_name.clone(),
-                line: version_line,
-                spec: version,
-                resolved: true,
-            })
-        }
-    }
-    .None
-}
-
-fn rd_sci_requirement_spec_for(line: str, package: str) -> Option<(str, bool)> {
-    // Returns (spec, matched_package)
-    let lower = ascii_lower(line)
-    let idx = lower.find(package) ?? return .None
-    let before_ok = idx == 0 || {
-        let b = line.byte(idx - 1)
-        !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 46 || b == 45)
-    }
-    if !before_ok {
-        return .None
-    }
-    let after_name = idx + package.len()
-    if after_name < line.len() {
-        let b = line.byte(after_name)
-        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 46 || b == 45 {
-            return .None
-        }
-        if b == 91 {
-            let close = line[after_name..].find("]") ?? line.len()
-            if close >= line.len() {
-                return .None
-            }
-            let mut_k = after_name + close + 1
-            let rest = line[mut_k..].trim().clone()
-            return .Some((rd_sci_strip_comment(rest), true))
-        }
-    }
-    let rest = line[after_name..].trim().clone()
-    .Some((rd_sci_strip_comment(rest), true))
-}
-
-fn rd_sci_strip_comment(text: str) -> str {
-    let hash = text.find("#") ?? text.len()
-    text[..hash].trim().clone()
-}
-
-fn rd_sci_declaration_pin(file_name: str, text: str, package: str, milestone: (u64, u64, u64)) -> Option<RdScientificPin> {
-    let section = ""
-    let in_install_requires = false
-    let line_no: u64 = 0
-    for raw_line in text.split("\n") {
-        line_no += 1
-        let raw = raw_line.trim().clone()
-        if raw.len() == 0 || raw.starts_with("#") || raw.starts_with(";") {
-            continue
-        }
-        if raw.starts_with("[") {
-            let close = raw.find("]") ?? raw.len()
-            section = if close > 1 { raw[1..close].trim().clone() } else { "" }
-            in_install_requires = false
-            continue
-        }
-        if file_name.ends_with(".txt") {
-            let lower_raw = ascii_lower(raw)
-            if lower_raw.starts_with(package) {
-                match rd_sci_requirement_spec_for(raw, package) {
-                    .Some(pair) => {
-                        let spec = pair.0
-                        if spec.len() > 0 && rd_sci_allows_below(spec, milestone) {
-                            return .Some(RdScientificPin { file_name: file_name.clone(), line: line_no, spec, resolved: false })
-                        }
-                    }
-                    .None => {}
-                }
-            }
-            continue
-        }
-        if file_name == "setup.cfg" {
-            if raw.starts_with("install_requires") && section == "options" {
-                in_install_requires = true
-            } else if in_install_requires && raw.starts_with("[") {
-                in_install_requires = false
-            }
-            if in_install_requires {
-                let mut_line = raw.clone()
-                let eq = mut_line.find("=") ?? mut_line.len()
-                if mut_line.starts_with("install_requires") {
-                    mut_line = mut_line[eq + 1..].trim().clone()
-                }
-                if ascii_lower(mut_line).starts_with(package) {
-                    match rd_sci_requirement_spec_for(mut_line, package) {
-                        .Some(pair) => {
-                            let spec = pair.0
-                            if spec.len() > 0 && rd_sci_allows_below(spec, milestone) {
-                                return .Some(RdScientificPin { file_name: file_name.clone(), line: line_no, spec, resolved: false })
-                            }
-                        }
-                        .None => {}
-                    }
-                }
-            }
-            continue
-        }
-        let dependency_table = section.starts_with("tool.poetry") && section.ends_with(".dependencies")
-            || (file_name == "Pipfile" && (section == "packages" || section == "dev-packages"))
-        if dependency_table {
-            let lower_line = ascii_lower(raw)
-            let key_plain = lower_line.starts_with(package)
-            let key_quoted = lower_line.starts_with("\"$package\"") || lower_line.starts_with("'$package'")
-            if key_plain || key_quoted {
-                let eq = raw.find("=") ?? raw.len()
-                if eq < raw.len() {
-                    let value = raw[eq + 1..].trim().clone()
-                    let spec = if value.starts_with("\"") || value.starts_with("'") {
-                        let q = value.byte(0)
-                        let close = value[1..].find(if q == 34 { "\"" } else { "'" }) ?? value.len()
-                        if close < value.len() { value[1..1 + close].clone() } else { "" }
-                    } else {
-                        let ver_idx = ascii_lower(value).find("version") ?? value.len()
-                        if ver_idx < value.len() {
-                            let after = value[ver_idx + 7..].trim().clone()
-                            let eq2 = after.find("=") ?? after.len()
-                            if eq2 < after.len() {
-                                rd_sci_trim_quotes(after[eq2 + 1..].trim().clone())
-                            } else {
-                                ""
-                            }
-                        } else {
-                            ""
-                        }
-                    }
-                    if spec.len() > 0 && rd_sci_allows_below(spec, milestone) {
-                        return .Some(RdScientificPin { file_name: file_name.clone(), line: line_no, spec, resolved: false })
-                    }
-                }
-            }
-        }
-        let array_section = (section == "project" || section == "project.optional-dependencies" || section == "dependency-groups")
-        if array_section {
-            let lower_raw = ascii_lower(raw)
-            let mut_pos: u64 = 0
-            while mut_pos < raw.len() {
-                let q = raw.byte(mut_pos)
-                if q == 34 || q == 39 {
-                    let quote = if q == 34 { "\"" } else { "'" }
-                    let close = raw[mut_pos + 1..].find(quote) ?? raw.len()
-                    if close >= raw.len() {
-                        break
-                    }
-                    let content = raw[mut_pos + 1..mut_pos + 1 + close].clone()
-                    let lower_content = ascii_lower(content)
-                    if lower_content.starts_with(package) {
-                        match rd_sci_requirement_spec_for(content, package) {
-                            .Some(pair) => {
-                                let spec = pair.0
-                                if spec.len() > 0 && rd_sci_allows_below(spec, milestone) {
-                                    return .Some(RdScientificPin { file_name: file_name.clone(), line: line_no, spec, resolved: false })
-                                }
-                            }
-                            .None => {}
-                        }
-                    }
-                    mut_pos += close + 2
-                    continue
-                }
-                mut_pos += 1
-            }
-            let _ = lower_raw
-        }
-    }
-    .None
-}
-
-pub fn rd_find_scientific_python_below(
-    scan: RepositoryScanContext,
-    package: str,
-    milestone: (u64, u64, u64),
-) -> Option<RdScientificPin> {
-    for file_name in ["uv.lock", "poetry.lock"] {
-        if !scan.cached_has(file_name) {
-            continue
-        }
-        match scan.cached_text(file_name) {
-            .Some(text) => match rd_sci_lock_pins(file_name, text, package, milestone) {
-                .Some(pin) => return .Some(pin),
-                .None => {}
-            },
-            .None => {}
-        }
-    }
-    for file_name in [
-        "pyproject.toml",
-        "requirements.txt",
-        "requirements-dev.txt",
-        "requirements-test.txt",
-        "dev-requirements.txt",
-        "setup.cfg",
-        "Pipfile",
-    ] {
-        if !scan.cached_has(file_name) {
-            continue
-        }
-        match scan.cached_text(file_name) {
-            .Some(text) => match rd_sci_declaration_pin(file_name, text, package, milestone) {
-                .Some(pin) => return .Some(pin),
-                .None => {}
-            },
-            .None => {}
-        }
-    }
-    .None
-}
-
-fn rd_sci_build_finding<S: Show>(
-    context: RuleContext,
-    rule_id: str,
-    pin: RdScientificPin,
-    message: str,
-    why: str,
-    suggestion: S,
-    measurement_hint: str,
-    ai_handoff: str,
-) -> Vec<Diagnostic> {
-    let findings = Vec.new()
-    let meta = RuleMeta.new(
-        rule_id,
-        .Warning,
-        .High,
-        "docs/rules/${rule_id}.md",
-    )
-    let diagnostic = rd_build_diagnostic(
-        context,
-        meta,
-        pin.file_name,
-        message,
-        why,
-        suggestion,
-        measurement_hint,
-        ai_handoff,
-        45,
-        .None,
-        .None,
-    )
-    diagnostic.location.line = pin.line
-    diagnostic.location.column = 1
-    findings.push(diagnostic)
-    findings
-}
-
-pub fn collect_prefer_numpy_2_5(context: RuleContext) -> Vec<Diagnostic> {
-    let .Some(scan) = context.scan_context else { return Vec.new() }
-    let .Some(pin) = rd_find_scientific_python_below(scan, "numpy", (2, 5, 0)) else { return Vec.new() }
-    let message = if pin.resolved {
-        "${pin.file_name} resolves numpy ${pin.spec}, below NumPy 2.5.".clone()
-    } else {
-        "${pin.file_name} allows numpy versions below 2.5 (${pin.spec}); raise the minimum version.".clone()
-    }
-    rd_sci_build_finding(
-        context,
-        "prefer-numpy-2-5",
-        pin,
-        message,
-        "NumPy 2.5 adds faster reductions on small/medium contiguous arrays and batched searchsorted, relevant to numerical tests and fixture processing. Earlier 2.x releases improve sorting, strings, unique, scalar calculations and ndindex. Gains depend on operations, dtypes, array layout, hardware and build; this is not a measurement of total CI savings.",
-        "Require numpy >=2.5 and Python >=3.12, update old resolutions and compatible downstream packages, and check numerical, dtype and copy semantics. Keep intentional old-version compatibility coverage.",
-        "Compare fixture construction, numerical test duration, peak memory, installation and total CI time. Verify numerical tolerances, dtypes and required ordering without weakening assertions. Keep BLAS threads and test-worker counts comparable.",
-        "Update ${pin.file_name}:${pin.line} to numpy >=2.5 and regenerate the existing lockfile. Use Python >=3.12 and check pandas/SciPy and other compiled dependencies for compatible wheels; rebuild local extensions for the NumPy 2 ABI when migrating from 1.x. Use Ruff NPY201 for supported API migrations, then review removed APIs, scalar type promotion/precision, Windows default integer width, copy=False behavior and unstable sort ordering. Preserve compatibility jobs and test intent; do not relax assertions merely to pass. Measure fixture setup, execution, memory and installation with comparable BLAS/test parallelism. Do not replace NumPy with JAX, CuPy or PyTorch solely because of its version: require workload and execution-environment evidence, including JIT warmup and device-transfer costs.".clone(),
-    )
-}
-
-pub fn collect_prefer_polars_2_1(context: RuleContext) -> Vec<Diagnostic> {
-    let .Some(scan) = context.scan_context else { return Vec.new() }
-    let .Some(pin) = rd_find_scientific_python_below(scan, "polars", (2, 1, 0)) else { return Vec.new() }
-    let message = if pin.resolved {
-        "${pin.file_name} resolves polars ${pin.spec}, below Polars 2.1.".clone()
-    } else {
-        "${pin.file_name} allows polars versions below 2.1 (${pin.spec}); raise the minimum version.".clone()
-    }
-    rd_sci_build_finding(
-        context,
-        "prefer-polars-2-1",
-        pin,
-        message,
-        "Polars 2.0 defaults lazy collection to the streaming engine and adds query optimizations and initial spill-to-disk support. 2.1 adds streaming out-of-core groupby, better spill-memory budgeting and lower-memory dataframe construction. Eager operations remain in-memory, and neither every query nor every CI test benefits.",
-        "Require polars >=2.1 and Python >=3.11, update old resolutions, and review dtype, row-order and I/O behavior changes.",
-        "Compare fixture construction, lazy query/test duration, peak memory and spill I/O on representative CI data. Verify values and explicit ordering without assuming every operation can spill.",
-        "Update ${pin.file_name}:${pin.line} to polars >=2.1, use Python >=3.11 and regenerate the existing lockfile. Follow the version migration guides, preserving compatibility jobs and test intent. Review stricter dtypes, null handling, and lazy joins/groupby/unpivot row ordering; sort explicitly or use supported maintain_order options where required. Eager operations do not automatically become streaming. Check buffer seek(0) on I/O round trips. Measure fixture construction, execution, memory and spill I/O without weakening assertions.".clone(),
-    )
-}
-
-pub fn collect_prefer_scipy_1_18(context: RuleContext) -> Vec<Diagnostic> {
-    let .Some(scan) = context.scan_context else { return Vec.new() }
-    let .Some(pin) = rd_find_scientific_python_below(scan, "scipy", (1, 18, 0)) else { return Vec.new() }
-    let message = if pin.resolved {
-        "${pin.file_name} resolves scipy ${pin.spec}, below SciPy 1.18.".clone()
-    } else {
-        "${pin.file_name} allows scipy versions below 1.18 (${pin.spec}); raise the minimum version.".clone()
-    }
-    rd_sci_build_finding(
-        context,
-        "prefer-scipy-1-18",
-        pin,
-        message,
-        "SciPy 1.18 moves batching loops for QR, eigenvalue, least-squares and SVD routines into compiled code, improves other linear algebra operations and reduces cached FFT plan memory. Earlier milestones improve sparse solves, statistics, imports and batched operations. Benefits depend on the functions, inputs and BLAS/LAPACK backend; a version alone does not prove slow tests or total CI savings.",
-        "Require scipy >=1.18, Python >=3.12 and NumPy >=2.0, update compatible dependencies and regenerate the lockfile. Review removed APIs, result shapes/dtypes and numerical behavior while preserving intentional compatibility coverage.",
-        "Compare imports, fixture setup, numerical test duration, peak memory, installation and total CI time with comparable hardware, BLAS backend/thread counts and test workers. Validate residuals, convergence and dtypes with justified rtol/atol; do not widen tolerances merely to pass.",
-        "Prepare a dependency update for ${pin.file_name}:${pin.line} to scipy >=1.18, Python >=3.12 and NumPy >=2.0, then regenerate the existing lockfile and verify compatible wheels/downstream packages. Keep intentional older-version compatibility jobs. Resolve deprecations and removed APIs, and review batched shapes, sparse array versus matrix semantics, result dtypes and RNG behavior. NumPy 1-to-2 migration also needs ABI and scalar type-promotion checks. Numerical results may change with algorithm, BLAS/LAPACK, CPU or threading changes: compare known solutions, residuals, convergence and high-precision references where appropriate. Distinguish rounding differences, accuracy fixes, intentional behavior changes and regressions; do not weaken assertions or widen rtol/atol merely to pass. Measure imports, setup, execution and memory under comparable conditions. New APIs such as vectorized optimization need explicit code changes; do not assume upgrading enables them.".clone(),
-    )
-}
-
-pub fn collect_prefer_pandas_v2_or_polars(context: RuleContext) -> Vec<Diagnostic> {
-    let .Some(scan) = context.scan_context else { return Vec.new() }
-    let .Some(pin) = rd_find_scientific_python_below(scan, "pandas", (2, 0, 0)) else { return Vec.new() }
-    let message = if pin.resolved {
-        "${pin.file_name} resolves pandas ${pin.spec}, below pandas 2.".clone()
-    } else {
-        "${pin.file_name} allows pandas versions below 2 (${pin.spec}); raise the minimum version.".clone()
-    }
-    rd_sci_build_finding(
-        context,
-        "prefer-pandas-v2-or-polars",
-        pin,
-        message,
-        "Legacy pandas 0.x/1.x misses faster equality assertions introduced in 2.2, default Copy-on-Write and string dtype in 3.0, and groupby, Arrow, concat/merge and rolling improvements in 3.1. Polars 2.1 is an alternative with parallel lazy execution and improved streaming memory management. Benefits depend on the workload, not just the version.",
-        "Require pandas >=3.1 and update old resolutions, or migrate suitable dataframe processing to Polars >=2.1. Both require Python >=3.11. Preserve dtype, index, missing-value, ordering, and mutation semantics, and retain intentional old-version compatibility coverage.",
-        "Compare fixture setup, equality assertions, data-processing tests, peak memory, installation, and total CI time. Verify equivalent results without weakening assertions; Arrow-backed pandas strings require PyArrow.",
-        "Review ${pin.file_name}:${pin.line}; choose pandas >=3.1 or Polars >=2.1 and regenerate the existing lockfile. Update Python to >=3.11 and check NumPy and downstream dependencies. Keep deliberate pandas 0/1 compatibility jobs. For pandas, use 2.3 as a migration checkpoint if useful, resolve deprecations, replace chained assignment with .loc, and review Copy-on-Write, string dtype and read-only arrays. For Polars, rewrite APIs explicitly and check null/index semantics, lazy execution and row ordering. Preserve test intent and assertions; measure setup, test execution and memory separately.".clone(),
-    )
-}
-
-pub fn collect_prefer_pandas_3_1(context: RuleContext) -> Vec<Diagnostic> {
-    let .Some(scan) = context.scan_context else { return Vec.new() }
-    if rd_find_scientific_python_below(scan, "pandas", (2, 0, 0)).is_some() {
-        return Vec.new()
-    }
-    let .Some(pin) = rd_find_scientific_python_below(scan, "pandas", (3, 1, 0)) else { return Vec.new() }
-    let message = if pin.resolved {
-        "${pin.file_name} resolves pandas ${pin.spec}, below pandas 3.1.".clone()
-    } else {
-        "${pin.file_name} allows pandas versions below 3.1 (${pin.spec}); raise the minimum version.".clone()
-    }
-    rd_sci_build_finding(
-        context,
-        "prefer-pandas-3-1",
-        pin,
-        message,
-        "pandas 3.0 makes Copy-on-Write and dedicated string dtype the default; 3.1 improves sorted-key groupby, Arrow reductions/casts, dtype access, concat/merge and rolling. pandas 2.2 also accelerated dataframe/series equality assertions. Actual test and memory gains depend on operations and configuration.",
-        "Require pandas >=3.1 and Python >=3.11, update resolved versions, and migrate removed APIs, chained assignments, copy/view assumptions and string dtype expectations.",
-        "Compare fixture setup, dataframe assertions, processing test duration and peak memory before and after upgrading; verify equivalent values and intentional dtype/mutation behavior.",
-        "Update ${pin.file_name}:${pin.line} to pandas >=3.1 and regenerate the existing lockfile. Use Python >=3.11 and compatible NumPy/downstream packages. When migrating from 2.x, resolve warnings on 2.3 and test Copy-on-Write and new string dtype before upgrading. Replace chained assignment with .loc, review read-only arrays and removed APIs, and update tests only for intentional semantic changes. Preserve compatibility jobs and do not weaken assertions. Measure test setup, execution and memory.".clone(),
-    )
-}
-
 
 fn rd_package_dep_spec(scan: RepositoryScanContext, name: str) -> Option<str> {
     if scan.package_dep_specs_ready {
@@ -3640,31 +3136,14 @@ fn rd_package_json_key_location(text: str, key: str) -> (u64, u64) {
     line_column_for_index(text, idx)
 }
 
-fn rd_version_tuple_below(spec: str, target: (u64, u64, u64)) -> bool {
-    let parsed = rsc_parse_spec3(spec)
-    let major = match parsed.0 {
-        .Some(v) => v,
-        .None => return false
-    }
-    let minor = match parsed.1 {
-        .Some(v) => v,
-        .None => 0
-    }
-    let patch = match parsed.2 {
-        .Some(v) => v,
-        .None => 0
-    }
-    rd_triple_cmp((major, minor, patch), target) == .Less
-}
-
 pub fn collect_prefer_azurite_3_36(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
-    let spec = match rd_package_dep_spec(scan, "azurite") {
-        .Some(v) => v,
-        .None => return findings
-    }
-    if !rd_version_tuple_below(spec, (3, 36, 0)) {
+    let pkg = rd_manifest_package_json(scan, "package.json") ?? return findings
+    let spec = effective_dependency_version_spec_for_manifest(
+        scan, pkg, ["azurite"], "package.json",
+    ) ?? return findings
+    if version_spec_is_below(spec, (3, 36, 0)) != .Some(true) {
         return findings
     }
     let text = scan.cached_text("package.json") ?? ""
@@ -3697,10 +3176,10 @@ pub fn collect_prefer_azurite_3_36(context: RuleContext) -> Vec<Diagnostic> {
 pub fn collect_consider_msw_3_upgrade(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
-    let spec = match rd_package_dep_spec(scan, "msw") {
-        .Some(v) => v,
-        .None => return findings
-    }
+    let pkg = rd_manifest_package_json(scan, "package.json") ?? return findings
+    let spec = effective_dependency_version_spec_for_manifest(
+        scan, pkg, ["msw"], "package.json",
+    ) ?? return findings
     let major = match rsc_parse_spec3(spec).0 {
         .Some(v) => v,
         .None => return findings
@@ -3734,225 +3213,6 @@ pub fn collect_consider_msw_3_upgrade(context: RuleContext) -> Vec<Diagnostic> {
     findings.push(diagnostic)
     findings
 }
-
-pub fn collect_prefer_nock_memory_fixes(context: RuleContext) -> Vec<Diagnostic> {
-    let findings = Vec.new()
-    let .Some(scan) = context.scan_context else { return findings }
-    let spec = match rd_package_dep_spec(scan, "nock") {
-        .Some(v) => v,
-        .None => return findings
-    }
-    let major = match rsc_parse_spec3(spec).0 {
-        .Some(v) => v,
-        .None => return findings
-    }
-    let target: (u64, u64, u64) = if major == 13 {
-        (13, 5, 5)
-    } else if major == 14 {
-        (14, 0, 11)
-    } else {
-        return findings
-    }
-    if !rd_version_tuple_below(spec, target) {
-        return findings
-    }
-    let milestone = "${target.0}.${target.1}.${target.2}"
-    let why = if major == 13 {
-        "Nock 13.5.5 backports a timer-reference leak fix: completed timeout/immediate callbacks no longer remain strongly referenced by the internal timer tracking sets, and unused interval spying is removed. It also includes the earlier Jest-related leak fix from 13.5.1. This can reduce retained memory in long or repeatedly executed test suites, but does not establish a whole-suite speedup."
-    } else {
-        "Nock 14.0.11 updates @mswjs/interceptors to the 0.41 line, which removes passthrough socket listeners on close and correctly frees HTTP parsers. These upstream memory/resource leak fixes can reduce retention during repeated HTTP tests; no fixed reduction in memory or CI time is established."
-    }
-    let text = scan.cached_text("package.json") ?? ""
-    let (line, col) = rd_package_json_key_location(text, "nock")
-    let meta = RuleMeta.new(
-        "prefer-nock-memory-fixes",
-        .Warning,
-        .Medium,
-        "docs/rules/prefer-nock-memory-fixes.md",
-    )
-    let suggestion = "Upgrade Nock to at least $milestone within the existing $major.x major and regenerate the lockfile with the current package manager. Verify the resolved interceptor dependencies, supported Node.js versions, and test-runner compatibility. Preserve request assertions, timer semantics, cleanup, and network-blocking policy; do not migrate to another major solely for this finding.".clone()
-    let ai = "Review package.json:$line, upgrade the root nock dependency from $spec to at least $milestone without crossing $major.x, and regenerate its lockfile. Check resolved interceptor dependencies and Node/test-runner compatibility. Retain done/isDone assertions, cleanup, network isolation, and intentional delays; measure repeated-run memory and total test duration.".clone()
-    let diagnostic = rd_build_diagnostic(
-        context,
-        meta,
-        "package.json",
-        "Repository Nock version evidence is $spec, below the $milestone memory-fix milestone.".clone(),
-        why,
-        suggestion,
-        "Compare peak heap/RSS, retained memory across repeated test runs, pending handles, and complete suite time. Keep the same HTTP client, fixtures, real/fake timer policy, request assertions, and cleanup behavior; distinguish leak prevention from throughput improvement.",
-        ai,
-        50,
-        .None,
-        .None,
-    )
-    diagnostic.location.line = line
-    diagnostic.location.column = col
-    findings.push(diagnostic)
-    findings
-}
-
-fn rd_moto_version_below_5121(version: str) -> bool {
-    let parts = version.split(".")
-    if parts.len() != 3 {
-        return false
-    }
-    let major = std.num.parse_u64(parts[0].clone()) ?? { return false }
-    let minor = std.num.parse_u64(parts[1].clone()) ?? { return false }
-    let patch = std.num.parse_u64(parts[2].clone()) ?? { return false }
-    rd_triple_cmp((major, minor, patch), (5, 1, 21)) == .Less
-}
-
-fn rd_moto_lock_pins(text: str) -> Vec<(str, u64)> {
-    let pins: Vec<(str, u64)> = Vec.new()
-    let name = ""
-    let version = ""
-    let version_line: u64 = 0
-    let line_no: u64 = 0
-    for raw in text.split("\n") {
-        line_no += 1
-        let line = raw.trim().clone()
-        let header_any = line.starts_with("[")
-        let header_package = line == "[[package]]"
-        if header_any {
-            if name == "moto" && version.len() > 0 {
-                pins.push((version.clone(), version_line))
-            }
-            name = ""
-            version = ""
-            let _ = header_package
-            continue
-        }
-        if line.starts_with("name") && line.contains("=") {
-            let eq = line.find("=") ?? line.len()
-            name = rd_sci_trim_quotes(line[eq + 1..].clone())
-            continue
-        }
-        if line.starts_with("version") && line.contains("=") {
-            let eq = line.find("=") ?? line.len()
-            version = rd_sci_trim_quotes(line[eq + 1..].clone())
-            version_line = line_no
-        }
-    }
-    if name == "moto" && version.len() > 0 {
-        pins.push((version.clone(), version_line))
-    }
-    pins
-}
-
-pub fn collect_prefer_moto_5_1_21(context: RuleContext) -> Vec<Diagnostic> {
-    let findings = Vec.new()
-    let .Some(scan) = context.scan_context else { return findings }
-    let meta = RuleMeta.new(
-        "prefer-moto-5-1-21",
-        .Warning,
-        .Medium,
-        "docs/rules/prefer-moto-5-1-21.md",
-    )
-    let why = "Moto 5.1.21 includes a DynamoDB Query deepcopy optimization while preserving result isolation; the author's local benchmarks report 57.2 to 15.7 ms/query and 56.4 to 17.1 ms/query. Earlier releases also improved server startup/reset through lazy service loading (2.2.7), region loading (2.3.0), Lambda image reuse (4.1.8), and URL matching (4.1.13, with a related memory-leak fix in 4.2.3). These are cumulative, workload-specific improvements, not a claim that 5.1.21 speeds up every service or the whole CI suite."
-    let suggestion = "Upgrade Moto to 5.1.21 or a later compatible stable release and update the relevant lockfile or image pin. When crossing major versions, migrate individual mock decorators to mock_aws, remove MotoServer's service argument, and review IAM managed-policy loading and test-state isolation. Preserve test coverage and supported Python versions."
-    let measurement = "Compare server startup, first request, reset time, peak memory, and complete AWS test-suite duration. For DynamoDB-heavy tests, also compare Query latency; verify returned-item isolation and AWS response assertions remain intact."
-    for file_name in ["uv.lock", "poetry.lock"] {
-        if !scan.cached_has(file_name) {
-            continue
-        }
-        let text = scan.cached_text(file_name) ?? continue
-        let pins = rd_moto_lock_pins(text)
-        if pins.len() == 0 {
-            return findings
-        }
-        let all_below = true
-        for pin in pins.clone() {
-            if !rd_moto_version_below_5121(pin.0) {
-                all_below = false
-            }
-        }
-        if all_below {
-            let pin = pins[0].clone()
-            let diagnostic = rd_build_diagnostic(
-                context,
-                meta,
-                file_name,
-                "${file_name} pins Moto ${pin.0}, below the Moto 5.1.21 performance milestone.".clone(),
-                why,
-                suggestion,
-                measurement,
-                "Review ${file_name}:${pin.1} and upgrade Moto ${pin.0} to 5.1.21 or later. Update the dependency declaration and regenerate the lockfile with the existing package manager. Review mock_aws, server arguments, IAM policy loading, supported Python versions, and test-state isolation without weakening assertions.".clone(),
-                50,
-                .None,
-                .None,
-            )
-            diagnostic.location.line = pin.1
-            diagnostic.location.column = 1
-            findings.push(diagnostic.clone())
-        }
-        return findings
-    }
-    for file_name in ["requirements.txt", "requirements-dev.txt", "dev-requirements.txt"] {
-        if !scan.cached_has(file_name) {
-            continue
-        }
-        let text = scan.cached_text(file_name) ?? continue
-        let line_no: u64 = 0
-        for raw in text.split("\n") {
-            line_no += 1
-            let line = raw.trim().clone()
-            let lower = ascii_lower(line)
-            if !lower.starts_with("moto") {
-                continue
-            }
-            let mut_pos: u64 = 4
-            if mut_pos < line.len() && line.byte(mut_pos) == 91 {
-                let close = line[mut_pos..].find("]") ?? line.len()
-                if close >= line.len() {
-                    continue
-                }
-                mut_pos += close + 1
-            }
-            while mut_pos < line.len() && (line.byte(mut_pos) == 32 || line.byte(mut_pos) == 9) {
-                mut_pos += 1
-            }
-            if !starts_with_at(line, mut_pos, "==") {
-                continue
-            }
-            mut_pos += 2
-            while mut_pos < line.len() && (line.byte(mut_pos) == 32 || line.byte(mut_pos) == 9) {
-                mut_pos += 1
-            }
-            let start = mut_pos
-            while mut_pos < line.len() {
-                let b = line.byte(mut_pos)
-                if (b >= 48 && b <= 57) || b == 46 {
-                    mut_pos += 1
-                } else {
-                    break
-                }
-            }
-            let version = line[start..mut_pos].clone()
-            if !rd_moto_version_below_5121(version) {
-                continue
-            }
-            let diagnostic = rd_build_diagnostic(
-                context,
-                meta,
-                file_name,
-                "${file_name} pins Moto $version, below the Moto 5.1.21 performance milestone.".clone(),
-                why,
-                suggestion,
-                measurement,
-                "Review ${file_name}:$line_no and upgrade Moto $version to 5.1.21 or later. Update the dependency declaration and regenerate the lockfile with the existing package manager. Review mock_aws, server arguments, IAM policy loading, supported Python versions, and test-state isolation without weakening assertions.".clone(),
-                50,
-                .None,
-                .None,
-            )
-            diagnostic.location.line = line_no
-            diagnostic.location.column = 1
-            findings.push(diagnostic)
-            return findings
-        }
-    }
-    findings
-}
-
 
 pub struct RdMypyVersion {
     pub file_name: str
@@ -4298,7 +3558,6 @@ pub fn collect_prefer_mypy_performance_milestone(context: RuleContext) -> Vec<Di
     findings
 }
 
-
 fn rd_uv_is_below_modern(major: u64, minor: u64) -> bool {
     major == 0 && minor < 12
 }
@@ -4536,251 +3795,6 @@ pub fn collect_prefer_uv_0_12(context: RuleContext) -> Vec<Diagnostic> {
     findings
 }
 
-fn rd_pyright_version_below(v: str) -> bool {
-    let parts = v.split(".")
-    if parts.len() < 3 {
-        return false
-    }
-    let major = std.num.parse_u64(parts[0].clone()) ?? { return false }
-    let minor = std.num.parse_u64(parts[1].clone()) ?? { return false }
-    let patch_part = parts[2].clone()
-    let dot = patch_part.find(".") ?? patch_part.len()
-    let patch = std.num.parse_u64(patch_part[..dot].clone()) ?? { return false }
-    // Optional .postN tail only allowed after third component.
-    if dot < patch_part.len() {
-        let tail = patch_part[dot..].clone()
-        if !tail.starts_with(".post") || tail.len() <= 5 {
-            return false
-        }
-    }
-    if parts.len() > 3 { return false }
-    major < 1 || (major == 1 && (minor < 1 || (minor == 1 && patch < 372)))
-}
-
-fn rd_pyright_extract_pin_from_quoted(text: str) -> Option<(str, u64)> {
-    let lower = ascii_lower(text)
-    let pos = lower.find("pyright") ?? lower.len()
-    if pos >= lower.len() {
-        return .None
-    }
-    let before_ok = pos == 0 || {
-        let b = lower.byte(pos - 1)
-        !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
-    }
-    if !before_ok {
-        return .None
-    }
-    let mut_i = pos + 7
-    if mut_i < text.len() && text.byte(mut_i) == 91 {
-        let close = text[mut_i..].find("]") ?? text.len()
-        if close >= text.len() {
-            return .None
-        }
-        mut_i += close + 1
-    }
-    while mut_i < text.len() && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
-        mut_i += 1
-    }
-    if !starts_with_at(text, mut_i, "==") {
-        return .None
-    }
-    mut_i += 2
-    while mut_i < text.len() && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
-        mut_i += 1
-    }
-    let start = mut_i
-    let (major, after_major, any_major) = rd_parse_digits_at(text, mut_i)
-    if !any_major || after_major >= text.len() || text.byte(after_major) != 46 {
-        return .None
-    }
-    let (minor, after_minor, any_minor) = rd_parse_digits_at(text, after_major + 1)
-    if !any_minor || after_minor >= text.len() || text.byte(after_minor) != 46 {
-        return .None
-    }
-    let (patch, after_patch, any_patch) = rd_parse_digits_at(text, after_minor + 1)
-    if !any_patch {
-        return .None
-    }
-    let mut_v = "${major}.${minor}.${patch}"
-    mut_i = after_patch
-    if starts_with_at(text, mut_i, ".post") {
-        let rest = text[mut_i + 5..].clone()
-        let (post, after_post, any_post) = rd_parse_digits_at(rest, 0)
-        if any_post {
-            mut_v.push(".post${post}")
-            mut_i = mut_i + 5 + after_post
-        }
-    }
-    let next_ok = mut_i >= text.len() || {
-        let b = text.byte(mut_i)
-        b == 32 || b == 9 || b == 59 || b == 92 || b == 34 || b == 39 || b == 35
-    }
-    if !next_ok {
-        return .None
-    }
-    let _ = start
-    .Some((mut_v, mut_i))
-}
-
-fn rd_pyright_pins_for(file_name: str, text: str) -> Vec<(str, u64)> {
-    let pins: Vec<(str, u64)> = Vec.new()
-    let base = if file_name.contains("/") {
-        let slash = file_name.rfind("/") ?? 0
-        file_name[slash + 1..].clone()
-    } else {
-        file_name.clone()
-    }
-    if base == "uv.lock" || base == "poetry.lock" {
-        let name = ""
-        let version = ""
-        let version_line: u64 = 0
-        let line_no: u64 = 0
-        for raw in text.split("\n") {
-            line_no += 1
-            let line = raw.trim().clone()
-            if line.starts_with("[") {
-                if name == "pyright" && version.len() > 0 {
-                    pins.push((version.clone(), version_line))
-                }
-                name = ""
-                version = ""
-                continue
-            }
-            if line.starts_with("name") && line.contains("=") {
-                let eq = line.find("=") ?? line.len()
-                name = rd_sci_trim_quotes(line[eq + 1..].clone())
-            } else if line.starts_with("version") && line.contains("=") {
-                let eq = line.find("=") ?? line.len()
-                version = rd_sci_trim_quotes(line[eq + 1..].clone())
-                version_line = line_no
-            }
-        }
-        if name == "pyright" && version.len() > 0 {
-            pins.push((version.clone(), version_line))
-        }
-        return pins
-    }
-    if base == "pyproject.toml" {
-        let section = ""
-        let _dependency_array = false
-        let line_no: u64 = 0
-        for raw in text.split("\n") {
-            line_no += 1
-            let line = raw.trim().clone()
-            if line.len() == 0 || line.starts_with("#") {
-                continue
-            }
-            if line.starts_with("[") {
-                let close = line.find("]") ?? line.len()
-                section = if close > 1 { line[1..close].trim().clone() } else { "" }
-                _dependency_array = false
-                continue
-            }
-            let poetry_table = (section.starts_with("tool.poetry") && section.ends_with("dependencies"))
-            if poetry_table {
-                let lower = ascii_lower(line)
-                if lower.starts_with("pyright") && line.contains("=") {
-                    let eq = line.find("=") ?? line.len()
-                    let value = line[eq + 1..].trim().clone()
-                    if value.starts_with("\"") || value.starts_with("'") {
-                        let q = value.byte(0)
-                        let close = value[1..].find(if q == 34 { "\"" } else { "'" }) ?? value.len()
-                        if close < value.len() {
-                            let v = value[1..1 + close].clone()
-                            pins.push((v, line_no))
-                        }
-                    }
-                }
-                continue
-            }
-            if section == "project" || section == "project.optional-dependencies" || section == "dependency-groups" {
-                for pair in rd_find_quoted_contents(line) {
-                    match rd_pyright_extract_pin_from_quoted(pair.0) {
-                        .Some(p) => pins.push((p.0, line_no)),
-                        .None => {}
-                    }
-                }
-            }
-        }
-        return pins
-    }
-    let line_no: u64 = 0
-    for raw in text.split("\n") {
-        line_no += 1
-        match rd_pyright_extract_pin_from_quoted(raw.trim().clone()) {
-            .Some(p) => pins.push((p.0, line_no)),
-            .None => {}
-        }
-    }
-    pins
-}
-
-fn rd_pyright_candidate_file(path: str) -> bool {
-    let base = if path.contains("/") {
-        let slash = path.rfind("/") ?? 0
-        path[slash + 1..].clone()
-    } else {
-        path.clone()
-    }
-    if base == "pyproject.toml" || base == "poetry.lock" || base == "uv.lock" {
-        return true
-    }
-    if (base.starts_with("requirements") || base.starts_with("dev-requirements")
-        || base.starts_with("constraints"))
-        && (base.ends_with(".txt") || base.ends_with(".in") || base.ends_with(".lock"))
-    {
-        return true
-    }
-    (path.contains("/requirements/") || path.contains("/req/") || path.contains("/reqs/"))
-        && (path.ends_with(".txt") || path.ends_with(".in") || path.ends_with(".lock"))
-}
-
-pub fn collect_prefer_pyright_performance_milestone(context: RuleContext) -> Vec<Diagnostic> {
-    let findings = Vec.new()
-    let .Some(scan) = context.scan_context else { return findings }
-    let files: Vec<str> = Vec.new()
-    for path in scan.cached_paths() {
-        if rd_pyright_candidate_file(path) {
-            files.push(path.clone())
-        }
-    }
-    files.sort()
-    for file_name in files {
-        let text = scan.cached_text(file_name) ?? continue
-        let pins = rd_pyright_pins_for(file_name, text)
-        for pin in pins {
-            if !rd_pyright_version_below(pin.0) {
-                continue
-            }
-            let meta = RuleMeta.new(
-                "prefer-pyright-performance-milestone",
-                .Warning,
-                .High,
-                "docs/rules/prefer-pyright-performance-milestone.md",
-            )
-            let diagnostic = rd_build_diagnostic(
-                context,
-                meta,
-                file_name,
-                "Pyright ${pin.0} is pinned below the 1.1.372 performance milestone.".clone(),
-                "Pyright 1.1.372 optimized internal data structures for V8, with an upstream-reported average 12% improvement in type-analyzer performance. End-to-end CI savings depend on the project.",
-                "Upgrade the Pyright pin to at least 1.1.372, regenerate the relevant lockfile, and review any changed diagnostics.",
-                "Compare Pyright wall-clock time on the same runner and inputs before and after upgrading.",
-                "Review the Pyright ${pin.0} pin in $file_name. Upgrade to at least 1.1.372 and refresh the relevant lockfile. Run the existing type-check command and review diagnostic changes; do not suppress new errors automatically or change checking scope.".clone(),
-                30,
-                .None,
-                .None,
-            )
-            diagnostic.location.line = pin.1
-            diagnostic.location.column = 1
-            findings.push(diagnostic)
-            return findings
-        }
-    }
-    findings
-}
-
-
 fn rd_package_spec_tuple(spec: str) -> Option<(u64, u64, u64)> {
     let parsed = rsc_parse_spec3(spec)
     let major = match parsed.0 {
@@ -4880,158 +3894,10 @@ pub fn collect_recommend_webpack_5_latest_patch(context: RuleContext) -> Vec<Dia
     )
 }
 
-fn rd_msw_priority(path: str) -> u64 {
-    let lower = ascii_lower(path)
-    let base = if path.contains("/") {
-        let slash = path.rfind("/") ?? 0
-        path[slash + 1..].clone()
-    } else {
-        path.clone()
-    }
-    let lower_base = ascii_lower(base)
-    if lower_base == "msw.js" || lower_base == "msw.ts" || lower_base == "msw.tsx"
-        || lower_base == "msw.mjs" || lower_base == "msw.cjs"
-        || lower_base == "server.js" || lower_base == "server.ts" || lower_base == "server.tsx"
-        || lower_base == "server.mjs" || lower_base == "server.cjs"
-        || lower.ends_with("/server/index.js") || lower.ends_with("/server/index.ts")
-        || lower.ends_with("/server/index.tsx")
-    {
-        return 0
-    }
-    if lower.contains("mock") || lower.contains("setup") || lower.contains("test") {
-        return 1
-    }
-    2
-}
-
-fn rd_msw_file_compare(a: str, b: str) -> Ordering {
-    let pa = rd_msw_priority(a)
-    let pb = rd_msw_priority(b)
-    if pa < pb {
-        return .Less
-    }
-    if pa > pb {
-        return .Greater
-    }
-    if a < b {
-        .Less
-    } else if a > b {
-        .Greater
-    } else {
-        .Equal
-    }
-}
-
-fn rd_msw_ignored_source(path: str) -> bool {
-    let lower = ascii_lower(path)
-    if lower.ends_with(".snapshot") || lower.ends_with(".snapshot.js") || lower.ends_with(".snapshot.ts") {
-        return true
-    }
-    let segments = path.split("/")
-    let ignored = "dist|build|coverage|vendor|__snapshots__|node_modules".split("|")
-    for segment in segments {
-        let seg = segment.trim().clone()
-        if ignored.contains(seg.clone()) || seg.ends_with(".snapshot") {
-            return true
-        }
-    }
-    false
-}
-
-fn rd_msw_is_source(path: str) -> bool {
-    let lower = ascii_lower(path)
-    if lower.ends_with(".d.ts") || lower.ends_with(".d.mts") || lower.ends_with(".d.cts") {
-        return false
-    }
-    lower.ends_with(".js") || lower.ends_with(".jsx") || lower.ends_with(".mjs")
-        || lower.ends_with(".cjs") || lower.ends_with(".ts") || lower.ends_with(".tsx")
-        || lower.ends_with(".mts") || lower.ends_with(".cts")
-}
-
 pub fn collect_prefer_msw_2_memory_fixes(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let cache = RepositoryTextCache.new()
     collect_prefer_msw_2_memory_fixes_with_cache(context, mut cache)
 }
-
-pub fn collect_prefer_msw_2_memory_fixes_with_cache(
-    context: RuleContext,
-    mut cache: RepositoryTextCache,
-) -> Vec<Diagnostic> needs { std.sys.Fs } {
-    let findings = Vec.new()
-    let .Some(scan) = context.scan_context else { return findings }
-    let spec = match rd_package_dep_spec(scan, "msw") {
-        .Some(v) => v,
-        .None => return findings
-    }
-    let parsed = match rd_package_spec_tuple(spec) {
-        .Some(v) => v,
-        .None => return findings
-    }
-    if rd_triple_cmp(parsed, (2, 10, 2)) == .Less || rd_triple_cmp(parsed, (2, 12, 8)) != .Less {
-        return findings
-    }
-    let candidates: Vec<str> = Vec.new()
-    for path in scan.cached_paths() {
-        if rd_msw_is_source(path) && !rd_msw_ignored_source(path) {
-            candidates.push(path.clone())
-        }
-    }
-    candidates.sort_by { a, b => rd_msw_file_compare(a, b) }
-    let evidence = ""
-    let mut_count: u64 = 0
-    for path in candidates {
-        if mut_count >= 200 {
-            break
-        }
-        mut_count += 1
-        let text = scan.lazy_text_read_cached_view(mut cache, path.clone()) ?? continue
-        if text.len() > 500000 || !text.contains("msw/node") {
-            continue
-        }
-        let audit = source_audit_parse(path, text)
-        let mut_found = false
-        for imp in audit.imports {
-            if !imp.reexport && imp.source == "msw/node" && imp.restricted
-                && (imp.is_namespace || imp.names.contains("setupServer"))
-            {
-                mut_found = true
-            }
-        }
-        if mut_found {
-            evidence = path.clone()
-            break
-        }
-    }
-    if evidence.len() == 0 {
-        return findings
-    }
-    let text = scan.cached_text("package.json") ?? ""
-    let (line, col) = rd_package_json_key_location(text, "msw")
-    let meta = RuleMeta.new(
-        "prefer-msw-2-memory-fixes",
-        .Warning,
-        .Medium,
-        "docs/rules/prefer-msw-2-memory-fixes.md",
-    )
-    let diagnostic = rd_build_diagnostic(
-        context,
-        meta,
-        "package.json",
-        "Repository uses MSW $spec with a Node setupServer import in $evidence, below the 2.12.8 memory-fix milestone.".clone(),
-        "MSW 2.12.8 updates @mswjs/interceptors to the 0.41 line, which removes passthrough socket listeners on close and correctly frees HTTP parsers. An upstream Node reproduction and a local repeated-request comparison show reduced retained heap with this update. This addresses specific resource leaks, not all memory issues, and does not establish faster individual requests or a whole-CI speedup. Import presence alone does not prove CI execution.",
-        "Upgrade MSW to at least 2.12.8 within the existing 2.x major and regenerate the lockfile with the current package manager. Verify resolved interceptor dependencies, Node.js and test-runner compatibility. Preserve request assertions, passthrough/network policy, timer behavior, resetHandlers() and close() cleanup. Do not blindly override @mswjs/interceptors or migrate to MSW 3 solely for this finding.",
-        "Compare GC-settled retained heap across repeated requests, peak RSS, worker restarts/OOMs and complete suite time using the same Node.js version, HTTP client, passthrough behavior, fixtures and cleanup. A lower heap slope is not proof of a lower RSS peak or a faster CI job.",
-        "Review root package.json and Node mocking in $evidence. Upgrade MSW $spec to at least 2.12.8 while staying on 2.x, regenerate its lockfile, and verify resolved interceptor dependencies and runner compatibility. Preserve request assertions, network policy, timers, resetHandlers and close cleanup. Measure repeated-run heap and actual suite time; do not force a major migration, transitive override, or removal of mocks.".clone(),
-        50,
-        .None,
-        .None,
-    )
-    diagnostic.location.line = line
-    diagnostic.location.column = col
-    findings.push(diagnostic)
-    findings
-}
-
 
 fn rd_collect_prisma_milestone<S: Show>(
     context: RuleContext,
@@ -5045,8 +3911,9 @@ fn rd_collect_prisma_milestone<S: Show>(
 ) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
-    let spec_prisma = rd_package_dep_spec(scan, "prisma")
-    let spec_client = rd_package_dep_spec(scan, "@prisma/client")
+    let .Some(pkg) = rd_manifest_package_json(scan, "package.json") else { return findings }
+    let spec_prisma = rsc_locked_spec(scan, pkg, ["prisma"])
+    let spec_client = rsc_locked_spec(scan, pkg, ["@prisma/client"])
     let mut_major: u64 = 0
     let mut_has = false
     match spec_prisma.clone() {
@@ -5080,7 +3947,7 @@ fn rd_collect_prisma_milestone<S: Show>(
     match spec_prisma {
         .Some(sp) => match rd_package_spec_tuple(sp) {
             .Some(t) => {
-                if t.0 == milestone.0 && rd_triple_cmp(t, milestone) == .Less {
+                if t.0 == milestone.0 && (version_spec_is_below(sp, milestone) ?? false) {
                     offender_name = "prisma"
                     offender_spec = sp.clone()
                     mut_found = true
@@ -5094,7 +3961,7 @@ fn rd_collect_prisma_milestone<S: Show>(
         match spec_client {
             .Some(sc) => match rd_package_spec_tuple(sc) {
                 .Some(t) => {
-                    if t.0 == milestone.0 && rd_triple_cmp(t, milestone) == .Less {
+                    if t.0 == milestone.0 && (version_spec_is_below(sc, milestone) ?? false) {
                         offender_name = "@prisma/client"
                         offender_spec = sc.clone()
                         mut_found = true
@@ -5187,7 +4054,6 @@ pub fn collect_prefer_prisma_7_minor_performance_milestone(context: RuleContext)
         42,
     )
 }
-
 
 fn rd_manifest_package_json(scan: RepositoryScanContext, manifest: str) -> Option<YamlValue> {
     if scan.package_json_values.contains(manifest.clone()) {
@@ -5330,6 +4196,13 @@ pub fn collect_prefer_vitest_performance_milestone(context: RuleContext) -> Vec<
     findings
 }
 
+@derive(Copy)
+struct RdMavenArgs {
+    lifecycle: bool
+    parallel_configured: bool
+    opaque: bool
+    inactive: bool
+}
 
 fn rd_maven_word_is_lifecycle(word: str) -> bool {
     word == "compile" || word == "test" || word == "package" || word == "verify"
@@ -5349,7 +4222,7 @@ fn rd_maven_threads_value_ok(value: str) -> bool {
         if b >= 48 && b <= 57 {
             mut_digit = true
             mut_i += 1
-        } else if b == 46 && !mut_dot {
+        } else if b == 46 && !mut_dot && mut_i > 0 {
             mut_dot = true
             mut_i += 1
         } else {
@@ -5365,129 +4238,320 @@ fn rd_maven_threads_value_ok(value: str) -> bool {
     mut_i == v.len()
 }
 
-fn rd_maven_parse_words(words: Vec<str>) -> (bool, bool, bool) {
-    // Returns (lifecycle, parallel_configured, inactive)
-    let lifecycle = false
-    let parallel = false
-    let inactive = false
+fn rd_maven_value_options() -> Vec<str> {
+    "-D|--define|-P|--activate-profiles|-pl|--projects|-f|--file|-s|--settings|-gs|--global-settings|-t|--toolchains|-gt|--global-toolchains|-rf|--resume-from|-b|--builder|-l|--log-file|-emp|--encrypt-master-password|-ep|--encrypt-password"
+        .split("|")
+}
+
+fn rd_maven_boolean_options() -> Vec<str> {
+    "-B|--batch-mode|-q|--quiet|-e|--errors|-X|--debug|-V|--show-version|-o|--offline|-U|--update-snapshots|-nsu|--no-snapshot-updates|-N|--non-recursive|-am|--also-make|-amd|--also-make-dependents|-fae|--fail-at-end|-ff|--fail-fast|-fn|--fail-never|-C|--strict-checksums|-c|--lax-checksums|-ntp|--no-transfer-progress"
+        .split("|")
+}
+
+fn rd_maven_parse_words(words: Vec<str>) -> RdMavenArgs {
+    let mut_lifecycle = false
+    let mut_parallel = false
+    let mut_opaque = false
+    let mut_inactive = false
+    let value_options = rd_maven_value_options()
+    let boolean_options = rd_maven_boolean_options()
     let i: u64 = 0
-    while i < words.len() {
-        let word = words[i].clone()
-        let eq = word.find("=") ?? word.len()
-        let name = if eq < word.len() { word[..eq].clone() } else { word.clone() }
+    let mut_i = i
+    while mut_i < words.len() {
+        let word = words[mut_i].clone()
+        let has_eq = word.contains("=")
+        let eq_index = if has_eq { word.find("=") ?? word.len() } else { word.len() }
+        let name = if has_eq { word[..eq_index].clone() } else { word.clone() }
         if word == "--" {
-            let mut_j = i + 1
+            let mut_j = mut_i + 1
             while mut_j < words.len() {
                 if rd_maven_word_is_lifecycle(words[mut_j].clone()) {
-                    lifecycle = true
+                    mut_lifecycle = true
                 }
                 mut_j += 1
             }
             break
         }
-        if name == "-h" || name == "--help" || name == "-v" || name == "--version" {
-            inactive = true
-        } else if name == "-T" || name == "--threads" {
-            let value = if eq < word.len() {
-                word[eq + 1..].clone()
-            } else if i + 1 < words.len() {
-                i += 1
-                words[i].clone()
-            } else {
-                ""
-            }
-            if rd_maven_threads_value_ok(value) {
-                parallel = true
-            }
-        } else if word.starts_with("-T") && word.len() > 2 {
-            let value = word[2..].clone()
-            if rd_maven_threads_value_ok(value) {
-                parallel = true
-            }
-        } else if rd_maven_word_is_lifecycle(word) {
-            lifecycle = true
-        }
-        i += 1
-    }
-    (lifecycle, parallel, inactive)
-}
-
-fn rd_maven_step_has_untuned_lifecycle(run: str) -> bool {
-    let count: u64 = 0
-    for segment in shell_command_segments(run) {
-        let words_opt = static_shell_words(segment)
-        let .Some(words) = words_opt else { continue }
-        let mut_i: u64 = 0
-        if words.len() > 0 && words[0] == "env" {
-            mut_i = 1
-        }
-        while mut_i < words.len() {
-            let w = words[mut_i].clone()
-            if w.contains("=") && !w.starts_with("-") {
+        let is_threads = name == "-T" || name == "--threads"
+            || (word.starts_with("-T") && word.len() > 2)
+        if is_threads {
+            let value_opt: Option<str> = if is_threads && name != "-T" && name != "--threads" {
+                .Some(word[2..].clone())
+            } else if has_eq {
+                .Some(word[eq_index + 1..].clone())
+            } else if mut_i + 1 < words.len() {
                 mut_i += 1
+                .Some(words[mut_i].clone())
             } else {
-                break
+                .None
             }
-        }
-        if mut_i >= words.len() {
-            continue
-        }
-        let cmd = words[mut_i].clone().replace("\\", "/")
-        let base = if cmd.contains("/") {
-            let slash = cmd.rfind("/") ?? 0
-            cmd[slash + 1..].clone()
-        } else {
-            cmd.clone()
-        }
-        let exe = base.replace(".cmd", "")
-        if exe != "mvn" && exe != "mvnw" {
-            continue
-        }
-        let args: Vec<str> = Vec.new()
-        let mut_j = mut_i + 1
-        while mut_j < words.len() {
-            args.push(words[mut_j].clone())
-            mut_j += 1
-        }
-        let parsed = rd_maven_parse_words(args)
-        if parsed.0 && !parsed.1 && !parsed.2 {
-            count += 1
-        }
-    }
-    count > 0
-}
-
-fn rd_maven_config_has_threads(scan: RepositoryScanContext) -> bool {
-    if !scan.cached_has(".mvn/maven.config") {
-        return false
-    }
-    let text = scan.cached_text(".mvn/maven.config") ?? return false
-    let words: Vec<str> = Vec.new()
-    for raw in text.split("\n") {
-        let line = raw.trim().clone()
-        if line.len() == 0 || line.starts_with("#") {
-            continue
-        }
-        for w in line.split(" ") {
-            let t = w.trim().clone()
-            if t.len() > 0 {
-                words.push(t)
+            match value_opt {
+                .Some(value) => {
+                    if value.len() > 0 && rd_maven_threads_value_ok(value) {
+                        mut_parallel = true
+                    } else {
+                        mut_opaque = true
+                    }
+                }
+                .None => {
+                    mut_opaque = true
+                }
             }
-        }
-    }
-    let mut_i: u64 = 0
-    while mut_i < words.len() {
-        let w = words[mut_i].clone()
-        if w == "-T" || w == "--threads" {
-            if mut_i + 1 < words.len() && rd_maven_threads_value_ok(words[mut_i + 1].clone()) {
-                return true
+        } else if value_options.contains(name.clone()) {
+            let value_opt: Option<str> = if has_eq {
+                .Some(word[eq_index + 1..].clone())
+            } else if mut_i + 1 < words.len() {
+                mut_i += 1
+                .Some(words[mut_i].clone())
+            } else {
+                .None
             }
-        } else if w.starts_with("--threads=") && rd_maven_threads_value_ok(w[10..].clone()) {
-            return true
-        } else if w.starts_with("-T") && w.len() > 2 && rd_maven_threads_value_ok(w[2..].clone()) {
-            return true
+            match value_opt {
+                .Some(value) => {
+                    if value.len() == 0 {
+                        mut_opaque = true
+                    }
+                }
+                .None => {
+                    mut_opaque = true
+                }
+            }
+        } else if (word.starts_with("-D") && word.len() > 2)
+            || (word.starts_with("-P") && word.len() > 2)
+        {
+            // Attached system properties and profiles are values, not goals.
+        } else if word == "-h" || word == "--help" || word == "-v" || word == "--version" {
+            mut_inactive = true
+        } else if word.starts_with("-") && !boolean_options.contains(word.clone()) {
+            mut_opaque = true
+        } else if rd_maven_word_is_lifecycle(word) {
+            mut_lifecycle = true
         }
         mut_i += 1
+    }
+    RdMavenArgs {
+        lifecycle: mut_lifecycle,
+        parallel_configured: mut_parallel,
+        opaque: mut_opaque,
+        inactive: mut_inactive,
+    }
+}
+
+fn rd_maven_strip_config_comments(text: str) -> str {
+    let cleaned = ""
+    let first = true
+    for raw in text.split("\n") {
+        let trimmed = raw.trim().clone()
+        if trimmed.starts_with("#") {
+            continue
+        }
+        if !first {
+            cleaned.push(" ")
+        }
+        first = false
+        cleaned.push(raw)
+    }
+    cleaned
+}
+
+fn rd_maven_configures_threads(text: str) -> Option<bool> {
+    let cleaned = rd_maven_strip_config_comments(text)
+    let .Some(words) = static_shell_words(cleaned) else { return .None }
+    let parsed = rd_maven_parse_words(words)
+    if parsed.opaque {
+        return .None
+    }
+    .Some(parsed.parallel_configured)
+}
+
+fn rd_maven_env_str(env: Map<str, YamlValue>, key: str) -> Option<str> {
+    match env.get(key) ?? .Null {
+        .Str(s) => .Some(s.clone()),
+        _ => .None
+    }
+}
+
+fn rd_maven_command_basename(word: str) -> str {
+    let normalized = word.replace("\\", "/")
+    let slash = normalized.rfind("/") ?? normalized.len()
+    if slash < normalized.len() {
+        normalized[slash + 1..].clone()
+    } else {
+        normalized
+    }
+}
+
+fn rd_maven_command_dirname(word: str) -> str {
+    let normalized = word.replace("\\", "/")
+    let slash = normalized.rfind("/") ?? normalized.len()
+    if slash >= normalized.len() {
+        return "."
+    }
+    if slash == 0 {
+        return "/"
+    }
+    normalized[..slash].clone()
+}
+
+fn rd_maven_collect_commands(
+    text: str,
+    environment: Map<str, YamlValue>,
+) -> Vec<RdMavenArgs> {
+    let out: Vec<RdMavenArgs> = Vec.new()
+    if text.contains("$(") || text.contains("`") || has_shell_input_document(text) {
+        return out
+    }
+    let guard_words = "if|then|else|for|while|until|case|function|unset|source|.".split("|")
+    for words in shell_commands(text) {
+        if words.len() > 0 && guard_words.contains(words[0].clone()) {
+            return out
+        }
+    }
+    let env: Map<str, YamlValue> = Map.new()
+    environment.for_each { key, value =>
+        let _ = env.insert(key.clone(), value.clone())
+    }
+    for segment in shell_command_segments(text) {
+        let .Some(words) = static_shell_words(segment) else { continue }
+        if words.len() == 0 {
+            continue
+        }
+        if words[0] == "export" {
+            let mut_j: u64 = 1
+            while mut_j < words.len() {
+                let assignment = words[mut_j]
+                let equals = assignment.find("=") ?? assignment.len()
+                if equals > 0 && equals < assignment.len() {
+                    let _ = env.insert(
+                        assignment[..equals].clone(),
+                        .Str(assignment[equals + 1..].clone()),
+                    )
+                }
+                mut_j += 1
+            }
+            continue
+        }
+        if words[0] == "unset" {
+            let mut_j: u64 = 1
+            while mut_j < words.len() {
+                let _ = env.remove(words[mut_j])
+                mut_j += 1
+            }
+            continue
+        }
+        let local_env: Map<str, YamlValue> = Map.new()
+        env.for_each { key, value =>
+            let _ = local_env.insert(key.clone(), value.clone())
+        }
+        let mut_index: u64 = if words[0] == "env" { 1 } else { 0 }
+        while mut_index < words.len() && mbc_is_env_assignment(words[mut_index]) {
+            let assignment = words[mut_index]
+            let equals = assignment.find("=") ?? assignment.len()
+            let _ = local_env.insert(
+                assignment[..equals].clone(),
+                .Str(assignment[equals + 1..].clone()),
+            )
+            mut_index += 1
+        }
+        if mut_index >= words.len() {
+            continue
+        }
+        let executable = rd_maven_command_basename(words[mut_index])
+        mut_index += 1
+        if executable != "mvn" && executable != "mvnw" && executable != "mvn.cmd"
+            && executable != "mvnw.cmd"
+        {
+            continue
+        }
+        let inherited_opt_opt = rd_maven_env_str(local_env, "MAVEN_ARGS")
+        let inherited: Vec<str> = match inherited_opt_opt {
+            .Some(raw) => {
+                match static_shell_words(raw) {
+                    .Some(ws) => ws,
+                    .None => continue
+                }
+            }
+            .None => Vec.new()
+        }
+        let combined: Vec<str> = Vec.new()
+        for word in inherited {
+            combined.push(word.clone())
+        }
+        let mut_j = mut_index
+        while mut_j < words.len() {
+            combined.push(words[mut_j].clone())
+            mut_j += 1
+        }
+        out.push(rd_maven_parse_words(combined))
+    }
+    out
+}
+
+fn rd_maven_uses_maven(context: RuleContext, workflows: Vec<WorkflowDocument>) -> bool {
+    let .Some(scan) = context.scan_context else { return false }
+    for name in ["pom.xml", "mvnw", "mvnw.cmd"] {
+        if scan.cached_has(name) {
+            return true
+        }
+    }
+    for workflow in workflows {
+        for job in workflow.jobs {
+            for step in job.steps {
+                let mut_cwd = workflow_working_directory(workflow, job, step)
+                for segment in shell_command_segments(step.run ?? "") {
+                    let .Some(words) = static_shell_words(segment) else { continue }
+                    if words.len() == 0 {
+                        continue
+                    }
+                    if words[0] == "cd" && words.len() > 1 {
+                        mut_cwd = mbc_posix_join(mut_cwd, words[1].clone())
+                        continue
+                    }
+                    let tool = words[0]
+                    let tool_norm = tool.replace("\\", "/")
+                    let base = rd_maven_command_basename(tool_norm)
+                    if base != "mvn" && base != "mvnw" {
+                        continue
+                    }
+                    let dir_part = rd_maven_command_dirname(tool_norm)
+                    let relative_root = mbc_posix_normalize(
+                        mbc_posix_join(mut_cwd, dir_part),
+                    )
+                    if relative_root.starts_with("/") || relative_root == ".."
+                        || relative_root.starts_with("../")
+                    {
+                        continue
+                    }
+                    let pom = mbc_posix_join(relative_root, "pom.xml")
+                    let mvnw = mbc_posix_join(relative_root, "mvnw")
+                    if scan.cached_has(pom) || scan.cached_has(mvnw) {
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn rd_maven_root_pom_has_modules(text: str) -> bool {
+    let mut_pos: u64 = 0
+    while mut_pos < text.len() {
+        let rel = text[mut_pos..].find("<modules") ?? text.len()
+        if rel >= text.len() {
+            return false
+        }
+        let end = mut_pos + rel + 8
+        if end >= text.len() {
+            return true
+        }
+        let b = text.byte(end)
+        let word = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            || b == 95
+        if !word {
+            return true
+        }
+        mut_pos = mut_pos + rel + 1
     }
     false
 }
@@ -5497,17 +4561,21 @@ pub fn collect_maven_parallel_not_enabled(
     workflows: Vec<WorkflowDocument>,
 ) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    let .Some(scan) = context.scan_context else { return findings }
-    if !scan.cached_has("pom.xml") {
+    if !rd_maven_uses_maven(context, workflows) {
         return findings
     }
+    let .Some(scan) = context.scan_context else { return findings }
     let has_untuned = false
     for workflow in workflows {
         for job in workflow.jobs {
             for step in job.steps {
-                let run = step.run ?? ""
-                if rd_maven_step_has_untuned_lifecycle(run) {
-                    has_untuned = true
+                let env = workflow_step_env(workflow, job, step)
+                for command in rd_maven_collect_commands(step.run ?? "", env) {
+                    if command.lifecycle && !command.parallel_configured && !command.opaque
+                        && !command.inactive
+                    {
+                        has_untuned = true
+                    }
                 }
             }
         }
@@ -5515,15 +4583,29 @@ pub fn collect_maven_parallel_not_enabled(
     if !has_untuned {
         return findings
     }
-    if rd_maven_config_has_threads(scan) {
-        return findings
+    if scan.cached_has(".mvn/maven.config") {
+        let config = scan.cached_text(".mvn/maven.config") ?? ""
+        if config.len() > 0 {
+            match rd_maven_configures_threads(config) {
+                .Some(false) => {}
+                _ => return findings
+            }
+        }
     }
     let root_pom = scan.cached_text("pom.xml") ?? ""
-    let root_has_modules = root_pom.contains("<modules")
+    let root_has_modules = rd_maven_root_pom_has_modules(root_pom)
     let pom_count: u64 = 0
     for path in scan.cached_paths() {
-        if path == "pom.xml" || path.ends_with("/pom.xml") {
+        if path == "pom.xml" {
             pom_count += 1
+        } else if path.ends_with("/pom.xml") {
+            let parts = path.split("/")
+            if parts.len() == 2 {
+                let dir = parts[0].clone()
+                if !dir.starts_with(".") && dir != "target" && dir != "node_modules" {
+                    pom_count += 1
+                }
+            }
         }
     }
     if !root_has_modules && pom_count < 2 {
@@ -5551,7 +4633,6 @@ pub fn collect_maven_parallel_not_enabled(
     findings.push(diagnostic)
     findings
 }
-
 
 fn rd_pnpm_version_below_1210(value: str) -> bool {
     let text = value.trim().clone()
@@ -5645,7 +4726,7 @@ pub fn collect_prefer_pnpm_12_10(context: RuleContext) -> Vec<Diagnostic> {
     }
     let text = scan.cached_text("package.json") ?? ""
     let anchor = if uses_dev_manager { "devEngines" } else { "packageManager" }
-    let (line, col) = rd_package_json_key_location(text, anchor)
+    let (line, col) = rdy_json_field_location(text, anchor)
     let meta = RuleMeta.new(
         "prefer-pnpm-12-10",
         .Warning,
@@ -5921,7 +5002,6 @@ pub fn collect_prefer_tsrs_over_tsgolint(context: RuleContext) -> Vec<Diagnostic
     }
     findings
 }
-
 
 fn rd_tf_files(scan: RepositoryScanContext) -> Vec<str> {
     if scan.inventory_ready {
@@ -6460,7 +5540,6 @@ pub fn collect_terraform_pagerduty_team_membership_version_with_cache(
     findings
 }
 
-
 fn rd_cdk_exact_version_spec(spec: str) -> bool {
     let trimmed = spec.trim().clone()
     if trimmed.len() == 0 {
@@ -6510,7 +5589,7 @@ fn rd_cdk_exact_version_spec(spec: str) -> bool {
 }
 
 fn rd_cdk_version_for_dep(scan: RepositoryScanContext, dep: str) -> Option<PcdkSemver> {
-    let spec = rd_package_dep_spec(scan, dep) ?? return .None
+    let spec = rlf_read_locked_root_version(scan, dep) ?? (rd_package_dep_spec(scan, dep) ?? return .None)
     if !rd_cdk_exact_version_spec(spec) {
         return .None
     }
@@ -6996,197 +6075,394 @@ pub fn collect_prefer_cdk_asset_build_concurrency_with_cache(
     findings
 }
 
-
-fn rd_tc_parse_number(text: str, start: u64) -> Option<(u64, u64)> {
-    let i = start
-    let value: u64 = 0
-    let any = false
-    while i < text.len() {
-        let b = text.byte(i)
-        if b >= 48 && b <= 57 {
-            any = true
-            value = value * 10 + (b - 48).to_u64()
-            i += 1
-        } else if b == 95 {
-            i += 1
-        } else {
-            break
-        }
-    }
-    if any {
-        .Some((value, i))
-    } else {
-        .None
-    }
-}
-
-fn rd_tc_extract_sleep_after_start(text: str, start: u64) -> Option<(u64, u64)> {
-    let after = start
-    let mut_i = after
-    while mut_i < text.len() {
-        let b = text.byte(mut_i)
-        if b == 32 || b == 9 || b == 10 || b == 13 || b == 59 {
-            mut_i += 1
-        } else {
-            break
-        }
-    }
-    if !starts_with_at(text, mut_i, "await") {
-        return .None
-    }
-    let await_idx = mut_i
-    mut_i += 5
-    while mut_i < text.len() && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9 || text.byte(mut_i) == 10) {
-        mut_i += 1
-    }
-    if starts_with_at(text, mut_i, "new") {
-        let window_end = if mut_i + 300 < text.len() { mut_i + 300 } else { text.len() }
-        let rel = text[mut_i..window_end].find("setTimeout(") ?? return .None
-        let st = mut_i + rel + "setTimeout(".len()
-        let comma_rel = text[st..window_end].find(",") ?? return .None
-        let after_comma = st + comma_rel + 1
-        let mut_j = after_comma
-        while mut_j < text.len() && (text.byte(mut_j) == 32 || text.byte(mut_j) == 9 || text.byte(mut_j) == 10) {
-            mut_j += 1
-        }
-        match rd_tc_parse_number(text, mut_j) {
-            .Some(pair) => {
-                if pair.0 > 0 {
-                    return .Some((await_idx, pair.0))
-                }
-            }
-            .None => {}
-        }
-        return .None
-    }
-    if starts_with_at(text, mut_i, "setTimeout(") {
-        let st = mut_i + "setTimeout(".len()
-        let mut_j = st
-        while mut_j < text.len() && (text.byte(mut_j) == 32 || text.byte(mut_j) == 9 || text.byte(mut_j) == 10) {
-            mut_j += 1
-        }
-        match rd_tc_parse_number(text, mut_j) {
-            .Some(pair) => {
-                if pair.0 > 0 {
-                    return .Some((await_idx, pair.0))
-                }
-            }
-            .None => {}
-        }
-    }
-    .None
-}
-
-fn rd_tc_find_awaited_sleeps(text: str) -> Vec<(u64, u64)> {
-    let out: Vec<(u64, u64)> = Vec.new()
-    let pos: u64 = 0
-    while pos < text.len() {
-        let rel = text[pos..].find(".start(") ?? text.len()
-        if rel >= text.len() {
-            break
-        }
-        let dot_idx = pos + rel
-        let mut_i = dot_idx + ".start(".len()
-        while mut_i < text.len() && (text.byte(mut_i) == 32 || text.byte(mut_i) == 9) {
-            mut_i += 1
-        }
-        if mut_i >= text.len() || text.byte(mut_i) != 41 {
-            pos = dot_idx + 7
-            continue
-        }
-        let after = mut_i + 1
-        // Check there is an await before this start expression in the same statement.
-        let low = if dot_idx > 200 { dot_idx - 200 } else { 0 }
-        let before = text[low..dot_idx].clone()
-        if !before.contains("await") {
-            pos = after
-            continue
-        }
-        match rd_tc_extract_sleep_after_start(text, after) {
-            .Some(hit) => {
-                out.push(hit)
-                pos = hit.0 + 5
-            }
-            .None => {
-                pos = after
-            }
-        }
-    }
-    out
-}
-
 pub fn collect_testcontainers_node_fixed_sleep_after_start(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
     let cache = RepositoryTextCache.new()
     collect_testcontainers_node_fixed_sleep_after_start_with_cache(context, mut cache)
 }
 
-pub fn collect_testcontainers_node_fixed_sleep_after_start_with_cache(
-    context: RuleContext,
-    mut cache: RepositoryTextCache,
-) -> Vec<Diagnostic> needs { std.sys.Fs } {
-    let findings = Vec.new()
-    let .Some(scan) = context.scan_context else { return findings }
-    let files: Vec<str> = Vec.new()
-    for path in scan.cached_paths() {
-        if rd_msw_is_source(path) && !rd_msw_ignored_source(path) {
-            files.push(path.clone())
-        }
-    }
-    files.sort()
-    let meta = RuleMeta.new(
-        "testcontainers-node-fixed-sleep-after-start",
-        .Warning,
-        .Medium,
-        "docs/rules/testcontainers-node-fixed-sleep-after-start.md",
-    )
-    let mut_count: u64 = 0
-    for file in files {
-        if mut_count >= 200 {
-            break
-        }
-        mut_count += 1
-        let source = scan.lazy_text_read_cached_view(mut cache, file.clone()) ?? continue
-        if source.len() > 500000 || !source.contains("testcontainers") || !source.contains("start") {
-            continue
-        }
-        for hit in rd_tc_find_awaited_sleeps(source) {
-            let (line, col) = line_column_for_index(source, hit.0)
-            let millis = hit.1
-            let diagnostic = rd_build_diagnostic(
-                context,
-                meta,
-                file,
-                "${file} waits a fixed $millis ms immediately after awaiting Testcontainers startup.".clone(),
-                "Awaiting Testcontainers start() already applies its configured wait strategy. A following fixed delay adds its full duration on every execution, even if the service is ready sooner, and may still be insufficient on slow CI runners. Port readiness is not necessarily application readiness; source presence alone does not prove CI execution or a measured whole-suite speedup.",
-                "Review what the delay protects. Replace startup padding with a bounded withWaitStrategy(Wait.forHttp(...)), healthcheck, log, or application-specific readiness condition. Retain intentional elapsed-time assertions or required stabilization. Preserve startup timeouts, request assertions, isolation, stop()/cleanup, and Ryuk; do not simply delete synchronization or enable cross-run reuse.",
-                "Measure startup-to-ready and total suite duration across repeated cold and slow-runner runs. Count executions of this delay, include readiness-check overhead, and verify timeout/failure paths, stabilization, and cleanup. One successful fast run does not prove the sleep is unnecessary.",
-                "Review the fixed $millis ms delay after Testcontainers startup in $file. Determine whether it is readiness padding, stabilization, or an elapsed-time assertion. Replace only padding with the correct bounded wait strategy. Preserve isolation, assertions, timeouts, stop/cleanup, and Ryuk; do not introduce cross-run reuse or assume shared containers outperform per-test parallel startup. Measure actual suite impact.".clone(),
-                50,
-                .None,
-                .None,
-            )
-            diagnostic.location.line = line
-            diagnostic.location.column = col
-            findings.push(diagnostic)
-        }
-    }
-    findings
-}
-
-
 struct RdJavaContainer {
     name: str
-    line: u64
     offset: u64
 }
 
-fn rd_java_test_files(scan: RepositoryScanContext) -> Vec<str> {
+fn jtr_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn jtr_is_ident_start(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn jtr_is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+fn jtr_ws_end(text: str, start: u64) -> u64 {
+    let i = start
+    while i < text.len() && jtr_is_ws(text.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+fn jtr_mask_java(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let mut_i = i
+    while mut_i < text.len() {
+        let b = text.byte(mut_i)
+        let next: u8 = if mut_i + 1 < text.len() { text.byte(mut_i + 1) } else { 0 }
+        if b == 47 && next == 47 {
+            while mut_i < text.len() && text.byte(mut_i) != 10 {
+                out.push(" ")
+                mut_i += 1
+            }
+            continue
+        }
+        if b == 47 && next == 42 {
+            out.push("  ")
+            mut_i += 2
+            while mut_i < text.len() {
+                if text.byte(mut_i) == 42 && mut_i + 1 < text.len()
+                    && text.byte(mut_i + 1) == 47
+                {
+                    out.push("  ")
+                    mut_i += 2
+                    break
+                }
+                let c = text.byte(mut_i)
+                if c == 10 || c == 13 {
+                    out.push(text[mut_i..mut_i + 1].clone())
+                    mut_i += 1
+                } else {
+                    let e = utf8_char_end(text, mut_i)
+                    let mut_j = mut_i
+                    while mut_j < e {
+                        out.push(" ")
+                        mut_j += 1
+                    }
+                    mut_i = e
+                }
+            }
+            continue
+        }
+        if b == 34 || b == 39 {
+            let triple = b == 34 && mut_i + 2 < text.len() && text.byte(mut_i + 1) == 34
+                && text.byte(mut_i + 2) == 34
+            let delim: u64 = if triple { 3 } else { 1 }
+            let mut_d: u64 = 0
+            while mut_d < delim {
+                out.push(" ")
+                mut_d += 1
+            }
+            mut_i += delim
+            while mut_i < text.len() {
+                let c = text.byte(mut_i)
+                if c == 92 && mut_i + 1 < text.len() {
+                    out.push(" ")
+                    mut_i += 1
+                    let n = text.byte(mut_i)
+                    if n == 10 || n == 13 {
+                        out.push(text[mut_i..mut_i + 1].clone())
+                        mut_i += 1
+                    } else {
+                        let e = utf8_char_end(text, mut_i)
+                        let mut_j = mut_i
+                        while mut_j < e {
+                            out.push(" ")
+                            mut_j += 1
+                        }
+                        mut_i = e
+                    }
+                    continue
+                }
+                if triple {
+                    if c == 34 && mut_i + 2 < text.len() && text.byte(mut_i + 1) == 34
+                        && text.byte(mut_i + 2) == 34
+                    {
+                        out.push("   ")
+                        mut_i += 3
+                        break
+                    }
+                } else if c == b {
+                    out.push(" ")
+                    mut_i += 1
+                    break
+                }
+                if c == 10 || c == 13 {
+                    out.push(text[mut_i..mut_i + 1].clone())
+                    mut_i += 1
+                } else {
+                    let e = utf8_char_end(text, mut_i)
+                    let mut_j = mut_i
+                    while mut_j < e {
+                        out.push(" ")
+                        mut_j += 1
+                    }
+                    mut_i = e
+                }
+            }
+            continue
+        }
+        let e = utf8_char_end(text, mut_i)
+        out.push(text[mut_i..e].clone())
+        mut_i = e
+    }
+    let _ = i;
+    out
+}
+
+fn jtr_blank_imports_packages(code: str) -> str {
+    let out = ""
+    let mut_i: u64 = 0
+    while mut_i < code.len() {
+        let before_ok = mut_i == 0 || !jtr_is_word_byte(code.byte(mut_i - 1))
+        let mut_kw_len: u64 = 0
+        if before_ok {
+            if starts_with_at(code, mut_i, "import") {
+                mut_kw_len = 6
+            } else if starts_with_at(code, mut_i, "package") {
+                mut_kw_len = 7
+            }
+        }
+        if mut_kw_len > 0 {
+            let after = mut_i + mut_kw_len
+            if after < code.len() && jtr_is_ws(code.byte(after)) {
+                let ws_end = jtr_ws_end(code, after)
+                if ws_end > after {
+                    let rel = code[ws_end..].find(";") ?? code.len()
+                    if rel < code.len() {
+                        let semi = ws_end + rel
+                        while mut_i <= semi {
+                            let c = code.byte(mut_i)
+                            if c == 10 || c == 13 {
+                                out.push(code[mut_i..mut_i + 1].clone())
+                            } else {
+                                out.push(" ")
+                            }
+                            mut_i += 1
+                        }
+                        continue
+                    }
+                }
+            }
+        }
+        let e = utf8_char_end(code, mut_i)
+        out.push(code[mut_i..e].clone())
+        mut_i = e
+    }
+    out
+}
+
+fn jtr_parse_angle(text: str, start: u64) -> Option<u64> {
+    if start >= text.len() || text.byte(start) != 60 {
+        return .None
+    }
+    let mut_i = start + 1
+    while mut_i < text.len() {
+        let c = text.byte(mut_i)
+        if c == 62 {
+            return .Some(mut_i + 1)
+        }
+        if c == 59 || c == 61 || c == 123 || c == 125 || c == 40 || c == 41 {
+            return .None
+        }
+        mut_i += 1
+    }
+    .None
+}
+
+fn jtr_count_declarations(source: str, name: str) -> u64 {
+    let mut_count: u64 = 0
+    let pos = 0
+    let mut_pos = pos
+    while mut_pos < source.len() {
+        let rel = source[mut_pos..].find(name) ?? source.len()
+        if rel >= source.len() {
+            break
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || !jtr_is_word_byte(source.byte(idx - 1))
+        let after_name = idx + name.len()
+        let after_ok = after_name >= source.len() || !jtr_is_word_byte(source.byte(after_name))
+        if before_ok && after_ok && idx > 0 && jtr_is_ws(source.byte(idx - 1)) {
+            let mut_j = idx
+            while mut_j > 0 && jtr_is_ws(source.byte(mut_j - 1)) {
+                mut_j -= 1
+            }
+            let has_type = false
+            if mut_j > 0 {
+                let prev = source.byte(mut_j - 1)
+                if prev == 62 {
+                    let mut_k = mut_j - 1
+                    let mut_found = false
+                    while mut_k > 0 {
+                        let c = source.byte(mut_k - 1)
+                        if c == 60 {
+                            mut_found = true
+                            mut_k -= 1
+                            break
+                        }
+                        if c == 59 || c == 61 || c == 123 || c == 125 || c == 40 || c == 41 {
+                            break
+                        }
+                        mut_k -= 1
+                    }
+                    if mut_found {
+                        while mut_k > 0 && jtr_is_ws(source.byte(mut_k - 1)) {
+                            mut_k -= 1
+                        }
+                        if mut_k > 0 && jtr_is_word_byte(source.byte(mut_k - 1)) {
+                            has_type = true
+                        }
+                    }
+                } else if jtr_is_word_byte(prev) {
+                    has_type = true
+                }
+            }
+            if has_type {
+                mut_count += 1
+            }
+        }
+        mut_pos = idx + name.len()
+    }
+    mut_count
+}
+
+fn jtr_count_assignments(code: str, name: str) -> u64 {
+    let mut_count: u64 = 0
+    let mut_pos: u64 = 0
+    while mut_pos < code.len() {
+        let rel = code[mut_pos..].find(name) ?? code.len()
+        if rel >= code.len() {
+            break
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || !jtr_is_word_byte(code.byte(idx - 1))
+        let after_name = idx + name.len()
+        let after_ok = after_name >= code.len() || !jtr_is_word_byte(code.byte(after_name))
+        if before_ok && after_ok {
+            let mut_j = jtr_ws_end(code, after_name)
+            if mut_j < code.len() && code.byte(mut_j) == 61 {
+                mut_count += 1
+            }
+        }
+        mut_pos = idx + name.len()
+    }
+    mut_count
+}
+
+fn jtr_parse_container_decl(
+    code: str,
+    type_idx: u64,
+    type_name: str,
+) -> Option<str> {
+    let after_type = type_idx + type_name.len()
+    let w1 = jtr_ws_end(code, after_type)
+    let had_ws = w1 > after_type
+    let mut_i = w1
+    if mut_i < code.len() && code.byte(mut_i) == 60 {
+        let .Some(after_gen) = jtr_parse_angle(code, mut_i) else { return .None }
+        let w2 = jtr_ws_end(code, after_gen)
+        if w2 == after_gen {
+            return .None
+        }
+        mut_i = w2
+    } else {
+        if !had_ws {
+            return .None
+        }
+        mut_i = w1
+    }
+    if mut_i >= code.len() || !jtr_is_ident_start(code.byte(mut_i)) {
+        return .None
+    }
+    let name_start = mut_i
+    while mut_i < code.len() && jtr_is_word_byte(code.byte(mut_i)) {
+        mut_i += 1
+    }
+    let name = code[name_start..mut_i].clone()
+    mut_i = jtr_ws_end(code, mut_i)
+    if mut_i >= code.len() || code.byte(mut_i) != 61 {
+        return .None
+    }
+    mut_i += 1
+    mut_i = jtr_ws_end(code, mut_i)
+    if !starts_with_at(code, mut_i, "new") {
+        return .None
+    }
+    let after_new = mut_i + 3
+    let w3 = jtr_ws_end(code, after_new)
+    if w3 == after_new {
+        return .None
+    }
+    if !starts_with_at(code, w3, type_name) {
+        return .None
+    }
+    let te = w3 + type_name.len()
+    if te < code.len() && jtr_is_word_byte(code.byte(te)) {
+        return .None
+    }
+    let mut_j = jtr_ws_end(code, te)
+    if mut_j < code.len() && code.byte(mut_j) == 60 {
+        let .Some(after_gen) = jtr_parse_angle(code, mut_j) else { return .None }
+        mut_j = after_gen
+    }
+    mut_j = jtr_ws_end(code, mut_j)
+    if mut_j >= code.len() || code.byte(mut_j) != 40 {
+        return .None
+    }
+    .Some(name)
+}
+
+fn jtr_initialized_containers(code: str, types: Vec<str>) -> Vec<RdJavaContainer> {
+    let out: Vec<RdJavaContainer> = Vec.new()
+    if types.len() == 0 {
+        return out
+    }
+    let decl_source = jtr_blank_imports_packages(code)
+    for type_name in types {
+        let mut_pos: u64 = 0
+        while mut_pos < code.len() {
+            let rel = code[mut_pos..].find(type_name) ?? code.len()
+            if rel >= code.len() {
+                break
+            }
+            let idx = mut_pos + rel
+            let before_ok = idx == 0 || !jtr_is_word_byte(code.byte(idx - 1))
+            let after_type = idx + type_name.len()
+            let after_ok = after_type >= code.len()
+                || !jtr_is_word_byte(code.byte(after_type))
+            if before_ok && after_ok {
+                match jtr_parse_container_decl(code, idx, type_name) {
+                    .Some(name) => {
+                        let declarations = jtr_count_declarations(decl_source, name)
+                        let assignments = jtr_count_assignments(code, name)
+                        if declarations == 1 && assignments == 1 {
+                            out.push(RdJavaContainer { name, offset: idx })
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            mut_pos = idx + type_name.len()
+        }
+    }
+    out.sort_by { a, b =>
+        if a.offset < b.offset { Ordering.Less }
+        else if a.offset > b.offset { Ordering.Greater }
+        else { Ordering.Equal }
+    }
+    out
+}
+
+fn jtr_java_test_files(scan: RepositoryScanContext) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     for path in scan.cached_paths() {
         if path.ends_with(".java")
-            && (path.starts_with("src/test/java/") || path.contains("/src/test/java/")
-                || path.starts_with("src/integrationTest/java/")
-                || path.contains("/src/integrationTest/java/"))
+            && ((path.starts_with("src/test/java/") || path.contains("/src/test/java/"))
+                || (path.starts_with("src/integrationTest/java/")
+                    || path.contains("/src/integrationTest/java/")))
         {
             out.push(path.clone())
         }
@@ -7195,7 +6471,7 @@ fn rd_java_test_files(scan: RepositoryScanContext) -> Vec<str> {
     out
 }
 
-fn rd_java_imported_container_types(code: str) -> Vec<str> {
+fn jtr_imported_container_types(code: str) -> Vec<str> {
     let types: Vec<str> = Vec.new()
     let prefix = "import org.testcontainers."
     for raw in code.split("\n") {
@@ -7205,126 +6481,329 @@ fn rd_java_imported_container_types(code: str) -> Vec<str> {
         }
         let rest = line[prefix.len()..line.len() - 1].trim().clone()
         let last_dot = rest.rfind(".") ?? rest.len()
-        let type_name = if last_dot < rest.len() {
-            rest[last_dot + 1..].clone()
-        } else {
-            rest.clone()
+        if last_dot == 0 || last_dot >= rest.len() - 1 {
+            continue
         }
-        if type_name.len() > 6 && type_name.ends_with("Container")
-            && !types.contains(type_name.clone())
+        let type_name = rest[last_dot + 1..].clone()
+        if type_name.len() < 10 || !jtr_is_ident_start(type_name.byte(0))
+            || !type_name.ends_with("Container")
         {
+            continue
+        }
+        let mut_valid = true
+        let ti: u64 = 0
+        let mut_ti = ti
+        while mut_ti < type_name.len() {
+            if !jtr_is_word_byte(type_name.byte(mut_ti)) {
+                mut_valid = false
+            }
+            mut_ti += 1
+        }
+        if mut_valid && !types.contains(type_name.clone()) {
             types.push(type_name)
         }
     }
     types
 }
 
-fn rd_java_initialized_containers(code: str, types: Vec<str>) -> Vec<RdJavaContainer> {
-    let out: Vec<RdJavaContainer> = Vec.new()
-    if types.len() == 0 {
-        return out
+fn jtr_has_word_at(text: str, at: u64, word: str) -> bool {
+    if !starts_with_at(text, at, word) {
+        return false
     }
-    let line_no: u64 = 0
-    let mut_offset: u64 = 0
-    for raw in code.split("\n") {
-        line_no += 1
-        let line = raw.clone()
-        for type_name in types {
-            let type_pos = line.find(type_name) ?? line.len()
-            if type_pos >= line.len() {
-                continue
+    let end = at + word.len()
+    if end < text.len() && jtr_is_word_byte(text.byte(end)) {
+        return false
+    }
+    if at > 0 && jtr_is_word_byte(text.byte(at - 1)) {
+        return false
+    }
+    true
+}
+
+fn jtr_thread_shadowed(code: str) -> bool {
+    for kw in ["class", "interface", "enum", "record"] {
+        let mut_pos: u64 = 0
+        while mut_pos < code.len() {
+            let rel = code[mut_pos..].find(kw) ?? code.len()
+            if rel >= code.len() {
+                break
             }
-            if !line.contains("new") {
-                continue
-            }
-            let eq = line.find("=") ?? line.len()
-            if eq >= line.len() || eq < type_pos {
-                continue
-            }
-            let left = line[..eq].trim().clone()
-            // Strip generics from left side.
-            let mut_clean = left
-            let lt = mut_clean.find("<") ?? mut_clean.len()
-            if lt < mut_clean.len() {
-                let gt = mut_clean[lt..].find(">") ?? mut_clean.len() - lt
-                if lt + gt < mut_clean.len() {
-                    let left_part = mut_clean[..lt].clone()
-                    let right_part = mut_clean[lt + gt + 1..].trim().clone()
-                    mut_clean = "${left_part} ${right_part}".clone()
+            let idx = mut_pos + rel
+            if jtr_has_word_at(code, idx, kw) {
+                let after = idx + kw.len()
+                if after < code.len() && jtr_is_ws(code.byte(after)) {
+                    let w = jtr_ws_end(code, after)
+                    if jtr_has_word_at(code, w, "Thread") {
+                        return true
+                    }
                 }
             }
-            let mut_name = ""
-            let chunks = mut_clean.split(" ")
-            for chunk in chunks {
-                let t = chunk.trim().clone()
-                if t.len() > 0 {
-                    mut_name = t
-                }
-            }
-            if mut_name.len() == 0 {
-                continue
-            }
-            let mut_valid = true
-            for i in 0..mut_name.len() {
-                let b = mut_name.byte(i)
-                if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
-                    || b == 95)
-                {
-                    mut_valid = false
-                }
-            }
-            if !mut_valid {
-                continue
-            }
-            let abs_offset = mut_offset + type_pos
-            out.push(RdJavaContainer {
-                name: mut_name,
-                line: line_no,
-                offset: abs_offset,
-            })
+            mut_pos = idx + kw.len()
         }
-        mut_offset += raw.len() + 1
+    }
+    for raw in code.split("\n") {
+        let line = raw.trim().clone()
+        if line.starts_with("import ") && line.ends_with(";") {
+            let path = line[7..line.len() - 1].trim().clone()
+            if path.ends_with(".Thread") && path != "java.lang.Thread" {
+                return true
+            }
+        }
+    }
+    let mut_pos: u64 = 0
+    while mut_pos < code.len() {
+        let rel = code[mut_pos..].find("Thread") ?? code.len()
+        if rel >= code.len() {
+            break
+        }
+        let idx = mut_pos + rel
+        if jtr_has_word_at(code, idx, "Thread") && idx > 0
+            && jtr_is_ws(code.byte(idx - 1))
+        {
+            let mut_j = idx
+            while mut_j > 0 && jtr_is_ws(code.byte(mut_j - 1)) {
+                mut_j -= 1
+            }
+            if mut_j > 0 && jtr_is_word_byte(code.byte(mut_j - 1)) {
+                let after = jtr_ws_end(code, idx + 6)
+                if after < code.len() {
+                    let c = code.byte(after)
+                    if c == 61 || c == 59 || c == 44 || c == 40 {
+                        return true
+                    }
+                }
+            }
+        }
+        mut_pos = idx + 6
+    }
+    false
+}
+
+fn jtr_try_start_sleep(
+    code: str,
+    statement_start: u64,
+    name: str,
+) -> Option<(u64, u64, u64)> {
+    let mut_i = jtr_ws_end(code, statement_start)
+    if starts_with_at(code, mut_i, "this")
+        && jtr_has_word_at(code, mut_i, "this")
+    {
+        let after_this = jtr_ws_end(code, mut_i + 4)
+        if after_this < code.len() && code.byte(after_this) == 46 {
+            mut_i = jtr_ws_end(code, after_this + 1)
+        }
+    }
+    if !starts_with_at(code, mut_i, name) {
+        return .None
+    }
+    mut_i += name.len()
+    mut_i = jtr_ws_end(code, mut_i)
+    if mut_i >= code.len() || code.byte(mut_i) != 46 {
+        return .None
+    }
+    mut_i = jtr_ws_end(code, mut_i + 1)
+    if !starts_with_at(code, mut_i, "start") {
+        return .None
+    }
+    mut_i += 5
+    mut_i = jtr_ws_end(code, mut_i)
+    if mut_i >= code.len() || code.byte(mut_i) != 40 {
+        return .None
+    }
+    mut_i = jtr_ws_end(code, mut_i + 1)
+    if mut_i >= code.len() || code.byte(mut_i) != 41 {
+        return .None
+    }
+    mut_i = jtr_ws_end(code, mut_i + 1)
+    if mut_i >= code.len() || code.byte(mut_i) != 59 {
+        return .None
+    }
+    mut_i = jtr_ws_end(code, mut_i + 1)
+    let thread_offset = mut_i
+    if !starts_with_at(code, mut_i, "Thread") {
+        return .None
+    }
+    mut_i += 6
+    mut_i = jtr_ws_end(code, mut_i)
+    if mut_i >= code.len() || code.byte(mut_i) != 46 {
+        return .None
+    }
+    mut_i = jtr_ws_end(code, mut_i + 1)
+    if !starts_with_at(code, mut_i, "sleep") {
+        return .None
+    }
+    mut_i += 5
+    mut_i = jtr_ws_end(code, mut_i)
+    if mut_i >= code.len() || code.byte(mut_i) != 40 {
+        return .None
+    }
+    mut_i = jtr_ws_end(code, mut_i + 1)
+    if mut_i >= code.len() {
+        return .None
+    }
+    let first = code.byte(mut_i)
+    if first < 48 || first > 57 {
+        return .None
+    }
+    let mut_value: u64 = 0
+    while mut_i < code.len() {
+        let b = code.byte(mut_i)
+        if b >= 48 && b <= 57 {
+            mut_value = mut_value * 10 + (b - 48).to_u64()
+            mut_i += 1
+        } else if b == 95 {
+            mut_i += 1
+        } else {
+            break
+        }
+    }
+    if mut_i < code.len() && (code.byte(mut_i) == 108 || code.byte(mut_i) == 76) {
+        mut_i += 1
+    }
+    mut_i = jtr_ws_end(code, mut_i)
+    if mut_i >= code.len() || code.byte(mut_i) != 41 {
+        return .None
+    }
+    mut_i = jtr_ws_end(code, mut_i + 1)
+    if mut_i >= code.len() || code.byte(mut_i) != 59 {
+        return .None
+    }
+    .Some((thread_offset, mut_value, mut_i + 1))
+}
+
+fn jtr_find_sleeps(code: str, name: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = Vec.new()
+    let mut_i: u64 = 0
+    while mut_i < code.len() {
+        let boundary_ok = if mut_i == 0 {
+            true
+        } else {
+            let c = code.byte(mut_i - 1)
+            c == 59 || c == 123 || c == 125
+        }
+        if boundary_ok {
+            match jtr_try_start_sleep(code, mut_i, name) {
+                .Some(hit) => {
+                    out.push((hit.0, hit.1))
+                    mut_i = if hit.2 > mut_i { hit.2 } else { mut_i + 1 }
+                    continue
+                }
+                .None => {}
+            }
+        }
+        mut_i += 1
     }
     out
 }
 
-fn rd_java_thread_shadowed(code: str) -> bool {
-    if code.contains("class Thread") || code.contains("interface Thread") || code.contains("enum Thread") {
-        return true
-    }
-    if code.contains("import java.lang.Thread") {
-        return false
-    }
-    // A local declaration/parameter named Thread is ambiguous for this narrow scan.
-    let pos: u64 = 0
-    while pos < code.len() {
-        let rel = code[pos..].find("Thread") ?? code.len()
-        if rel >= code.len() {
-            break
-        }
-        let idx = pos + rel
-        let before_ok = idx == 0 || {
-            let b = code.byte(idx - 1)
-            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
-        }
-        if before_ok && code[..idx].contains("import") && starts_with_at(code, idx, "Thread;") {
-            // imports are checked elsewhere; ignore simple import lines
-        }
-        // Check preceding token on same declaration style: identifier before Thread followed by = ; , (
-        let after = idx + 6
-        if after < code.len() {
-            let b = code.byte(after)
-            if b == 61 || b == 59 || b == 44 || b == 40 {
-                let low = if idx > 8 { idx - 8 } else { 0 }
-                let before = code[low..idx].trim().clone()
-                if before.len() > 0 && !before.ends_with(".") {
-                    return true
+fn jtr_count_type_decls(code: str) -> u64 {
+    let mut_count: u64 = 0
+    let mut_pos: u64 = 0
+    while mut_pos < code.len() {
+        let mut_matched = false
+        for kw in ["class", "interface", "enum", "record"] {
+            if !mut_matched && jtr_has_word_at(code, mut_pos, kw) {
+                let after = mut_pos + kw.len()
+                if after < code.len() && jtr_is_ws(code.byte(after)) {
+                    let w = jtr_ws_end(code, after)
+                    if w < code.len() && jtr_is_word_byte(code.byte(w)) {
+                        mut_count += 1
+                        mut_matched = true
+                    }
                 }
             }
         }
-        pos = idx + 6
+        mut_pos += 1
+    }
+    mut_count
+}
+
+fn jtr_count_at_test(code: str) -> u64 {
+    let mut_count: u64 = 0
+    let mut_pos: u64 = 0
+    while mut_pos < code.len() {
+        let rel = code[mut_pos..].find("@Test") ?? code.len()
+        if rel >= code.len() {
+            break
+        }
+        let idx = mut_pos + rel
+        let after = idx + 5
+        let boundary = after >= code.len() || !jtr_is_word_byte(code.byte(after))
+        if boundary {
+            mut_count += 1
+        }
+        mut_pos = idx + 5
+    }
+    mut_count
+}
+
+fn jtr_has_with_reuse_call(code: str) -> bool {
+    let mut_pos: u64 = 0
+    while mut_pos < code.len() {
+        let rel = code[mut_pos..].find("withReuse") ?? code.len()
+        if rel >= code.len() {
+            return false
+        }
+        let idx = mut_pos + rel
+        if jtr_has_word_at(code, idx, "withReuse") {
+            let w = jtr_ws_end(code, idx + 9)
+            if w < code.len() && code.byte(w) == 40 {
+                return true
+            }
+        }
+        mut_pos = idx + 9
     }
     false
+}
+
+fn jtr_has_execution_annotation(code: str) -> bool {
+    let mut_pos: u64 = 0
+    while mut_pos < code.len() {
+        let rel = code[mut_pos..].find("@Execution") ?? code.len()
+        if rel >= code.len() {
+            return false
+        }
+        let idx = mut_pos + rel
+        let after = idx + 10
+        if after >= code.len() || !jtr_is_word_byte(code.byte(after)) {
+            return true
+        }
+        mut_pos = idx + 10
+    }
+    false
+}
+
+fn jtr_trim_ws_end(text: str) -> str {
+    let mut_end = text.len()
+    while mut_end > 0 && jtr_is_ws(text.byte(mut_end - 1)) {
+        mut_end -= 1
+    }
+    text[..mut_end].clone()
+}
+
+fn jtr_prefix_has_container_annotation(code: str, offset: u64) -> bool {
+    let mut_trim = jtr_trim_ws_end(code[..offset].clone())
+    let mods = ["public", "private", "protected", "final", "transient", "volatile"]
+    let mut_changed = true
+    while mut_changed {
+        mut_changed = false
+        for m in mods {
+            if mut_trim.ends_with(m) {
+                let cut = mut_trim.len() - m.len()
+                let boundary = cut == 0 || {
+                    let b = mut_trim.byte(cut - 1)
+                    !jtr_is_word_byte(b)
+                }
+                if boundary {
+                    let prefix = mut_trim[..cut].clone()
+                    mut_trim = jtr_trim_ws_end(prefix)
+                    mut_changed = true
+                    break
+                }
+            }
+        }
+    }
+    mut_trim.ends_with("@Container")
 }
 
 pub fn collect_testcontainers_fixed_sleep(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
@@ -7344,142 +6823,51 @@ pub fn collect_testcontainers_fixed_sleep_with_cache(
         .Medium,
         "docs/rules/testcontainers-fixed-sleep-after-start.md",
     )
-    for file in rd_java_test_files(scan) {
+    let mut_count: u64 = 0
+    for file in jtr_java_test_files(scan) {
+        if mut_count >= 200 {
+            break
+        }
+        mut_count += 1
         let text = scan.lazy_text_read_cached_view(mut cache, file.clone()) ?? continue
         if text.len() > 500000 || !text.contains("org.testcontainers.") {
             continue
         }
-        let code = text
-        let types = rd_java_imported_container_types(code)
+        let code = jtr_mask_java(text.clone())
+        let types = jtr_imported_container_types(code)
         if types.len() == 0 {
             continue
         }
-        if rd_java_thread_shadowed(code) {
+        if jtr_thread_shadowed(code) {
             continue
         }
-        for container in rd_java_initialized_containers(code, types) {
-            let needle = "${container.name}.start("
-            let pos: u64 = 0
-            while pos < code.len() {
-                let rel = code[pos..].find(needle) ?? code.len()
-                if rel >= code.len() {
-                    break
+        for container in jtr_initialized_containers(code, types) {
+            for hit in jtr_find_sleeps(code, container.name) {
+                let millis = hit.1
+                if millis == 0 {
+                    continue
                 }
-                let idx = pos + rel
-                let after_start = idx + needle.len()
-                let close = code[after_start..].find(")") ?? code.len()
-                if close >= code.len() {
-                    break
-                }
-                let after_close = after_start + close + 1
-                let window_end = if after_close + 200 < code.len() { after_close + 200 } else { code.len() }
-                let window = code[after_close..window_end].clone()
-                let sleep_rel = window.find("Thread.sleep(") ?? window.len()
-                if sleep_rel < window.len() {
-                    let sc = after_close + sleep_rel
-                    let arg_start = sc + "Thread.sleep(".len()
-                    let mut_j = arg_start
-                    while mut_j < code.len() && (code.byte(mut_j) == 32 || code.byte(mut_j) == 9) {
-                        mut_j += 1
-                    }
-                    match rd_tc_parse_number(code, mut_j) {
-                        .Some(pair) => {
-                            if pair.0 > 0 {
-                                let (line, col) = line_column_for_index(code, sc)
-                                let millis = pair.0
-                                let diagnostic = rd_build_diagnostic(
-                                    context,
-                                    meta,
-                                    file,
-                                    "${file} sleeps $millis ms immediately after Testcontainers ${container.name}.start().".clone(),
-                                    "Testcontainers start() already applies its configured startup/readiness checks. An adjacent fixed sleep always adds its full duration and can still be too short on a slow runner. A listening port may not prove application readiness; an explicit readiness or stabilization condition can avoid unnecessary delay without deleting required synchronization.",
-                                    "Replace startup-padding sleeps with a bounded Testcontainers HTTP, healthcheck, log, or application-specific wait condition. If elapsed time itself is required by the test, retain that semantic and document it. Do not simply delete synchronization, shorten startup timeouts, enable cross-run reuse, or disable cleanup.",
-                                    "Compare startup-to-ready and complete suite duration over repeated cold and slow-runner executions. Preserve test assertions and verify that readiness, stabilization, timeout, and cleanup behavior remain correct; a single passing fast run is insufficient.",
-                                    "Review $file at the Thread.sleep following ${container.name}.start(). Determine whether the delay is readiness padding, stabilization, or a deliberate elapsed-time assertion. Replace only padding with a bounded readiness condition appropriate to the actual service, preserving assertions, timeouts, isolation, and cleanup.".clone(),
-                                    50,
-                                    .None,
-                                    .None,
-                                )
-                                diagnostic.location.line = line
-                                diagnostic.location.column = col
-                                findings.push(diagnostic)
-                            }
-                        }
-                        .None => {}
-                    }
-                    pos = sc + "Thread.sleep(".len()
-                } else {
-                    pos = after_close
-                }
+                let (line, col) = line_column_for_index(code, hit.0)
+                let diagnostic = rd_build_diagnostic(
+                    context,
+                    meta,
+                    file,
+                    "${file} sleeps $millis ms immediately after Testcontainers ${container.name}.start().".clone(),
+                    "Testcontainers start() already applies its configured startup/readiness checks. An adjacent fixed sleep always adds its full duration and can still be too short on a slow runner. A listening port may not prove application readiness; an explicit readiness or stabilization condition can avoid unnecessary delay without deleting required synchronization.",
+                    "Replace startup-padding sleeps with a bounded Testcontainers HTTP, healthcheck, log, or application-specific wait condition. If elapsed time itself is required by the test, retain that semantic and document it. Do not simply delete synchronization, shorten startup timeouts, enable cross-run reuse, or disable cleanup.",
+                    "Compare startup-to-ready and complete suite duration over repeated cold and slow-runner executions. Preserve test assertions and verify that readiness, stabilization, timeout, and cleanup behavior remain correct; a single passing fast run is insufficient.",
+                    "Review $file at the Thread.sleep following ${container.name}.start(). Determine whether the delay is readiness padding, stabilization, or a deliberate elapsed-time assertion. Replace only padding with a bounded readiness condition appropriate to the actual service, preserving assertions, timeouts, isolation, and cleanup.".clone(),
+                    50,
+                    .None,
+                    .None,
+                )
+                diagnostic.location.line = line
+                diagnostic.location.column = col
+                findings.push(diagnostic)
             }
         }
     }
     findings
-}
-
-fn rd_count_token_occurrences(text: str, token: str) -> u64 {
-    let count: u64 = 0
-    let pos: u64 = 0
-    while pos < text.len() {
-        let rel = text[pos..].find(token) ?? text.len()
-        if rel >= text.len() {
-            break
-        }
-        let idx = pos + rel
-        let before_ok = idx == 0 || {
-            let b = text.byte(idx - 1)
-            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
-        }
-        let after = idx + token.len()
-        let after_ok = after >= text.len() || {
-            let b = text.byte(after)
-            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
-        }
-        if before_ok && after_ok {
-            count += 1
-        }
-        pos = after
-    }
-    count
-}
-
-fn rd_java_trim_ws_end(text: str) -> str {
-    let mut_end = text.len()
-    while mut_end > 0 {
-        let b = text.byte(mut_end - 1)
-        if b == 32 || b == 9 || b == 10 || b == 13 {
-            mut_end -= 1
-        } else {
-            break
-        }
-    }
-    text[..mut_end].clone()
-}
-
-fn rd_java_prefix_has_container_annotation(code: str, offset: u64) -> bool {
-    let mut_trim = rd_java_trim_ws_end(code[..offset].clone())
-    // Strip trailing modifiers repeatedly.
-    let mods = ["public", "private", "protected", "final", "transient", "volatile"]
-    let mut_changed = true
-    while mut_changed {
-        mut_changed = false
-        for m in mods {
-            if mut_trim.ends_with(m) {
-                let cut = mut_trim.len() - m.len()
-                let boundary = cut == 0 || {
-                    let b = mut_trim.byte(cut - 1)
-                    !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
-                }
-                if boundary {
-                    let prefix = mut_trim[..cut].clone()
-                    mut_trim = rd_java_trim_ws_end(prefix)
-                    mut_changed = true
-                    break
-                }
-            }
-        }
-    }
-    mut_trim.ends_with("@Container")
 }
 
 pub fn collect_consider_testcontainers_shared_lifecycle(context: RuleContext) -> Vec<Diagnostic> needs { std.sys.Fs } {
@@ -7499,34 +6887,38 @@ pub fn collect_consider_testcontainers_shared_lifecycle_with_cache(
         .Medium,
         "docs/rules/consider-testcontainers-shared-lifecycle.md",
     )
-    for file in rd_java_test_files(scan) {
+    let mut_count: u64 = 0
+    for file in jtr_java_test_files(scan) {
+        if mut_count >= 200 {
+            break
+        }
+        mut_count += 1
         let text = scan.lazy_text_read_cached_view(mut cache, file.clone()) ?? continue
         if text.len() > 500000 || !text.contains("org.testcontainers.") {
             continue
         }
-        let code = text
+        let code = jtr_mask_java(text.clone())
         if !code.contains("import org.testcontainers.junit.jupiter.Container;")
             || !code.contains("import org.testcontainers.junit.jupiter.Testcontainers;")
             || !code.contains("import org.junit.jupiter.api.Test;")
             || !code.contains("@Testcontainers")
-            || code.contains("withReuse(")
-            || code.contains("@Execution")
+            || jtr_has_with_reuse_call(code)
+            || jtr_has_execution_annotation(code)
         {
             continue
         }
-        let class_count = rd_count_token_occurrences(code, "class");
-        if class_count != 1 {
+        if jtr_count_type_decls(code) != 1 {
             continue
         }
-        if rd_count_token_occurrences(code, "@Test") < 2 {
+        if jtr_count_at_test(code) < 2 {
             continue
         }
-        let types = rd_java_imported_container_types(code)
+        let types = jtr_imported_container_types(code)
         if types.len() == 0 {
             continue
         }
-        for container in rd_java_initialized_containers(code, types) {
-            if !rd_java_prefix_has_container_annotation(code, container.offset) {
+        for container in jtr_initialized_containers(code, types) {
+            if !jtr_prefix_has_container_annotation(code, container.offset) {
                 continue
             }
             let (line, col) = line_column_for_index(code, container.offset)
@@ -7550,7 +6942,6 @@ pub fn collect_consider_testcontainers_shared_lifecycle_with_cache(
     }
     findings
 }
-
 
 struct RdDockerInstr {
     keyword: str
@@ -7826,125 +7217,6 @@ pub fn collect_dockerfile_consecutive_run_instructions(context: RuleContext) -> 
     }
     findings
 }
-
-fn rd_docker_leading_cd(args: str) -> Option<str> {
-    let parsed = rd_docker_run_flags(args)
-    let content = parsed.1.replace("\\", " ").trim().clone()
-    if content.contains("(") || content.contains(")") || content.contains("|") || content.contains(";")
-        || content.contains("<") || content.contains(">")
-    {
-        return .None
-    }
-    let lower = ascii_lower(content)
-    let forbidden = "if|then|else|case|for|while|until".split("|")
-    for word in lower.split(" ") {
-        let w = word.trim().clone()
-        if forbidden.contains(w) {
-            return .None
-        }
-    }
-    if !content.starts_with("cd ") && !content.starts_with("cd\t") {
-        return .None
-    }
-    let mut_rest = content[2..].trim().clone()
-    if mut_rest.starts_with("--") {
-        mut_rest = mut_rest[2..].trim().clone()
-    }
-    let dir_end = mut_rest.find(" ") ?? mut_rest.len()
-    let dir_raw = mut_rest[..dir_end].trim().clone()
-    let dir = if (dir_raw.starts_with("\"") && dir_raw.ends_with("\""))
-        || (dir_raw.starts_with("'") && dir_raw.ends_with("'"))
-    {
-        dir_raw[1..dir_raw.len() - 1].clone()
-    } else {
-        dir_raw.clone()
-    }
-    if dir.len() == 0 || dir.starts_with("-") || dir.contains("$") || dir.contains("`")
-        || dir.contains("~") || dir.contains("*") || dir.contains("?") || dir.contains("\\")
-    {
-        return .None
-    }
-    let after_dir = mut_rest[dir_end..].trim().clone()
-    if after_dir.len() == 0 || after_dir.starts_with("&&") || after_dir.starts_with("#") {
-        return .Some(dir)
-    }
-    .None
-}
-
-pub fn collect_dockerfile_run_cd_instead_of_workdir(context: RuleContext) -> Vec<Diagnostic> {
-    let findings = Vec.new()
-    let .Some(scan) = context.scan_context else { return findings }
-    let meta = RuleMeta.new(
-        "dockerfile-run-cd-instead-of-workdir",
-        .Suggestion,
-        .Medium,
-        "docs/rules/dockerfile-run-cd-instead-of-workdir.md",
-    )
-    for path in rd_dockerfile_paths(scan) {
-        let text = scan.cached_text(path) ?? continue
-        let instructions = rd_docker_parse_instructions(text)
-        let posix_shell = true
-        let offender_lines: Vec<u64> = Vec.new()
-        let offender_dirs: Vec<str> = Vec.new()
-        for ins in instructions {
-            if ins.keyword == "from" {
-                let lower = ascii_lower(ins.args)
-                if lower.contains("windows") || lower.contains("nanoserver")
-                    || lower.contains("servercore")
-                {
-                    posix_shell = false
-                } else {
-                    posix_shell = true
-                }
-            } else if ins.keyword == "shell" {
-                let lower = ascii_lower(ins.args)
-                posix_shell = (lower.contains("sh") || lower.contains("bash")
-                    || lower.contains("dash") || lower.contains("ash")) && lower.contains("-c")
-            } else if ins.keyword == "run" && posix_shell {
-                match rd_docker_leading_cd(ins.args) {
-                    .Some(dir) => {
-                        offender_lines.push(ins.start_line)
-                        offender_dirs.push(dir)
-                        if offender_lines.len() == 1 {
-                            let detail = ""
-                            for i in 0..offender_lines.len() {
-                                if i > 0 { detail.push("; ") }
-                                detail.push("line ${offender_lines[i]}: ${offender_dirs[i]}")
-                            }
-                            let diagnostic = rd_build_diagnostic(
-                                context,
-                                meta,
-                                path,
-                                "Dockerfile $path uses leading RUN cd commands instead of WORKDIR: $detail.".clone(),
-                                "RUN cd changes only that instruction's shell directory; it does not set the directory for later instructions. WORKDIR makes the intended directory explicit and can avoid accidental work in the wrong location. This is maintainability guidance, not a guaranteed build-speed improvement.",
-                                "Consider WORKDIR followed by RUN for simple leading cd commands when the directory should persist. Review later relative RUN, COPY, ADD, CMD and ENTRYPOINT paths; retain cd when shell-local directory changes are intentional.",
-                                "Verify build outputs, directory existence, and later relative paths. Compare build behavior and duration separately; do not assume WORKDIR itself speeds up builds.",
-                                "Review leading RUN cd commands in $path. Use WORKDIR only when its persistent directory semantics are appropriate, or restore the earlier WORKDIR afterwards. Preserve directory-existence checks, shell-local behavior, mounts and later relative instruction paths.".clone(),
-                                40,
-                                .None,
-                                .None,
-                            )
-                            diagnostic.location.line = ins.start_line
-                            findings.push(diagnostic)
-                        } else {
-                            let diag = findings.pop() ?? { continue }
-                            let detail = ""
-                            for i in 0..offender_lines.len() {
-                                if i > 0 { detail.push("; ") }
-                                detail.push("line ${offender_lines[i]}: ${offender_dirs[i]}")
-                            }
-                            diag.message = "Dockerfile $path uses leading RUN cd commands instead of WORKDIR: $detail.".clone()
-                            findings.push(diag)
-                        }
-                    }
-                    .None => {}
-                }
-            }
-        }
-    }
-    findings
-}
-
 
 struct RdTerraformCmd {
     workflow_path: str
@@ -8333,7 +7605,6 @@ pub fn collect_terraform_parallelism_unconfigured(
     findings
 }
 
-
 pub fn collect_prefer_eslint_plugin_import_x(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
@@ -8462,7 +7733,7 @@ pub fn collect_prefer_jest_30_for_jest_29(context: RuleContext) -> Vec<Diagnosti
             .Some(v) => v,
             .None => return findings
         }
-        if jest_minor >= 5 {
+        if jest_minor >= 5 || !(version_spec_is_below(jest_spec, (30, 5, 0)) ?? false) {
             return findings
         }
         let parsed = match rd_package_spec_tuple(jest_spec) {
@@ -8488,84 +7759,6 @@ pub fn collect_prefer_jest_30_for_jest_29(context: RuleContext) -> Vec<Diagnosti
         findings.push(diagnostic)
     }
     findings
-}
-
-
-fn rd_docker_apt_options_with_values() -> Vec<str> {
-    "-o|--option|-c|--config-file|-t|--target-release|-S|--snapshot".split("|")
-}
-
-fn rd_docker_apt_unpinned_for_instruction(args: str) -> Vec<str> {
-    let out: Vec<str> = Vec.new()
-    let parsed = rd_docker_run_flags(args)
-    let content = parsed.1
-    if content.contains("<<") {
-        return out
-    }
-    let value_opts = rd_docker_apt_options_with_values()
-    for segment in shell_command_segments(content) {
-        let words_opt = static_shell_words(segment)
-        let .Some(words) = words_opt else { continue }
-        let mut_i: u64 = 0
-        while mut_i < words.len() {
-            let w = words[mut_i].clone()
-            if w == "sudo" || w == "env" || (w.contains("=") && !w.starts_with("-")) || w.starts_with("-") {
-                mut_i += 1
-            } else {
-                break
-            }
-        }
-        if mut_i >= words.len() {
-            continue
-        }
-        let exe_raw = words[mut_i].clone()
-        let exe = if exe_raw.contains("/") {
-            let slash = exe_raw.rfind("/") ?? 0
-            exe_raw[slash + 1..].clone()
-        } else {
-            exe_raw.clone()
-        }
-        if exe != "apt" && exe != "apt-get" {
-            continue
-        }
-        mut_i += 1
-        while mut_i < words.len() && words[mut_i].starts_with("-") {
-            if value_opts.contains(words[mut_i].clone()) {
-                mut_i += 2
-            } else {
-                mut_i += 1
-            }
-        }
-        if mut_i >= words.len() || words[mut_i] != "install" {
-            continue
-        }
-        mut_i += 1
-        while mut_i < words.len() {
-            let w = words[mut_i].clone()
-            if w == "<" || w == ">" {
-                break
-            }
-            if value_opts.contains(w.clone()) {
-                mut_i += 2
-                continue
-            }
-            if w.starts_with("-") || w.ends_with(".deb") || w.ends_with("-") {
-                mut_i += 1
-                continue
-            }
-            if !w.contains("=") {
-                let mut_pkg = w.clone()
-                if mut_pkg.ends_with("+") {
-                    mut_pkg = mut_pkg[..mut_pkg.len() - 1].clone()
-                }
-                if mut_pkg.len() > 0 && !out.contains(mut_pkg.clone()) {
-                    out.push(mut_pkg)
-                }
-            }
-            mut_i += 1
-        }
-    }
-    out
 }
 
 pub fn collect_dockerfile_apt_install_without_version_pin(context: RuleContext) -> Vec<Diagnostic> {
@@ -8897,118 +8090,6 @@ pub fn collect_dockerfile_runtime_image_uses_heavy_base(context: RuleContext) ->
     findings
 }
 
-
-fn rd_docker_useradd_offsets(args: str) -> Vec<str> {
-    let out: Vec<str> = Vec.new()
-    let parsed = rd_docker_run_flags(args)
-    let content = parsed.1
-    let value_opts = "-b|--base-dir|-c|--comment|-d|--home-dir|-e|--expiredate|-f|--inactive|-g|--gid|-G|--groups|-k|--skel|-K|--key|-p|--password|-s|--shell|-Z|--selinux-user".split("|")
-    for segment in shell_command_segments(content) {
-        let words_opt = static_shell_words(segment)
-        let .Some(words) = words_opt else { continue }
-        let mut_i: u64 = 0
-        while mut_i < words.len() {
-            let w = words[mut_i].clone()
-            if w == "sudo" || w == "env" || (w.contains("=") && !w.starts_with("-")) || w.starts_with("-") {
-                mut_i += 1
-            } else {
-                break
-            }
-        }
-        if mut_i >= words.len() {
-            continue
-        }
-        let exe_raw = words[mut_i].clone()
-        let exe = if exe_raw.contains("/") {
-            let slash = exe_raw.rfind("/") ?? 0
-            exe_raw[slash + 1..].clone()
-        } else {
-            exe_raw.clone()
-        }
-        if exe != "useradd" {
-            continue
-        }
-        mut_i += 1
-        let uid = ""
-        let login = false
-        let skip = false
-        while mut_i < words.len() {
-            let arg = words[mut_i].clone()
-            if arg == "--no-log-init" || arg == "--help" || arg == "--defaults" || arg == "--root"
-                || arg == "--prefix" || arg.starts_with("--no-log-init=") || arg.starts_with("--root=")
-                || arg.starts_with("--prefix=") || arg == "-r" || arg == "--system"
-                || arg == "-l" || arg == "-D" || arg == "-R" || arg == "-P"
-            {
-                skip = true
-                break
-            }
-            if arg == "--uid" {
-                mut_i += 1
-                if mut_i < words.len() { uid = words[mut_i].clone() }
-            } else if arg.starts_with("--uid=") {
-                uid = arg[6..].clone()
-            } else if arg.starts_with("-") && arg.len() > 1 && !arg.starts_with("--") {
-                // Short option cluster.
-                let chars = arg[1..].clone()
-                let mut_k: u64 = 0
-                let mut_stop = false
-                while mut_k < chars.len() {
-                    let ch = char_at(chars, mut_k)
-                    if ch.is_empty() {
-                        mut_k += 1
-                        continue
-                    }
-                    if ch == "l" || ch == "D" || ch == "R" || ch == "P" {
-                        skip = true
-                        break
-                    }
-                    if ch == "u" {
-                        if mut_k + 1 < chars.len() {
-                            uid = chars[mut_k + 1..].clone()
-                        } else {
-                            mut_i += 1
-                            if mut_i < words.len() { uid = words[mut_i].clone() }
-                        }
-                        mut_stop = true
-                        break
-                    }
-                    if value_opts.contains("-${ch}".clone()) {
-                        mut_stop = true
-                        break
-                    }
-                    mut_k += ch.len()
-                }
-                if skip { break }
-                let _ = mut_stop
-            } else if arg == "--" {
-                if mut_i + 1 < words.len() { login = true }
-                break
-            } else if value_opts.contains(arg.clone()) {
-                mut_i += 1
-            } else if !arg.starts_with("-") {
-                login = true
-            }
-            mut_i += 1
-        }
-        if skip || !login || uid.len() == 0 {
-            continue
-        }
-        let mut_numeric = true
-        for i in 0..uid.len() {
-            let b = uid.byte(i)
-            if b < 48 || b > 57 { mut_numeric = false }
-        }
-        if !mut_numeric {
-            continue
-        }
-        let parsed_uid = std.num.parse_u64(uid) ?? { continue }
-        if parsed_uid >= 100000 {
-            out.push(uid.clone())
-        }
-    }
-    out
-}
-
 pub fn collect_dockerfile_useradd_high_uid_without_no_log_init(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
@@ -9105,115 +8186,6 @@ pub fn collect_dockerfile_useradd_high_uid_without_no_log_init(context: RuleCont
         emitted.push(path)
     }
     findings
-}
-
-fn rd_docker_apt_lists_mounted(args: str) -> bool {
-    let lower = ascii_lower(args)
-    if !lower.contains("--mount") || !lower.contains("type=cache")
-        || !lower.contains("/var/lib/apt/lists")
-    {
-        return false
-    }
-    // Cache mount must cover the apt lists path as target/dst.
-    let has_target = lower.contains("target=/var/lib/apt/lists")
-        || lower.contains("dst=/var/lib/apt/lists")
-        || lower.contains("destination=/var/lib/apt/lists")
-    has_target
-}
-
-fn rd_docker_apt_lists_cleaned(args: str) -> bool {
-    let parsed = rd_docker_run_flags(args)
-    for segment in shell_command_segments(parsed.1) {
-        let words_opt = static_shell_words(segment)
-        let .Some(words) = words_opt else { continue }
-        let mut_i: u64 = 0
-        while mut_i < words.len() {
-            let w = words[mut_i].clone()
-            if w == "sudo" || w == "env" || (w.contains("=") && !w.starts_with("-")) || w.starts_with("-") {
-                mut_i += 1
-            } else {
-                break
-            }
-        }
-        if mut_i >= words.len() {
-            continue
-        }
-        let exe_raw = words[mut_i].clone()
-        let exe = if exe_raw.contains("/") {
-            let slash = exe_raw.rfind("/") ?? 0
-            exe_raw[slash + 1..].clone()
-        } else {
-            exe_raw.clone()
-        }
-        if exe == "rm" {
-            let mut_j = mut_i + 1
-            while mut_j < words.len() {
-                if words[mut_j].contains("/var/lib/apt/lists") {
-                    return true
-                }
-                mut_j += 1
-            }
-        }
-    }
-    false
-}
-
-fn rd_docker_has_apt_work(args: str) -> bool {
-    let parsed = rd_docker_run_flags(args)
-    for segment in shell_command_segments(parsed.1) {
-        let words_opt = static_shell_words(segment)
-        let .Some(words) = words_opt else { continue }
-        let mut_i: u64 = 0
-        while mut_i < words.len() {
-            let w = words[mut_i].clone()
-            if w == "sudo" || w == "env" || (w.contains("=") && !w.starts_with("-")) || w.starts_with("-") {
-                mut_i += 1
-            } else {
-                break
-            }
-        }
-        if mut_i >= words.len() {
-            continue
-        }
-        let exe_raw = words[mut_i].clone()
-        let exe = if exe_raw.contains("/") {
-            let slash = exe_raw.rfind("/") ?? 0
-            exe_raw[slash + 1..].clone()
-        } else {
-            exe_raw.clone()
-        }
-        if exe != "apt" && exe != "apt-get" && exe != "aptitude" {
-            continue
-        }
-        let skip = false
-        let mut_k = mut_i + 1
-        while mut_k < words.len() {
-            let arg = words[mut_k].clone()
-            let lower = ascii_lower(arg)
-            if lower.starts_with("--help") || lower.starts_with("--version")
-                || lower.starts_with("--simulate") || lower.starts_with("--just-print")
-                || lower.starts_with("--dry-run") || lower.starts_with("--recon")
-                || lower.starts_with("--no-act") || arg == "-s" || arg == "-h" || arg == "-c"
-                || lower.starts_with("--config-file") || arg.contains("Dir::")
-            {
-                skip = true
-                break
-            }
-            if arg == "-o" || arg == "--option" {
-                mut_k += 2
-                continue
-            }
-            if !arg.starts_with("-") {
-                if arg == "update" || arg == "install" {
-                    return true
-                }
-                break
-            }
-            mut_k += 1
-        }
-        let _ = skip
-    }
-    false
 }
 
 pub fn collect_dockerfile_apt_install_without_cleanup_or_cache_mount(context: RuleContext) -> Vec<Diagnostic> {
@@ -9330,365 +8302,9 @@ fn rd_docker_strip_quotes(token: str) -> str {
     }
 }
 
-fn rd_docker_looks_directory_source(source: str) -> bool {
-    let trimmed = rd_docker_strip_quotes(source)
-    let mut_trimmed = trimmed.clone()
-    while mut_trimmed.ends_with("/") {
-        mut_trimmed = mut_trimmed[..mut_trimmed.len() - 1].clone()
-    }
-    if mut_trimmed == "." || mut_trimmed == ".." {
-        return true
-    }
-    let last_slash = mut_trimmed.rfind("/") ?? mut_trimmed.len()
-    let base = if last_slash < mut_trimmed.len() {
-        mut_trimmed[last_slash + 1..].clone()
-    } else {
-        mut_trimmed.clone()
-    }
-    !base.contains(".")
-}
-
-pub fn collect_avoid_chown_after_copy_add(context: RuleContext) -> Vec<Diagnostic> {
-    let findings = Vec.new()
-    let .Some(scan) = context.scan_context else { return findings }
-    let meta = RuleMeta.new(
-        "avoid-chown-after-copy-add",
-        .Warning,
-        .High,
-        "docs/rules/avoid-chown-after-copy-add.md",
-    )
-    for path in rd_dockerfile_paths(scan) {
-        let text = scan.cached_text(path) ?? continue
-        let instructions = rd_docker_parse_instructions(text)
-        let idx: u64 = 0
-        for ins in instructions.clone() {
-            if ins.keyword == "copy" || ins.keyword == "add" {
-                let lower_args = ascii_lower(ins.args)
-                if !lower_args.contains("--chown=") && !lower_args.contains("--chown ") {
-                    let tokens: Vec<str> = Vec.new()
-                    for tok in ins.args.split(" ") {
-                        let t = tok.trim().clone()
-                        if t.len() > 0 && !t.starts_with("--") {
-                            tokens.push(rd_docker_strip_quotes(t))
-                        }
-                    }
-                    if tokens.len() >= 2 {
-                        let dest = tokens[tokens.len() - 1].clone()
-                        let sources: Vec<str> = Vec.new()
-                        let mut_s: u64 = 0
-                        while mut_s + 1 < tokens.len() {
-                            sources.push(tokens[mut_s].clone())
-                            mut_s += 1
-                        }
-                        let mut_chown_line: u64 = 0
-                        let mut_next = idx + 1
-                        while mut_next < instructions.len() {
-                            let cand = instructions[mut_next].clone()
-                            if cand.keyword == "from" {
-                                break
-                            }
-                            if cand.keyword == "run" {
-                                let run_lower = ascii_lower(cand.args)
-                                if run_lower.contains("chown") && run_lower.contains(dest) {
-                                    mut_chown_line = cand.start_line
-                                    break
-                                }
-                            }
-                            mut_next += 1
-                        }
-                        if mut_chown_line > 0 {
-                            let mut_dir_source = false
-                            for src in sources.clone() {
-                                if rd_docker_looks_directory_source(src) {
-                                    mut_dir_source = true
-                                }
-                            }
-                            let source_list = ""
-                            for i in 0..sources.len() {
-                                if i > 0 { source_list.push(", ") }
-                                source_list.push(sources[i].clone())
-                            }
-                            let keyword = if ins.keyword == "add" { "ADD" } else { "COPY" }
-                            let suggestion = "Use `${keyword} --chown=<user>:<group> $source_list $dest` instead of a separate chown RUN, preserving the original source path and ownership.".clone()
-                            let diagnostic = rd_build_diagnostic(
-                                context,
-                                meta,
-                                path,
-                                "Dockerfile $path copies $source_list to $dest at line ${ins.start_line}, then changes ownership at line $mut_chown_line.".clone(),
-                                "A chown RUN layer stores the copied files again with the new ownership metadata. The earlier copy contents remain in the image history, so the copied payload is effectively duplicated in the output image.",
-                                suggestion,
-                                "Compare output image size and cold build time before and after moving ownership into the copy flag, and verify ownership and permissions of the destination.",
-                                "Review $path lines ${ins.start_line} and $mut_chown_line. Fold the chown into the copy instruction with --chown, remove only the now-redundant chown command, and confirm no later step depended on the intermediate layer.".clone(),
-                                if mut_dir_source { 66 } else { 62 },
-                                .None,
-                                .None,
-                            )
-                            diagnostic.location.line = ins.start_line
-                            diagnostic.location.column = 1
-                            findings.push(diagnostic)
-                        }
-                    }
-                }
-            }
-            idx += 1
-        }
-    }
-    findings
-}
-
-
-fn rd_docker_package_install_tools(args: str) -> Vec<str> {
-    let tools: Vec<str> = Vec.new()
-    let parsed = rd_docker_run_flags(args)
-    for segment in shell_command_segments(parsed.1) {
-        let words_opt = static_shell_words(segment)
-        let .Some(words) = words_opt else { continue }
-        let mut_i: u64 = 0
-        while mut_i < words.len() {
-            let w = words[mut_i].clone()
-            if w == "sudo" || w == "env" || (w.contains("=") && !w.starts_with("-")) || w.starts_with("-") {
-                mut_i += 1
-            } else {
-                break
-            }
-        }
-        if mut_i >= words.len() {
-            continue
-        }
-        let exe_raw = words[mut_i].clone()
-        let exe = if exe_raw.contains("/") {
-            let slash = exe_raw.rfind("/") ?? 0
-            exe_raw[slash + 1..].clone()
-        } else {
-            exe_raw.clone()
-        }
-        let mut_is_install = false
-        if exe == "npm" && mut_i + 1 < words.len() {
-            let action = words[mut_i + 1].clone()
-            mut_is_install = action == "install" || action == "ci" || action == "i" || action == "add"
-        } else if exe == "pnpm" && mut_i + 1 < words.len() {
-            let action = words[mut_i + 1].clone()
-            mut_is_install = action == "install" || action == "i" || action == "add"
-        } else if exe == "yarn" {
-            if mut_i + 1 >= words.len() {
-                mut_is_install = true
-            } else {
-                let action = words[mut_i + 1].clone()
-                mut_is_install = action == "install" || action == "add"
-            }
-        } else if exe == "bun" && mut_i + 1 < words.len() {
-            let action = words[mut_i + 1].clone()
-            mut_is_install = action == "install" || action == "i" || action == "add"
-        } else if exe == "uv" && mut_i + 1 < words.len() {
-            let action = words[mut_i + 1].clone()
-            if action == "sync" || action == "add" {
-                mut_is_install = true
-            } else if action == "pip" && mut_i + 2 < words.len() && words[mut_i + 2] == "install" {
-                mut_is_install = true
-            }
-        }
-        if !mut_is_install {
-            continue
-        }
-        let mut_global = false
-        for w in words.clone() {
-            if w == "-g" || w == "--global" {
-                mut_global = true
-            }
-        }
-        if mut_global {
-            continue
-        }
-        let tool = if exe == "npm" {
-            "npm"
-        } else if exe == "pnpm" {
-            "pnpm"
-        } else if exe == "yarn" {
-            "yarn"
-        } else if exe == "bun" {
-            "bun"
-        } else {
-            "uv"
-        }
-        if !tools.contains(tool.clone()) {
-            tools.push(tool.clone())
-        }
-    }
-    tools
-}
-
-fn rd_docker_cache_externalized_or_cleaned(tool: str, args: str) -> bool {
-    let lower = ascii_lower(args)
-    if lower.contains("--mount") && lower.contains("type=cache") {
-        return true
-    }
-    if tool == "npm" {
-        return lower.contains("npm cache clean") || lower.contains("npm cache verify") == false && lower.contains("cache clean --force")
-    }
-    if tool == "yarn" {
-        return lower.contains("yarn cache clean")
-    }
-    if tool == "pnpm" {
-        return lower.contains("rm ") && (lower.contains(".pnpm-store") || lower.contains("pnpm-store"))
-    }
-    if tool == "bun" {
-        return lower.contains("rm ") && (lower.contains(".bun/install/cache") || lower.contains("bun/install/cache"))
-    }
-    if tool == "uv" {
-        return lower.contains("--no-cache") || lower.contains("uv cache clean")
-    }
-    false
-}
-
 pub fn collect_dockerfile_package_cache_diagnostics(context: RuleContext) -> Vec<Diagnostic> {
     rd_docker_package_cache_collect(context)
 }
-
-fn rd_docker_pip_install_without_cache(args: str) -> bool {
-    let parsed = rd_docker_run_flags(args)
-    let content = parsed.1
-    let lower_all = ascii_lower(args)
-    if lower_all.contains("--mount") && lower_all.contains("type=cache") {
-        return false
-    }
-    if lower_all.contains("rm ") && (lower_all.contains(".cache/pip") || lower_all.contains("pip-cache")) {
-        return false
-    }
-    for segment in shell_command_segments(content) {
-        let words_opt = static_shell_words(segment)
-        let .Some(words) = words_opt else { continue }
-        let mut_i: u64 = 0
-        while mut_i < words.len() {
-            let w = words[mut_i].clone()
-            if w == "sudo" || w == "env" || (w.contains("=") && !w.starts_with("-")) || w.starts_with("-") {
-                mut_i += 1
-            } else {
-                break
-            }
-        }
-        if mut_i >= words.len() {
-            continue
-        }
-        let exe_raw = words[mut_i].clone()
-        let exe = if exe_raw.contains("/") {
-            let slash = exe_raw.rfind("/") ?? 0
-            exe_raw[slash + 1..].clone()
-        } else {
-            exe_raw.clone()
-        }
-        let lower_exe = ascii_lower(exe)
-        let is_python = lower_exe.starts_with("python");
-        let is_pip = lower_exe.starts_with("pip");
-        let mut_pip_index: u64 = 0
-        if is_pip {
-            mut_pip_index = mut_i + 1
-        } else if is_python {
-            let mut_j = mut_i + 1
-            let mut_found = false
-            while mut_j < words.len() {
-                let w = words[mut_j].clone()
-                if w == "-m" && mut_j + 1 < words.len() && words[mut_j + 1] == "pip" {
-                    mut_pip_index = mut_j + 2
-                    mut_found = true
-                    break
-                } else if w.starts_with("-") {
-                    mut_j += 1
-                } else {
-                    break
-                }
-            }
-            if !mut_found {
-                continue
-            }
-        } else {
-            continue
-        }
-        let mut_install_idx: Option<u64> = .None
-        let mut_k = mut_pip_index
-        while mut_k < words.len() {
-            let arg = words[mut_k].clone()
-            if arg == "--help" || arg == "--version" || arg == "-h" {
-                break
-            }
-            if arg == "--no-cache-dir" {
-                return false
-            }
-            if arg == "install" {
-                mut_install_idx = .Some(mut_k)
-                break
-            }
-            mut_k += 1
-        }
-        if mut_install_idx.is_none() {
-            continue
-        }
-        let mut_j = mut_install_idx ?? 0
-        let mut_skip = false
-        while mut_j < words.len() {
-            let arg = words[mut_j].clone()
-            if arg == "--no-cache-dir" {
-                mut_skip = true
-            }
-            if arg == "--help" || arg == "--version" || arg == "-h" {
-                mut_skip = true
-            }
-            mut_j += 1
-        }
-        if !mut_skip {
-            return true
-        }
-    }
-    false
-}
-
-pub fn collect_dockerfile_pip_install_without_no_cache_or_cache_mount(context: RuleContext) -> Vec<Diagnostic> {
-    let findings = Vec.new()
-    let .Some(scan) = context.scan_context else { return findings }
-    let meta = RuleMeta.new(
-        "dockerfile-pip-install-without-no-cache-or-cache-mount",
-        .Warning,
-        .Medium,
-        "docs/rules/dockerfile-pip-install-without-no-cache-or-cache-mount.md",
-    )
-    for path in rd_dockerfile_paths(scan) {
-        let text = scan.cached_text(path) ?? continue
-        let instructions = rd_docker_parse_instructions(text)
-        let lines: Vec<u64> = Vec.new()
-        for ins in instructions {
-            if ins.keyword != "run" {
-                continue
-            }
-            if rd_docker_pip_install_without_cache(ins.args) {
-                lines.push(ins.start_line)
-            }
-        }
-        if lines.len() == 0 {
-            continue
-        }
-        let line_list = ""
-        for i in 0..lines.len() {
-            if i > 0 { line_list.push(", ") }
-            line_list.push("${lines[i]}")
-        }
-        let diagnostic = rd_build_diagnostic(
-            context,
-            meta,
-            path,
-            "Dockerfile $path installs pip packages without disabling or mounting the pip cache at lines $line_list.".clone(),
-            "pip download and wheel caches can remain in Docker image layers, increasing build storage and image transfer costs. A BuildKit cache mount preserves rebuild reuse without baking that cache into the image.",
-            "Use pip install --no-cache-dir for simple installs, or mount the effective pip cache directory with BuildKit type=cache when rebuild reuse matters. Review existing pip configuration and same-layer cleanup before changing the install.",
-            "Compare image layer size and cold and warm Docker build times after disabling or externally mounting the pip cache.",
-            "Review pip installs in $path. Prevent pip caches from being persisted in image layers using --no-cache-dir or a BuildKit cache mount covering the effective cache directory. Preserve dependency versions and install behavior; verify existing configuration and cleanup.".clone(),
-            72,
-            .None,
-            .None,
-        )
-        diagnostic.location.line = lines[0]
-        findings.push(diagnostic)
-    }
-    findings
-}
-
 
 fn rd_docker_has_manifest(scan: RepositoryScanContext, names: Vec<str>) -> bool {
     for path in scan.cached_paths() {
@@ -9874,6 +8490,7 @@ pub fn collect_dockerfile_install_cache_mounts(context: RuleContext) -> Vec<Diag
     let findings = Vec.new()
     let .Some(scan) = context.scan_context else { return findings }
     let entries: Vec<(str, bool, bool, bool, bool, bool)> = Vec.new()
+    let owners: Map<str, str> = Map.new()
     let target_list = rd_metadata_targets(scan)
     let has_targets = scan.docker_build_targets.is_some()
     if has_targets {
@@ -9907,6 +8524,7 @@ pub fn collect_dockerfile_install_cache_mounts(context: RuleContext) -> Vec<Diag
             {
                 continue
             }
+            let _ = owners.insert(path.clone(), target.workflow.clone())
             entries.push((path, probes.cargo, probes.go_mod, probes.maven, probes.gradle, probes.gemfile))
         }
     } else {
@@ -9921,6 +8539,7 @@ pub fn collect_dockerfile_install_cache_mounts(context: RuleContext) -> Vec<Diag
     }
     for entry in entries {
         let path = entry.0.clone()
+        let owner = owners.get(path.clone()) ?? ""
         let has_cargo = entry.1
         let has_go = entry.2
         let has_maven = entry.3
@@ -10024,7 +8643,7 @@ pub fn collect_dockerfile_install_cache_mounts(context: RuleContext) -> Vec<Diag
                     "Review $path and add BuildKit cache mounts such as `--mount=type=cache,target=/usr/local/bundle/cache` and optionally `--mount=type=cache,target=/app/vendor/cache` to the `bundle install` Docker instruction.".clone(),
                 )
             }
-            findings.push(rd_docker_emit_cache_mount_finding(
+            let finding = rd_docker_emit_cache_mount_finding(
                 context,
                 rule_id,
                 path,
@@ -10035,12 +8654,13 @@ pub fn collect_dockerfile_install_cache_mounts(context: RuleContext) -> Vec<Diag
                 measurement_hint,
                 ai,
                 rule.3,
-            ))
+            )
+            if owner.len() > 0 { finding.workflow = owner.clone() }
+            findings.push(finding)
         }
     }
     findings
 }
-
 
 fn rd_docker_lockfile_install_matches(kind: str, args: str) -> bool {
     let trimmed = args.trim().clone()
@@ -10313,7 +8933,6 @@ pub fn collect_dockerfile_lockfile_install_rules(context: RuleContext) -> Vec<Di
     findings
 }
 
-
 fn rd_docker_floating_tag(image: str) -> bool {
     let lower = ascii_lower(image)
     if lower == "scratch" || image.contains("@") || image.contains("$") || image.contains("{") {
@@ -10330,163 +8949,6 @@ fn rd_docker_floating_tag(image: str) -> bool {
     }
     let colon = last.rfind(":") ?? 0
     last[colon + 1..].trim() == "latest"
-}
-
-fn rd_docker_apt_command_action(args: str) -> Option<(str, bool)> {
-    // Returns (action, recommends)
-    let parsed = rd_docker_run_flags(args)
-    for segment in shell_command_segments(parsed.1) {
-        let words_opt = static_shell_words(segment)
-        let .Some(words) = words_opt else { continue }
-        let mut_i: u64 = 0
-        while mut_i < words.len() {
-            let w = words[mut_i].clone()
-            if w == "sudo" || w == "env" || (w.contains("=") && !w.starts_with("-")) || w.starts_with("-") {
-                mut_i += 1
-            } else {
-                break
-            }
-        }
-        if mut_i >= words.len() { continue }
-        let exe_raw = words[mut_i].clone()
-        let exe = if exe_raw.contains("/") {
-            let slash = exe_raw.rfind("/") ?? 0
-            exe_raw[slash + 1..].clone()
-        } else { exe_raw.clone() }
-        if exe != "apt" && exe != "apt-get" { continue }
-        let args_words: Vec<str> = Vec.new()
-        let mut_j = mut_i + 1
-        while mut_j < words.len() { args_words.push(words[mut_j].clone()); mut_j += 1 }
-        let mut_action = ""
-        let mut_recommends = true
-        let mut_skip = false
-        let mut_k: u64 = 0
-        while mut_k < args_words.len() {
-            let arg = args_words[mut_k].clone()
-            let lower = ascii_lower(arg)
-            if lower == "--help" || lower == "--version" || lower == "--simulate"
-                || lower == "--just-print" || lower == "--dry-run" || lower == "--recon"
-                || lower == "--no-act" || arg == "-s" || arg == "-h" || arg == "-c"
-                || lower.starts_with("--config-file")
-            {
-                mut_skip = true
-                break
-            }
-            if arg == "--no-install-recommends" {
-                mut_recommends = false
-            } else if arg == "--install-recommends" {
-                mut_recommends = true
-            } else if arg == "-o" || arg == "--option" || arg.starts_with("--option=") || arg.starts_with("-o") {
-                let value = if arg == "-o" || arg == "--option" {
-                    mut_k += 1
-                    if mut_k < args_words.len() { args_words[mut_k].clone() } else { "" }
-                } else if arg.starts_with("--option=") {
-                    arg[9..].clone()
-                } else {
-                    arg[2..].clone()
-                }
-                let lower_value = ascii_lower(value)
-                if lower_value.contains("apt::install-recommends=true") || lower_value.contains("apt::install-recommends=yes")
-                    || lower_value.contains("apt::install-recommends=on") || lower_value.contains("apt::install-recommends=1")
-                {
-                    mut_recommends = true
-                } else if lower_value.contains("apt::install-recommends=false") || lower_value.contains("apt::install-recommends=no")
-                    || lower_value.contains("apt::install-recommends=off") || lower_value.contains("apt::install-recommends=0")
-                {
-                    mut_recommends = false
-                }
-            } else if arg == "-t" || arg == "--target-release" || arg == "-S" || arg == "--snapshot" || arg == "-c" || arg == "--config-file" {
-                mut_k += 1
-            } else if !arg.starts_with("-") && mut_action.len() == 0 {
-                mut_action = arg
-            }
-            mut_k += 1
-        }
-        if mut_skip || mut_action.len() == 0 { continue }
-        return .Some((mut_action, mut_recommends))
-    }
-    .None
-}
-
-fn rd_docker_apk_install_without_cache(args: str) -> bool {
-    let lower_all = ascii_lower(args)
-    if lower_all.contains("--mount") && lower_all.contains("type=cache") {
-        return false
-    }
-    let parsed = rd_docker_run_flags(args)
-    for segment in shell_command_segments(parsed.1) {
-        let words_opt = static_shell_words(segment)
-        let .Some(words) = words_opt else { continue }
-        let mut_i: u64 = 0
-        while mut_i < words.len() {
-            let w = words[mut_i].clone()
-            if w == "sudo" || w == "env" || (w.contains("=") && !w.starts_with("-")) || w.starts_with("-") {
-                mut_i += 1
-            } else { break }
-        }
-        if mut_i >= words.len() { continue }
-        let exe_raw = words[mut_i].clone()
-        let exe = if exe_raw.contains("/") {
-            let slash = exe_raw.rfind("/") ?? 0
-            exe_raw[slash + 1..].clone()
-        } else { exe_raw.clone() }
-        if exe != "apk" { continue }
-        let mut_action = ""
-        let mut_skip = false
-        let mut_k = mut_i + 1
-        while mut_k < words.len() {
-            let arg = words[mut_k].clone()
-            if arg == "--no-cache" { return false }
-            if arg == "--help" || arg == "--version" || arg == "--simulate" || arg == "-s"
-                || arg == "-h" || arg == "-p" || arg == "--root" || arg.starts_with("--root=")
-            {
-                mut_skip = true
-                break
-            }
-            if arg == "--cache-dir" { mut_k += 1 }
-            else if arg.starts_with("--cache-dir=") { }
-            else if arg.starts_with("-") { }
-            else if mut_action.len() == 0 { mut_action = arg }
-            mut_k += 1
-        }
-        if !mut_skip && mut_action == "add" {
-            return true
-        }
-    }
-    false
-}
-
-fn rd_docker_add_local_source(args: str) -> bool {
-    let mut_tokens: Vec<str> = Vec.new()
-    for tok in args.split(" ") {
-        let t = tok.trim().clone()
-        if t.len() > 0 && !t.starts_with("--") {
-            mut_tokens.push(rd_docker_strip_quotes(t))
-        }
-    }
-    if mut_tokens.len() < 2 {
-        return false
-    }
-    let mut_i: u64 = 0
-    while mut_i + 1 < mut_tokens.len() {
-        let src = mut_tokens[mut_i].clone()
-        let lower = ascii_lower(src)
-        let is_remote = lower.starts_with("http://") || lower.starts_with("https://")
-            || lower.starts_with("git://") || lower.starts_with("ssh://")
-            || lower.starts_with("git@")
-        if !is_remote && !src.contains("$") && !src.contains("`") {
-            let archive = lower.ends_with(".tar") || lower.ends_with(".gz")
-                || lower.ends_with(".bz2") || lower.ends_with(".xz")
-                || lower.ends_with(".zst") || lower.ends_with(".tgz")
-                || lower.ends_with(".tbz2") || lower.ends_with(".txz")
-                || lower.ends_with(".tzst")
-            if !archive {
-                return true
-            }
-        }
-        mut_i += 1
-    }
-    false
 }
 
 pub fn collect_dockerfile_single_instruction_rules(context: RuleContext) -> Vec<Diagnostic> {
@@ -10627,106 +9089,9 @@ pub fn collect_dockerfile_single_instruction_rules(context: RuleContext) -> Vec<
             diag.location.line = mut_apk_line
             findings.push(diag)
         }
-        let mut_add_line: u64 = 0
-        for ins in instructions.clone() {
-            if ins.keyword != "add" { continue }
-            if rd_docker_add_local_source(ins.args) {
-                mut_add_line = ins.start_line
-                break
-            }
-        }
-        if mut_add_line > 0 {
-            let meta = RuleMeta.new(
-                "dockerfile-add-without-clear-need",
-                .Warning,
-                .Medium,
-                "docs/rules/dockerfile-add-without-clear-need.md",
-            )
-            let diag = rd_build_diagnostic(
-                context,
-                meta,
-                path,
-                "Dockerfile $path uses `ADD` for local files where `COPY` is likely enough.".clone(),
-                "`ADD` has extra behavior for remote URLs and archive extraction. For ordinary local files, `COPY` is more explicit and avoids accidentally expanding the amount of data or work included in an image layer.",
-                "Use `COPY` for local files and directories. Keep `ADD` only when archive extraction or remote fetch semantics are intentional.",
-                "Compare build context behavior and final image layers after replacing local ADD instructions with COPY.",
-                "Review $path and replace local-file `ADD` instructions with `COPY` unless archive extraction or remote fetching is intentional.".clone(),
-                64,
-                .None,
-                .None,
-            )
-            diag.location.line = mut_add_line
-            findings.push(diag)
-        }
     }
+    findings.append_move(collect_dockerfile_add_without_clear_need(context))
     findings
-}
-
-fn rd_docker_rpm_command(tool: str, words: Vec<str>) -> Option<(bool, bool)> {
-    // Returns (install, clean) for a tool command (words exclude executable).
-    let mut_skip = false
-    let mut_action = ""
-    let value_opts = "--setopt|--releasever|--enablerepo|--disablerepo|--repo|--exclude|-x|--cache-dir".split("|")
-    let mut_i: u64 = 0
-    let mut_clean_word = false
-    let mut_all_word = false
-    let mut_has_minus_d = false
-    while mut_i < words.len() {
-        let arg = words[mut_i].clone()
-        let lower = ascii_lower(arg)
-        if lower.starts_with("--help") || lower.starts_with("--version")
-            || lower.starts_with("--dry-run") || lower == "--assumeno" || arg == "-h"
-            || lower.starts_with("--config") || arg == "-c" || lower.starts_with("--installroot")
-            || lower.starts_with("--root") || arg == "-r" || lower == "-R"
-            || lower.starts_with("--raw-cache-dir") || lower.starts_with("--solv-cache-dir")
-            || lower.starts_with("--pkg-cache-dir")
-        {
-            mut_skip = true
-            break
-        }
-        if arg == "--all" || arg == "all" { mut_all_word = true }
-        if arg == "clean" || arg == "cc" { mut_clean_word = true }
-        if arg == "-D" { mut_has_minus_d = true }
-        if value_opts.contains(lower.clone()) {
-            mut_i += 2
-            continue
-        }
-        if lower.starts_with("--setopt=") || lower.starts_with("--cache-dir=") {
-            if lower.contains("tsflags=test") {
-                mut_skip = true
-                break
-            }
-            mut_i += 1
-            continue
-        }
-        if arg.starts_with("-") {
-            mut_i += 1
-            continue
-        }
-        if mut_action.len() == 0 {
-            mut_action = arg
-        }
-        mut_i += 1
-    }
-    if mut_skip {
-        return .None
-    }
-    let mut_is_install = mut_action == "install" || mut_action == "in"
-    if tool == "dnf" {
-        mut_is_install = mut_is_install || mut_action == "upgrade" || mut_action == "up"
-            || mut_action == "upgrade-minimal" || mut_action == "up-min"
-            || mut_action == "reinstall" || mut_action == "rei"
-    }
-    if tool == "zypper" && mut_has_minus_d {
-        mut_is_install = false
-    }
-    let mut_is_clean = false
-    if tool == "zypper" {
-        mut_is_clean = mut_clean_word && mut_all_word
-    } else {
-        mut_is_clean = mut_clean_word && mut_all_word
-    }
-    .Some((mut_is_install, mut_is_clean))
 }
 
 pub fn collect_dockerfile_rpm_install_without_cleanup_or_cache_mount(context: RuleContext) -> Vec<Diagnostic> {
@@ -10898,14 +9263,51 @@ pub fn collect_dockerfile_rpm_install_without_cleanup_or_cache_mount(context: Ru
     findings
 }
 
-fn rd_gradle_scripts_for_rules(scan: RepositoryScanContext) -> Vec<str> {
-    let out: Vec<str> = Vec.new()
-    for path in scan.cached_paths() {
-        if path.ends_with(".gradle") || path.ends_with(".gradle.kts") {
-            out.push(path.clone())
+fn rd_gradle_script_kind(path: str) -> str {
+    let lower = ascii_lower(path)
+    if lower == "build.gradle" || lower.ends_with("/build.gradle")
+        || lower == "build.gradle.kts" || lower.ends_with("/build.gradle.kts")
+    {
+        return "build"
+    }
+    if lower == "settings.gradle" || lower.ends_with("/settings.gradle")
+        || lower == "settings.gradle.kts" || lower.ends_with("/settings.gradle.kts")
+    {
+        return "settings"
+    }
+    ""
+}
+
+fn rd_gradle_non_production_path(path: str) -> bool {
+    let lower = ascii_lower(path)
+    for seg in lower.split("/") {
+        if seg == "example" || seg == "examples" || seg == "sample" || seg == "samples"
+            || seg == "fixture" || seg == "fixtures" || seg == "test" || seg == "tests"
+            || seg == "testing" || seg.ends_with("-test") || seg.ends_with("-tests")
+            || seg.ends_with("-testing")
+        {
+            return true
         }
     }
+    false
+}
+
+fn rd_gradle_scripts_for_rules(scan: RepositoryScanContext, kinds: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for path in scan.cached_paths() {
+        let kind = rd_gradle_script_kind(path)
+        if kind.len() == 0 || !kinds.contains(kind.clone()) {
+            continue
+        }
+        if rd_gradle_non_production_path(path) {
+            continue
+        }
+        out.push(path.clone())
+    }
     out.sort()
+    if out.len() > 500 {
+        return out.slice(0, 500)
+    }
     out
 }
 
@@ -10918,7 +9320,9 @@ pub fn collect_gradle_formatter_apply_in_compile(context: RuleContext) -> Vec<Di
         .High,
         "docs/rules/gradle-formatter-apply-in-compile.md",
     )
-    for script in rd_gradle_scripts_for_rules(scan) {
+    let mut_kinds: Vec<str> = Vec.new()
+    mut_kinds.push("build")
+    for script in rd_gradle_scripts_for_rules(scan, mut_kinds) {
         let text = scan.cached_text(script) ?? continue
         let stripped = rd_strip_gradle_comments(text)
         let pos: u64 = 0
@@ -11019,7 +9423,8 @@ fn rd_gradle_block_has_content_filter(block: str) -> bool {
 
 pub fn collect_gradle_repositories_without_content_filter(context: RuleContext) -> Vec<Diagnostic> {
     let findings = Vec.new()
-    if !context.frameworks.uses_gradle {
+    let all_workflows = context.all_workflows.clone()
+    if !rd_context_uses_gradle(context, all_workflows) {
         return findings
     }
     let .Some(scan) = context.scan_context else { return findings }
@@ -11029,7 +9434,10 @@ pub fn collect_gradle_repositories_without_content_filter(context: RuleContext) 
         .Medium,
         "docs/rules/gradle-repositories-without-content-filter.md",
     )
-    for script in rd_gradle_scripts_for_rules(scan) {
+    let mut_kinds: Vec<str> = Vec.new()
+    mut_kinds.push("build")
+    mut_kinds.push("settings")
+    for script in rd_gradle_scripts_for_rules(scan, mut_kinds) {
         if !rd_gradle_root_script(script) {
             continue
         }
@@ -11086,14 +9494,22 @@ pub fn collect_gradle_repositories_without_content_filter(context: RuleContext) 
     findings
 }
 
-
 fn rd_text_runs_modern_test_runner(text: str) -> bool {
-    let lower = ascii_lower(text)
-    if lower.contains("vitest") || lower.contains("bun test") {
-        return true
-    }
-    if lower.contains("node") && lower.contains("--test") {
-        return true
+    for words in shell_invocations(text, false) {
+        if words.is_empty() { continue }
+        let tool = rsc_text_basename(words[0])
+        if tool == "vitest" || (tool == "npx" || tool == "bunx") && words.len() > 1 && words[1] == "vitest"
+            || tool == "pnpm" && words.len() > 2 && words[1] == "exec" && words[2] == "vitest"
+        { return true }
+        if tool == "node" {
+            for word in words {
+                if word == "--test" || word.starts_with("--test=") { return true }
+            }
+        } else if tool == "bun" {
+            let i: u64 = 1
+            while i < words.len() && words[i].starts_with("--") { i += 1 }
+            if i < words.len() && words[i] == "test" { return true }
+        }
     }
     false
 }
@@ -11220,7 +9636,6 @@ pub fn collect_recommend_modern_test_runner(
     findings
 }
 
-
 fn rd_bool_property_true(text: str, key: str) -> bool {
     let lower = ascii_lower(text)
     let pos: u64 = 0
@@ -11304,7 +9719,6 @@ pub fn collect_ts_loader_fork_ts_checker(context: RuleContext) -> Vec<Diagnostic
     findings.push(diagnostic)
     findings
 }
-
 
 fn rd_text_legacy_browser_targets(text: str) -> bool {
     let lower = ascii_lower(text)
@@ -11483,7 +9897,6 @@ pub fn collect_recommend_swc_over_babel(context: RuleContext) -> Vec<Diagnostic>
     findings
 }
 
-
 fn rd_docker_alt_gradle_name(base: str) -> str {
     if base == "build.gradle" { "build.gradle.kts" }
     else if base == "build.gradle.kts" { "build.gradle" }
@@ -11569,144 +9982,6 @@ pub fn collect_docker_cache_copy_path_mismatch(context: RuleContext) -> Vec<Diag
             )
             diagnostic.location.line = ins.start_line
             findings.push(diagnostic)
-        }
-    }
-    findings
-}
-
-
-fn rd_has_word_mypy(line: str) -> bool {
-    let lower = ascii_lower(line)
-    let pos: u64 = 0
-    while pos < lower.len() {
-        let rel = lower[pos..].find("mypy") ?? lower.len()
-        if rel >= lower.len() { return false }
-        let idx = pos + rel
-        let before_ok = idx == 0 || {
-            let b = lower.byte(idx - 1)
-            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
-        }
-        let after = idx + 4
-        let after_ok = after >= lower.len() || {
-            let b = lower.byte(after)
-            !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
-        }
-        if before_ok && after_ok { return true }
-        pos = after
-    }
-    false
-}
-
-fn rd_find_mypy_match(file_name: str, text: str) -> Option<(u64, u64, str)> {
-    let lines = text.split("\n")
-    let mut_section = ""
-    let in_project_deps = false
-    let line_no: u64 = 0
-    for raw in lines {
-        line_no += 1
-        let trimmed = raw.trim().clone()
-        if trimmed.starts_with("[") && trimmed.ends_with("]") && trimmed.len() > 2 {
-            mut_section = trimmed[1..trimmed.len() - 1].trim().clone()
-            in_project_deps = false
-            continue
-        }
-        if file_name == "pyproject.toml" {
-            if mut_section == "project" && trimmed.starts_with("dependencies")
-                && trimmed.contains("=") && trimmed.contains("[")
-            {
-                in_project_deps = true
-                if rd_has_word_mypy(raw) {
-                    let idx = ascii_lower(raw).find("mypy") ?? 0
-                    return .Some((line_no, idx + 1, "project"))
-                }
-                continue
-            }
-            if in_project_deps {
-                if trimmed == "]" {
-                    in_project_deps = false
-                    continue
-                }
-                if rd_has_word_mypy(raw) {
-                    let idx = ascii_lower(raw).find("mypy") ?? 0
-                    return .Some((line_no, idx + 1, "project"))
-                }
-            }
-            let prod = mut_section == "project.dependencies"
-                || mut_section == "tool.poetry.dependencies"
-                || mut_section == "tool.poetry.extras"
-                || mut_section.starts_with("tool.poetry.extras.")
-            if prod && rd_has_word_mypy(raw) {
-                let idx = ascii_lower(raw).find("mypy") ?? 0
-                return .Some((line_no, idx + 1, mut_section.clone()))
-            }
-        } else if file_name == "requirements.txt" {
-            if trimmed.starts_with("#") || trimmed.starts_with("-") { continue }
-            if rd_has_word_mypy(raw) {
-                let idx = ascii_lower(raw).find("mypy") ?? 0
-                return .Some((line_no, idx + 1, ""))
-            }
-        } else if file_name == "setup.py" {
-            if trimmed.contains("install_requires") && rd_has_word_mypy(raw) {
-                let idx = ascii_lower(raw).find("mypy") ?? 0
-                return .Some((line_no, idx + 1, ""))
-            }
-        } else if file_name == "setup.cfg" {
-            if mut_section == "options" && trimmed.starts_with("install_requires") {
-                if rd_has_word_mypy(raw) {
-                    let idx = ascii_lower(raw).find("mypy") ?? 0
-                    return .Some((line_no, idx + 1, "options"))
-                }
-            }
-        } else if file_name == "Pipfile" {
-            if mut_section == "packages" && rd_has_word_mypy(raw) {
-                let idx = ascii_lower(raw).find("mypy") ?? 0
-                return .Some((line_no, idx + 1, "packages"))
-            }
-        }
-    }
-    .None
-}
-
-pub fn collect_avoid_mypy_production_bundle(context: RuleContext) -> Vec<Diagnostic> {
-    let findings = Vec.new()
-    let .Some(scan) = context.scan_context else { return findings }
-    let meta = RuleMeta.new(
-        "avoid-mypy-production-bundle",
-        .Warning,
-        .High,
-        "docs/rules/avoid-mypy-production-bundle.md",
-    )
-    for file_name in ["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "Pipfile"] {
-        let text = scan.cached_text(file_name) ?? continue
-        match rd_find_mypy_match(file_name, text) {
-            .Some(hit) => {
-                let line = hit.0
-                let col = hit.1
-                let section = hit.2
-                let message = if section.len() > 0 {
-                    "mypy is declared in a production dependency section ($section) in $file_name.".clone()
-                } else {
-                    "mypy is declared in $file_name, which appears to be a production dependency file.".clone()
-                }
-                let diagnostic = rd_build_diagnostic(
-                    context,
-                    meta,
-                    file_name,
-                    message,
-                    "mypy is a type checker and development tool. Including it in production dependencies increases bundle size, installation time, and attack surface without providing runtime value.",
-                    "Move mypy to a development dependency group (for example, dev-dependencies, dev-packages, or dependency-groups.dev).",
-                    "Compare bundle size or dependency install time before and after moving mypy to dev dependencies.",
-                    "Review $file_name and move mypy from the production dependency section to the appropriate development dependency section. Do not change any other dependencies.".clone(),
-                    60,
-                    .None,
-                    .None,
-                )
-                diagnostic.location.line = line
-                diagnostic.location.column = col
-                findings.push(diagnostic)
-                break
-            }
-            .None => {}
         }
     }
     findings
@@ -11806,7 +10081,6 @@ pub fn collect_async_test_uses_sync_testclient_with_cache(
     findings
 }
 
-
 struct RdDockerStage {
     idx: u64
     from_line: u64
@@ -11814,36 +10088,6 @@ struct RdDockerStage {
     alias: str
     instr_start: u64
     instr_end: u64
-}
-
-fn rd_docker_stage_refs_from_text(args: str) -> Vec<str> {
-    let out: Vec<str> = Vec.new()
-    let lower = ascii_lower(args)
-    let pos: u64 = 0
-    while pos < lower.len() {
-        let rel = lower[pos..].find("--from") ?? lower.len()
-        if rel >= lower.len() { break }
-        let idx = pos + rel
-        let mut_k = idx + 6
-        if mut_k < lower.len() && lower.byte(mut_k) == 61 {
-            mut_k += 1
-        } else {
-            while mut_k < lower.len() && (lower.byte(mut_k) == 32 || lower.byte(mut_k) == 9) {
-                mut_k += 1
-            }
-        }
-        let start = mut_k
-        while mut_k < lower.len() {
-            let b = lower.byte(mut_k)
-            if b == 32 || b == 9 || b == 10 || b == 13 { break }
-            mut_k += 1
-        }
-        if mut_k > start {
-            out.push(lower[start..mut_k].clone())
-        }
-        pos = mut_k
-    }
-    out
 }
 
 pub fn collect_dockerfile_unused_build_stage(context: RuleContext) -> Vec<Diagnostic> {
@@ -11995,15 +10239,10 @@ pub fn collect_repository_diagnostics(
         }
         .None => {}
     }
-    let has_js_ecosystem = {
-        let found = for wf in workflows {
-            let facts = get_workflow_facts_gha_pub(wf)
-            if facts.tool_presence.get("hasNpmEcosystem") ?? false {
-                break true
-            }
-        } else { false }
-        found
-    }
+    let has_js_ecosystem = rd_gate_results_true(
+        rd_compute_gate_results(context, workflows),
+        "hasJavaScriptHeavyWorkflow",
+    )
     let has_sparse = rd_workflows_have_sparse_checkout(workflows)
     let has_docker_ecosystem = {
         let found = for wf in workflows {
@@ -12070,7 +10309,9 @@ pub fn collect_repository_diagnostics(
             let scan = scan_value.clone()
             if rd_source_context_present(scan) {
                 let audit = collect_source_audit_with_cache(mut scan, mut cache)
-                findings.append_move(collect_detected_large_barrel_file_with_audit(context, scan, mut cache, audit))
+                if has_js_ecosystem {
+                    findings.append_move(collect_detected_large_barrel_file_with_audit(context, scan, mut cache, audit))
+                }
                 findings.append_move(collect_prefer_explicit_import_extensions_with_audit(context, scan, audit))
                 findings.append_move(collect_direct_import_repository_diagnostics_with_audit(context, scan, audit))
                 findings.append_move(collect_extra_direct_import_repository_diagnostics_with_audit(context, scan, audit))
@@ -12084,9 +10325,11 @@ pub fn collect_repository_diagnostics(
     }
     findings.append_move(collect_outdated_husky_version(context))
     findings.append_move(collect_redundant_bootstrap_in_husky_hook(context))
-    findings.append_move(collect_prefer_azurite_3_36(context))
-    findings.append_move(collect_prefer_nock_memory_fixes(context))
-    findings.append_move(collect_prefer_msw_2_memory_fixes_with_cache(context, mut cache))
+    if has_js_ecosystem {
+        findings.append_move(collect_prefer_azurite_3_36(context))
+        findings.append_move(collect_prefer_nock_memory_fixes(context))
+        findings.append_move(collect_prefer_msw_2_memory_fixes_with_cache(context, mut cache))
+    }
     findings.append_move(collect_recommend_webpack_4_latest_patch(context))
     findings.append_move(collect_recommend_webpack_5_latest_patch(context))
     findings.append_move(collect_prefer_turborepo_over_npm_workspaces(context))
@@ -12134,15 +10377,7 @@ pub fn collect_repository_diagnostics(
     findings.append_move(collect_prefer_prisma_7_minor_performance_milestone(context))
     findings.append_move(collect_hatch_without_uv_installer_repository(context))
     findings.append_move(collect_pdm_without_use_uv_repository(context))
-    let has_python_ecosystem = {
-        let found = for wf in workflows {
-            let facts = get_workflow_facts_gha_pub(wf)
-            if facts.tool_presence.get("hasPython") ?? false {
-                break true
-            }
-        } else { false }
-        found
-    }
+    let has_python_ecosystem = rd_repository_has_python_ecosystem(context, workflows)
     if has_python_ecosystem {
             findings.append_move(collect_avoid_mypy_production_bundle(context))
             findings.append_move(collect_prefer_pydantic_v2(context))

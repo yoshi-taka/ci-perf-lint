@@ -1,0 +1,31 @@
+namespace actions_performance_lint
+
+test "GitLab prefer-node-run deduplicates co-located script findings per job" {
+    let source = "lint:\n  script:\n    - npm run lint\n    - npm run prettier-check\n"
+    let doc = parse_gitlab_ci("/repo/.gitlab-ci.yml", "/repo", source)?
+    let docs = Vec.new()
+    docs.push(doc)
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert(
+        "package.json",
+        "{\"scripts\":{\"lint\":\"prettier --check . && eslint .\",\"prettier-check\":\"prettier --check .\"}}",
+    )
+    let findings = collect_prefer_node_run_over_npm_run_gitlab(docs, .Some(scan.clone()))
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-node-run-over-npm-run"
+    assert findings[0].message.contains("package script \"lint\"")
+}
+
+test "GitLab prefer-node-run still reports one finding per job" {
+    let source = "lint:\n  script:\n    - npm run lint\n    - npm run prettier-check\ncheck:\n  script:\n    - npm run lint\n"
+    let doc = parse_gitlab_ci("/repo/.gitlab-ci.yml", "/repo", source)?
+    let docs = Vec.new()
+    docs.push(doc)
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert(
+        "package.json",
+        "{\"scripts\":{\"lint\":\"prettier --check .\",\"prettier-check\":\"prettier --check .\"}}",
+    )
+    let findings = collect_prefer_node_run_over_npm_run_gitlab(docs, .Some(scan.clone()))
+    assert findings.len() == 2
+}

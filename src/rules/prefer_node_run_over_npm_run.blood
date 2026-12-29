@@ -178,7 +178,7 @@ fn pnr_compatibility_evidence(context: RuleContext, script: str) -> str {
         evidence.push("npmrc settings ")
         let quoted: Vec<str> = Vec.new()
         for setting in context.npm.npmrc_relevant_settings {
-            quoted.push(json_str(setting))
+            quoted.push("`$setting`")
         }
         evidence.push(join_strs(quoted, ", "))
     } else if context.npm.npmrc_files.len() > 0 {
@@ -188,7 +188,7 @@ fn pnr_compatibility_evidence(context: RuleContext, script: str) -> str {
         evidence.push("npmrc files ")
         let quoted: Vec<str> = Vec.new()
         for f in context.npm.npmrc_files {
-            quoted.push(json_str(f))
+            quoted.push("`$f`")
         }
         evidence.push(join_strs(quoted, ", "))
     }
@@ -210,7 +210,7 @@ fn pnr_compatibility_evidence(context: RuleContext, script: str) -> str {
         evidence.push("workflows reference npm-related env in ")
         let quoted: Vec<str> = Vec.new()
         for file in context.npm.workflow_env_references {
-            quoted.push(json_str(file))
+            quoted.push("`$file`")
         }
         evidence.push(join_strs(quoted, ", "))
     }

@@ -22,6 +22,7 @@ test "sarif renders results with linked rules and relative locations" {
     assert text.contains("\"defaultConfiguration\": {")
     assert text.contains("\"level\": \"warning\"")
     assert text.contains("\"ruleId\": \"missing-concurrency\"")
+    assert text.contains("\"results\": [\n        {\n          \"ruleId\":")
     assert text.contains("\"ruleIndex\": 0")
     assert text.contains("\"uri\": \"wf.yml\"")
     assert text.contains("\"startLine\": 3")

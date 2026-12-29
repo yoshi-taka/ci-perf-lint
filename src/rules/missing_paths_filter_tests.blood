@@ -82,3 +82,29 @@ test "missing-paths-filter meta skips light and meta-check workflows" {
     assert m.id == "missing-paths-filter"
     assert m.skip_if.is_some()
 }
+
+test "missing-paths-filter adds stacked diff context and score bonus" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non:\n  pull_request:\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n",
+    )?
+    let ctx = RuleContext.new()
+    ctx.repository.stacked_diffs.likely_used = true
+    ctx.repository.stacked_diffs.provider = .Some("github")
+    ctx.repository.stacked_diffs.evidence.push("pull_request_template.md mentions GitHub gh-stack workflow")
+    let findings = check_missing_paths_filter_with_context(w, ctx)
+    assert findings.len() == 1
+    assert findings[0].score == 100
+    assert findings[0].why.contains("appears to use stacked diffs")
+    assert findings[0].why.contains("Trigger filters can keep unrelated changes in a stack")
+    assert findings[0].why.contains("GitHub gh-stack evidence: pull_request_template.md mentions GitHub gh-stack workflow.")
+    assert findings[0].ai_handoff.contains("When adding trigger filters, verify required checks do not remain pending")
+    assert findings[0].ai_handoff.contains("required-check semantics")
+
+    let base_ctx = RuleContext.new()
+    let base = check_missing_paths_filter_with_context(w, base_ctx)
+    assert base.len() == 1
+    assert base[0].score == 95
+    assert !base[0].why.contains("stacked diffs")
+}

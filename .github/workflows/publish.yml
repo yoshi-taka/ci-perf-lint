@@ -98,7 +98,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      BLOOD_VERSION: "0.0.25"
+      BLOOD_VERSION: "0.0.26"
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - name: Enable Git parallel checkout
@@ -180,7 +180,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
-      BLOOD_VERSION: "0.0.25"
+      BLOOD_VERSION: "0.0.26"
       VERSION: ${{ needs.prepare.outputs.version }}
       PLATFORM: ${{ matrix.platform }}
     steps:
@@ -269,7 +269,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      BLOOD_VERSION: "0.0.25"
+      BLOOD_VERSION: "0.0.26"
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - name: Enable Git parallel checkout
@@ -397,7 +397,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 45
     env:
-      BLOOD_VERSION: "0.0.25"
+      BLOOD_VERSION: "0.0.26"
       BLOOD_CACHE_DIR: D:\blood-cache
       LLVM_VERSION: "21.1.8"
       LLVM_WIN64_ARCHIVE: "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
@@ -524,7 +524,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      BLOOD_VERSION: "0.0.25"
+      BLOOD_VERSION: "0.0.26"
       VERSION: ${{ needs.prepare.outputs.version }}
       XWIN_VERSION: "0.10.0"
       XWIN_SHA256: "d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88"
@@ -683,8 +683,15 @@ jobs:
 
   publish:
     name: Publish npm package
+    # Tag pushes skip verify. Manual publishes must wait for it to pass.
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success' &&
+      needs.build-unix.result == 'success' && needs.build-darwin.result == 'success' &&
+      needs.build-windows.result == 'success' && needs.build-windows-arm.result == 'success' &&
+      (github.event_name == 'push' || needs.verify.result == 'success') }}
     needs:
       - prepare
+      - verify
       - build-unix
       - build-darwin
       - build-windows
@@ -751,6 +758,10 @@ jobs:
         shell: bash
         run: bash scripts/package-npm.sh
 
+      - name: Package stable release archives
+        if: github.event_name == 'push' && !contains(github.ref_name, '-')
+        run: bash scripts/archive-npm-binaries.sh
+
       - name: Smoke test staged npm package
         shell: bash
         run: |
@@ -780,6 +791,10 @@ jobs:
         uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3.0.0
         with:
           tag_name: ${{ github.ref_name }}
+          files: |
+            dist/release/*.tar.gz
+            dist/release/SHA256SUMS
+          fail_on_unmatched_files: true
           generate_release_notes: true
           prerelease: false
 

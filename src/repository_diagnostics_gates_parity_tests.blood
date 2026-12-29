@@ -1,0 +1,205 @@
+namespace actions_performance_lint
+
+fn rdgp_ctx(files: Vec<(str, str)>) -> RuleContext {
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new("/__rdgp_missing_fixture__")
+    for pair in files {
+        let _ = scan.known_paths.insert(pair.0.clone())
+        let _ = scan.text_cache.insert(pair.0.clone(), pair.1.clone())
+    }
+    ctx.scan_context = .Some(scan.clone())
+    ctx
+}
+
+fn rdgp_wf(source: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(".github/workflows/ci.yml", "", source)?
+}
+
+fn rdgp_wfs(wf: WorkflowDocument) -> Vec<WorkflowDocument> {
+    let wfs = Vec.new()
+    wfs.push(wf.clone())
+    wfs
+}
+
+fn rdgp_warning_kinds_for(ctx: RuleContext, source: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for warning in ctx.analysis_warnings {
+        if warning.source == source {
+            match warning.kind {
+                .GateSkipped => out.push("gate-skipped")
+                .EmptyResult => out.push("empty-result")
+                .ParserError => out.push("parser-error")
+                .ScanWarning => out.push("scan-warning")
+                .WorkflowOnly => out.push("workflow-only")
+                .RemediationDrift => out.push("remediation-drift")
+                .CollectorError => out.push("collector-error")
+                _ => out.push("other")
+            }
+        }
+    }
+    out
+}
+
+test "diagnostic gates require mix.exs and .tool-versions for Elixir" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let wf = rdgp_wf("on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n")?
+        let tool_only = rdgp_ctx([
+            (".tool-versions", "nodejs 22\n"),
+            (".github/workflows/ci.yml", "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"),
+        ])
+        let gates = rd_compute_gate_results(tool_only, rdgp_wfs(wf))
+        assert !rd_gate_results_true(gates, "hasElixirHeavyWorkflow")
+
+        let mixed = rdgp_ctx([
+            ("mix.exs", "defmodule Demo.MixProject do\nend\n"),
+            (".tool-versions", "erlang 27.0\nelixir 1.19.0\n"),
+        ])
+        let gates2 = rd_compute_gate_results(mixed, rdgp_wfs(wf))
+        assert rd_gate_results_true(gates2, "hasElixirHeavyWorkflow")
+    }
+}
+
+test "diagnostic gates require framework evidence before Playwright detection" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let wf_source = "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n      - run: pnpm exec playwright test\n"
+        let wf = rdgp_wf(wf_source)?
+        let nested = rdgp_ctx([
+            (".github/workflows/ci.yml", wf_source.clone()),
+            ("src-ui/playwright.config.ts", "export default { workers: 2 };\n"),
+        ])
+        let gates = rd_compute_gate_results(nested, rdgp_wfs(wf))
+        assert !rd_gate_results_true(gates, "hasPlaywright")
+
+        let with_package = rdgp_ctx([
+            (".github/workflows/ci.yml", wf_source.clone()),
+            ("package.json", "{\"name\":\"example\"}"),
+            ("src-ui/playwright.config.ts", "export default { workers: 2 };\n"),
+        ])
+        let gates2 = rd_compute_gate_results(with_package, rdgp_wfs(wf))
+        assert rd_gate_results_true(gates2, "hasPlaywright")
+
+        let dependency = rdgp_ctx([
+            ("package.json", "{\"devDependencies\":{\"@playwright/test\":\"^1.50.0\"}}"),
+        ])
+        let gates3 = rd_compute_gate_results(dependency, rdgp_wfs(wf))
+        assert rd_gate_results_true(gates3, "hasPlaywright")
+    }
+}
+
+test "diagnostic gates detect nested JVM and Gradle build roots from workflows" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let wf_source = "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: gradle -p java build\n"
+        let wf = rdgp_wf(wf_source)?
+        let nested = rdgp_ctx([
+            (".github/workflows/ci.yml", wf_source.clone()),
+            ("java/build.gradle", "plugins { id(\"java\") }\n"),
+        ])
+        let gates = rd_compute_gate_results(nested, rdgp_wfs(wf))
+        assert rd_gate_results_true(gates, "hasJvm")
+        assert rd_gate_results_true(gates, "hasGradle")
+
+        let idle_source = "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo idle\n"
+        let idle_wf = rdgp_wf(idle_source)?
+        let idle = rdgp_ctx([
+            (".github/workflows/ci.yml", idle_source),
+            ("java/build.gradle", "plugins { id(\"java\") }\n"),
+        ])
+        let idle_gates = rd_compute_gate_results(idle, rdgp_wfs(idle_wf))
+        assert !rd_gate_results_true(idle_gates, "hasJvm")
+        assert !rd_gate_results_true(idle_gates, "hasGradle")
+
+        let maven_source = "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cd java && ./mvnw verify\n"
+        let maven_wf = rdgp_wf(maven_source)?
+        let maven = rdgp_ctx([
+            (".github/workflows/ci.yml", maven_source),
+            ("java/pom.xml", "<project/>\n"),
+        ])
+        let maven_gates = rd_compute_gate_results(maven, rdgp_wfs(maven_wf))
+        assert rd_gate_results_true(maven_gates, "hasJvm")
+        assert !rd_gate_results_true(maven_gates, "hasGradle")
+    }
+}
+
+test "diagnostic pytest gate uses workflow step names like TypeScript" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let named_source = "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo done\n        name: pytest\n"
+        let named_wf = rdgp_wf(named_source)?
+        let named = rdgp_ctx([
+            (".github/workflows/ci.yml", named_source),
+            ("pyproject.toml", "[project]\nname = \"demo\"\n"),
+        ])
+        let gates = rd_compute_gate_results(named, rdgp_wfs(named_wf))
+        assert rd_gate_results_true(gates, "hasPytest")
+
+        let plain_source = "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo done\n"
+        let plain_wf = rdgp_wf(plain_source)?
+        let plain = rdgp_ctx([
+            (".github/workflows/ci.yml", plain_source),
+            ("pyproject.toml", "[project]\nname = \"demo\"\n"),
+        ])
+        let plain_gates = rd_compute_gate_results(plain, rdgp_wfs(plain_wf))
+        assert !rd_gate_results_true(plain_gates, "hasPytest")
+    }
+}
+
+test "diagnostic gates use populated npm env references and ignore lint-staged prettier text" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let wf_source = "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n      - run: echo \"NPM_CONFIG_CACHE=/custom\" >> \"$$GITHUB_ENV\"\n"
+        let wf = rdgp_wf(wf_source)?
+        let ctx = rdgp_ctx([
+            (".github/workflows/ci.yml", wf_source.clone()),
+            ("package.json", "{\"name\":\"example\"}"),
+        ])
+        ctx.npm.workflow_env_references.push(".github/workflows/ci.yml")
+        let gates = rd_compute_gate_results(ctx, rdgp_wfs(wf))
+        assert rd_gate_results_true(gates, "hasJavaScriptPackageScripts")
+        assert !rd_gate_results_true(gates, "hasJavaScriptBuildConfig")
+
+        let script_ctx = rdgp_ctx([
+            ("package.json", "{\"scripts\":{\"test\":\"echo $$NPM_CONFIG_CACHE\"}}"),
+        ])
+        script_ctx.npm.package_script_env_references.push("test")
+        let script_gates = rd_compute_gate_results(script_ctx, rdgp_wfs(wf))
+        assert rd_gate_results_true(script_gates, "hasJavaScriptPackageScripts")
+
+        let lint_staged = rdgp_ctx([
+            (".github/workflows/ci.yml", wf_source.clone()),
+            ("package.json", "{\"devDependencies\":{\"lint-staged\":\"16.0.0\"},\"lint-staged\":{\"*.ts\":[\"eslint --fix\",\"prettier --write\"]}}"),
+        ])
+        let lint_staged_gates = rd_compute_gate_results(lint_staged, rdgp_wfs(wf))
+        assert !rd_gate_results_true(lint_staged_gates, "hasJavaScriptBuildConfig")
+
+        let prettier_dep = rdgp_ctx([
+            (".github/workflows/ci.yml", wf_source.clone()),
+            ("package.json", "{\"devDependencies\":{\"prettier\":\"3.0.0\"}}"),
+        ])
+        let prettier_gates = rd_compute_gate_results(prettier_dep, rdgp_wfs(wf))
+        assert rd_gate_results_true(prettier_gates, "hasJavaScriptBuildConfig")
+    }
+}
+
+test "collector warnings follow corrected Elixir and package-script gates" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let wf_source = "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n      - run: echo true\n"
+        let wf = rdgp_wf(wf_source)?
+
+        let elixir_ctx = rdgp_ctx([
+            (".tool-versions", "nodejs 22\n"),
+            (".github/workflows/ci.yml", wf_source.clone()),
+        ])
+        elixir_ctx.measure_completeness = .Some(MeasureCompletenessTracker.new(1))
+        rd_emit_collector_warnings(mut elixir_ctx, Vec.new(), rdgp_wfs(wf))
+        assert rdgp_warning_kinds_for(elixir_ctx, "elixir-otp-version-performance") == ["gate-skipped"]
+        assert (elixir_ctx.measure_completeness ?? MeasureCompletenessTracker.new(0)).skipped_gates.contains("elixir-otp-version-performance")
+
+        let cdk_ctx = rdgp_ctx([
+            (".github/workflows/ci.yml", wf_source.clone()),
+            ("package.json", "{\"name\":\"example\"}"),
+        ])
+        cdk_ctx.npm.workflow_env_references.push(".github/workflows/ci.yml")
+        cdk_ctx.measure_completeness = .Some(MeasureCompletenessTracker.new(1))
+        rd_emit_collector_warnings(mut cdk_ctx, Vec.new(), rdgp_wfs(wf))
+        assert rdgp_warning_kinds_for(cdk_ctx, "vercel-json-commands") == ["empty-result"]
+        assert !(cdk_ctx.measure_completeness ?? MeasureCompletenessTracker.new(0)).skipped_gates.contains("vercel-json-commands")
+    }
+}

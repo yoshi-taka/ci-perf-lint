@@ -375,9 +375,40 @@ fn ics_parse_eq(normalized: str, name: str) -> Option<Option<str>> {
 }
 
 fn ics_startswith_ref(normalized: str, ref_prefix: str) -> bool {
-    let single = "startswith(github.ref, '$ref_prefix')"
-    let double = "startswith(github.ref, \"$ref_prefix\")"
-    normalized == single || normalized == double
+    let head = "startswith(github.ref"
+    if !normalized.starts_with(head) {
+        return false
+    }
+    let mut_i = head.len()
+    while mut_i < normalized.len() && normalized.byte(mut_i) == 32 {
+        mut_i += 1
+    }
+    if mut_i >= normalized.len() || normalized.byte(mut_i) != 44 {
+        return false
+    }
+    mut_i += 1
+    while mut_i < normalized.len() && normalized.byte(mut_i) == 32 {
+        mut_i += 1
+    }
+    if mut_i >= normalized.len() {
+        return false
+    }
+    let quote = normalized.byte(mut_i)
+    if quote != 39 && quote != 34 {
+        return false
+    }
+    mut_i += 1
+    if mut_i + ref_prefix.len() > normalized.len()
+        || !starts_with_at(normalized, mut_i, ref_prefix)
+    {
+        return false
+    }
+    mut_i += ref_prefix.len()
+    if mut_i >= normalized.len() || normalized.byte(mut_i) != quote {
+        return false
+    }
+    mut_i += 1
+    mut_i + 1 == normalized.len() && normalized.byte(mut_i) == 41
 }
 
 pub fn ics_parse_condition(expression: str) -> Option<Vec<IcsConditionTerm>> {

@@ -100,6 +100,35 @@ pub fn ascii_lower_byte(b: u8) -> u8 {
     if b >= 65 && b <= 90 { b + 32 } else { b }
 }
 
+// English localeCompare ordering for printable ASCII filenames. Non-ASCII
+// bytes retain UTF-8 order; case breaks ties only after the entire path.
+fn file_name_weight(b: u8) -> u8 {
+    if (b >= 48 && b <= 57) || (b >= 97 && b <= 122) || b >= 128 { return b }
+    let punctuation = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$$"
+    for i in 0..punctuation.len() {
+        if punctuation.byte(i) == b { return i.to_u8() }
+    }
+    b
+}
+
+pub fn compare_file_names(a: str, b: str) -> Ordering {
+    let tie: Ordering = .Equal
+    let i: u64 = 0
+    while i < a.len() && i < b.len() {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        if x != y {
+            let left = file_name_weight(ascii_lower_byte(x))
+            let right = file_name_weight(ascii_lower_byte(y))
+            if left < right { return .Less }
+            if left > right { return .Greater }
+            if tie == .Equal { tie = if x > y { .Less } else { .Greater } }
+        }
+        i += 1
+    }
+    if a.len() < b.len() { .Less } else if a.len() > b.len() { .Greater } else { tie }
+}
+
 pub fn contains_byte(s: str, b: u8) -> bool {
     let i: u64 = 0
     while i < s.len() {

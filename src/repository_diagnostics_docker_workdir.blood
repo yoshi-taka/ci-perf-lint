@@ -1,0 +1,218 @@
+namespace actions_performance_lint
+
+// Port of src/repository-diagnostics/docker-workdir-diagnostics.ts.
+
+fn drw_strip_inline_comment(text: str) -> str {
+    let out = ""
+    let quote = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if quote.len() > 0 {
+            push_char_at(mut out, text, i)
+            if text[i..i + 1] == quote {
+                quote = ""
+            }
+            i += 1
+            continue
+        }
+        if b == 39 || b == 34 {
+            quote = text[i..i + 1].clone()
+            push_char_at(mut out, text, i)
+            i += 1
+            continue
+        }
+        if b == 35 && (out.len() == 0 || out.ends_with(" ") || out.ends_with("\t")) {
+            break
+        }
+        push_char_at(mut out, text, i)
+        i += 1
+    }
+    out.trim().clone()
+}
+
+fn drw_leading_cd(instr: RdrtInstr) -> Option<str> {
+    if instr.keyword != "run" || instr.json_strings.len() > 0 {
+        return .None
+    }
+    let content = instr.args.trim().clone()
+    for ch in ["(", ")", "|", ";", "<", ">"] {
+        if content.contains(ch) {
+            return .None
+        }
+    }
+    for word in ["if", "then", "else", "case", "for", "while", "until"] {
+        if rdpc_contains_word(content, word) {
+            return .None
+        }
+    }
+    if !content.starts_with("cd") {
+        return .None
+    }
+    if content.len() > 2 {
+        let b = content.byte(2)
+        if b != 32 && b != 9 && b != 10 && b != 13 {
+            return .None
+        }
+    } else {
+        return .None
+    }
+    let cleaned = drw_strip_inline_comment(content)
+    let commands = shell_commands(cleaned)
+    if commands.len() == 0 || commands[0].len() == 0 || commands[0][0] != "cd" {
+        return .None
+    }
+    let first = commands[0].clone()
+    let mut_args: Vec<str> = Vec.new()
+    let mut_i: u64 = 1
+    if first.len() > 1 && first[1] == "--" {
+        mut_i = 2
+    }
+    while mut_i < first.len() {
+        mut_args.push(first[mut_i].clone())
+        mut_i += 1
+    }
+    if mut_args.len() != 1 {
+        return .None
+    }
+    let mut_c = 1
+    while mut_c < commands.len() {
+        if commands[mut_c].len() > 0 && commands[mut_c][0] == "cd" {
+            return .None
+        }
+        mut_c += 1
+    }
+    let directory = mut_args[0].clone()
+    if directory.len() == 0 || directory.starts_with("-") {
+        return .None
+    }
+    for ch in ["$", "`", "~", "*", "?", "\\"] {
+        if directory.contains(ch) {
+            return .None
+        }
+    }
+    .Some(directory)
+}
+
+fn drw_shell_is_posix(shells: Vec<str>) -> bool {
+    if shells.len() == 0 {
+        return false
+    }
+    let first = shells[0].clone()
+    let base = {
+        let slash = first.rfind("/") ?? first.len()
+        if slash < first.len() {
+            first[slash + 1..].clone()
+        } else {
+            first.clone()
+        }
+    }
+    let shell_ok = base == "sh" || base == "bash" || base == "dash" || base == "ash"
+    let mut_has_c = false
+    for arg in shells {
+        if arg == "-c" {
+            mut_has_c = true
+        }
+    }
+    shell_ok && mut_has_c
+}
+
+pub fn collect_dockerfile_run_cd_instead_of_workdir(context: RuleContext) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let .Some(scan) = context.scan_context else { return findings }
+    for path in rd_dockerfile_paths(scan) {
+        let text = scan.cached_text(path) ?? continue
+        let instructions = rdrt_parse_instructions(text)
+        let mut_posix = true
+        let mut_alias = ""
+        let stages: Map<str, bool> = Map.new()
+        let mut_lines: Vec<u64> = Vec.new()
+        let mut_dirs: Vec<str> = Vec.new()
+        for ins in instructions.clone() {
+            if ins.keyword == "from" {
+                if mut_alias.len() > 0 {
+                    let _ = stages.insert(mut_alias.clone(), mut_posix)
+                }
+                let content = ins.args.trim().clone()
+                let tokens = rdpc_split_ws(content)
+                let mut_image = ""
+                for token in tokens {
+                    if !token.starts_with("--") && token.len() > 0 {
+                        mut_image = token.clone()
+                        break
+                    }
+                }
+                let lower_image = ascii_lower(mut_image)
+                if stages.contains(lower_image.clone()) {
+                    mut_posix = stages.get(lower_image.clone()) ?? true
+                } else {
+                    mut_posix = !(lower_image.contains("windows")
+                        || lower_image.contains("nanoserver")
+                        || lower_image.contains("servercore"))
+                }
+                let tokens2 = rdpc_split_ws(content)
+                let mut_alias_new = ""
+                let mut_ti: u64 = 0
+                while mut_ti + 1 < tokens2.len() {
+                    if ascii_lower(tokens2[mut_ti].clone()) == "as"
+                        && mut_ti + 2 == tokens2.len()
+                    {
+                        mut_alias_new = ascii_lower(tokens2[mut_ti + 1].clone())
+                    }
+                    mut_ti += 1
+                }
+                mut_alias = mut_alias_new
+                continue
+            }
+            if ins.keyword == "shell" {
+                mut_posix = drw_shell_is_posix(ins.json_strings)
+                continue
+            }
+            if ins.keyword == "run" && mut_posix {
+                match drw_leading_cd(ins) {
+                    .Some(directory) => {
+                        mut_lines.push(ins.start_line)
+                        mut_dirs.push(directory)
+                    }
+                    .None => {}
+                }
+            }
+        }
+        if mut_lines.len() == 0 {
+            continue
+        }
+        let detail = ""
+        let mut_i: u64 = 0
+        while mut_i < mut_lines.len() {
+            if mut_i > 0 {
+                detail.push("; ")
+            }
+            detail.push("line ${mut_lines[mut_i]}: ${mut_dirs[mut_i]}")
+            mut_i += 1
+        }
+        let meta = RuleMeta.new(
+            "dockerfile-run-cd-instead-of-workdir",
+            .Suggestion,
+            .Medium,
+            "docs/rules/dockerfile-run-cd-instead-of-workdir.md",
+        )
+        let suggestion = "Consider WORKDIR followed by RUN for simple leading cd commands when the directory should persist. Review later relative RUN, COPY, ADD, CMD and ENTRYPOINT paths; retain cd when shell-local directory changes are intentional."
+        let ai = "Review leading RUN cd commands in ${path}. Use WORKDIR only when its persistent directory semantics are appropriate, or restore the earlier WORKDIR afterwards. Preserve directory-existence checks, shell-local behavior, mounts and later relative instruction paths.".clone()
+        let diagnostic = rd_build_diagnostic(
+            context,
+            meta,
+            path.clone(),
+            "Dockerfile ${path} uses leading RUN cd commands instead of WORKDIR: ${detail}.".clone(),
+            "RUN cd changes only that instruction's shell directory; it does not set the directory for later instructions. WORKDIR makes the intended directory explicit and can avoid accidental work in the wrong location. This is maintainability guidance, not a guaranteed build-speed improvement.",
+            suggestion,
+            "Verify build outputs, directory existence, and later relative paths. Compare build behavior and duration separately; do not assume WORKDIR itself speeds up builds.",
+            ai,
+            40,
+            .None,
+            .None,
+        )
+        diagnostic.location.line = mut_lines[0]
+        findings.push(diagnostic)
+    }
+    findings
+}

@@ -52,6 +52,28 @@ test "prefer-setup-uv-v9 ignores exact pins, version files and other strategies"
     assert check_prefer_setup_uv_v9_for_version_resolution(manifest, RuleContext.new()).len() == 0
 }
 
+test "prefer-setup-uv-v9 resolves github.workspace default manifest" {
+    let w = uv9_workflow(
+        "v8",
+        "        with:\n          python-version: '3.12'\n          working-directory: $${{ github.workspace }}\n",
+        "",
+    )?
+    let ctx = RuleContext.new()
+    ctx.scan_context = .Some(RepositoryScanContext.new("."))
+    let findings = check_prefer_setup_uv_v9_for_version_resolution(w, ctx)
+    assert findings.len() == 1
+    assert findings[0].message.contains("latest (workspace default)")
+
+    let dynamic = uv9_workflow(
+        "v8",
+        "        with:\n          python-version: '3.12'\n          working-directory: $${{ inputs.directory }}\n",
+        "",
+    )?
+    let dynamic_ctx = RuleContext.new()
+    dynamic_ctx.scan_context = .Some(RepositoryScanContext.new("."))
+    assert check_prefer_setup_uv_v9_for_version_resolution(dynamic, dynamic_ctx).len() == 0
+}
+
 test "prefer-setup-uv-v9 ignores v9 and disabled steps" {
     let v9 = uv9_workflow("v9", "        with:\n          version: latest\n", "")?
     assert check_prefer_setup_uv_v9_for_version_resolution(v9, RuleContext.new()).len() == 0

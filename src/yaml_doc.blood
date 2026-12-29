@@ -134,107 +134,995 @@ pub struct YamlDoc {
     pub extra_docs: Vec<yaml.Doc>
     pub extra_srcs: Vec<str>
     pub extra_paths: Vec<str>
+    /// CI/GitHub Actions merge policy: plain `<<` keys are merge directives
+    /// only when this is enabled.
+    pub merge_enabled: bool
+    /// Whether the document declared `%YAML 1.1`.
+    pub schema11: bool
+    /// Map node keys (packed id index) that directly contain merge directives.
+    pub merge_map_ids: Set<str>
+}
+
+fn yd_node_key(id: yaml.NodeId) -> str {
+    let slot = yd_slot_of(id)
+    let local = yd_local_id(id)
+    "${slot}:${local.idx}"
+}
+
+fn yd_raw_kind(d: YamlDoc, id: yaml.NodeId) -> yaml.NodeKind {
+    let slot = yd_slot_of(id)
+    let doc = yd_doc_of(d, slot)
+    doc.kind(yd_local_id(id))
+}
+
+fn yd_raw_pair_key(d: YamlDoc, map_id: yaml.NodeId, i: u64) -> Option<yaml.NodeId> {
+    let slot = yd_slot_of(map_id)
+    let doc = yd_doc_of(d, slot)
+    let local = yd_local_id(map_id)
+    match doc.at(local, i * 2u64) {
+        .Some(k) => .Some(yd_pack_id(slot, k)),
+        .None => .None
+    }
+}
+
+fn yd_raw_pair_value(d: YamlDoc, map_id: yaml.NodeId, i: u64) -> Option<yaml.NodeId> {
+    let slot = yd_slot_of(map_id)
+    let doc = yd_doc_of(d, slot)
+    let local = yd_local_id(map_id)
+    match doc.at(local, i * 2u64 + 1u64) {
+        .Some(v) => .Some(yd_pack_id(slot, v)),
+        .None => .None
+    }
+}
+
+fn yd_raw_at_index(d: YamlDoc, container_id: yaml.NodeId, i: u64) -> Option<yaml.NodeId> {
+    let slot = yd_slot_of(container_id)
+    let doc = yd_doc_of(d, slot)
+    let local = yd_local_id(container_id)
+    match doc.at(local, i) {
+        .Some(v) => .Some(yd_pack_id(slot, v)),
+        .None => .None
+    }
+}
+
+fn yd_raw_start_byte(d: YamlDoc, id: yaml.NodeId) -> u64 {
+    let slot = yd_slot_of(id)
+    let doc = yd_doc_of(d, slot)
+    doc.source_start(yd_local_id(id))
+}
+
+/// Whether a raw scalar key is a YAML merge directive: plain `<<` without a
+/// tag, or any scalar explicitly tagged `!!merge`. Quoted or `!!str` `<<`
+/// stays an ordinary key.
+fn yd_key_is_merge(d: YamlDoc, raw_key_id: yaml.NodeId) -> bool {
+    let slot = yd_slot_of(raw_key_id)
+    let doc = yd_doc_of(d, slot)
+    let local = yd_local_id(raw_key_id)
+    if doc.kind(local) != .Scalar { return false }
+    match doc.tag(local) {
+        .Some(tb) => {
+            let tag = std.bytes.to_str(tb) ?? ""
+            return tag == "tag:yaml.org,2002:merge"
+        }
+        .None => {}
+    }
+    if doc.scalar_style(local) != .Plain { return false }
+    (doc.as_str(local) ?? "") == "<<"
+}
+
+fn yd_schema_is_11(text: str) -> bool {
+    for line in text.lines() {
+        let t = line.trim()
+        if t.len() == 0 || t.starts_with("#") { continue }
+        if t.starts_with("%YAML") {
+            let rest = t[5..].trim()
+            if rest == "1.1" { return true }
+            if rest.starts_with("1.1 ") || rest.starts_with("1.1\t") || rest.starts_with("1.1#") {
+                return true
+            }
+            return false
+        }
+        if t.starts_with("%") { continue }
+        break
+    }
+    false
+}
+
+fn yd_is_null_text_schema(text: str, schema11: bool) -> bool {
+    let _ = schema11
+    text == "" || text == "~" || text == "null" || text == "Null" || text == "NULL"
+}
+
+fn yd_legacy_bool(text: str) -> Option<bool> {
+    if text == "y" || text == "Y" || text == "yes" || text == "Yes" || text == "YES"
+        || text == "true" || text == "True" || text == "TRUE" || text == "on" || text == "On"
+        || text == "ON"
+    {
+        return .Some(true)
+    }
+    if text == "n" || text == "N" || text == "no" || text == "No" || text == "NO"
+        || text == "false" || text == "False" || text == "FALSE" || text == "off" || text == "Off"
+        || text == "OFF"
+    {
+        return .Some(false)
+    }
+    .None
+}
+
+fn yd_hex_digit(b: u8) -> i32 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_i32() }
+    if b >= 65u8 && b <= 70u8 { return (b - 55u8).to_i32() }
+    if b >= 97u8 && b <= 102u8 { return (b - 87u8).to_i32() }
+    -1
+}
+
+fn yd_parse_legacy_int(text: str) -> Option<i64> {
+    let n = text.len()
+    if n == 0u64 { return .None }
+    let mut_i = 0u64
+    let mut_neg = false
+    if text.byte(0u64) == 43u8 {
+        mut_i = 1u64
+    } else if text.byte(0u64) == 45u8 {
+        mut_neg = true
+        mut_i = 1u64
+    }
+    if mut_i >= n { return .None }
+    let mut_radix: u64 = 10u64
+    if n - mut_i >= 2u64 && text.byte(mut_i) == 48u8 {
+        let b1 = text.byte(mut_i + 1u64)
+        if b1 == 120u8 {
+            mut_radix = 16u64
+            mut_i += 2u64
+        } else if b1 == 98u8 {
+            mut_radix = 2u64
+            mut_i += 2u64
+        }
+    }
+    let mut_digits: u64 = 0u64
+    let mut_acc: u64 = 0u64
+    while mut_i < n {
+        let b = text.byte(mut_i)
+        if b == 95u8 {
+            mut_i += 1u64
+            continue
+        }
+        let mut_d: u64 = 0u64
+        if mut_radix == 16u64 {
+            let h = yd_hex_digit(b)
+            if h < 0 { return .None }
+            mut_d = h.to_u64()
+        } else if mut_radix == 2u64 {
+            if b != 48u8 && b != 49u8 { return .None }
+            mut_d = (b - 48u8).to_u64()
+        } else {
+            if b < 48u8 || b > 57u8 { return .None }
+            mut_d = (b - 48u8).to_u64()
+        }
+        if mut_acc > 922_337_203_685_477_580u64 { return .None }
+        mut_acc = mut_acc * mut_radix + mut_d
+        mut_digits += 1u64
+        mut_i += 1u64
+    }
+    if mut_digits == 0u64 { return .None }
+    if mut_radix == 10u64 && n - (if mut_neg || (n > 0u64 && text.byte(0u64) == 43u8) { 1u64 } else { 0u64 }) >= 2u64 {
+        let start = if mut_neg || text.byte(0u64) == 43u8 { 1u64 } else { 0u64 }
+        if text.byte(start) == 48u8 {
+            // Legacy octal: leading 0 with only octal digits/underscores.
+            let mut_ok = true
+            let mut_j = start + 1u64
+            let mut_val: u64 = 0u64
+            let mut_had = false
+            while mut_j < n {
+                let b = text.byte(mut_j)
+                if b == 95u8 { mut_j += 1u64; continue }
+                if b < 48u8 || b > 55u8 { mut_ok = false; break }
+                mut_had = true
+                mut_val = (mut_val << 3u64) | (b - 48u8).to_u64()
+                mut_j += 1u64
+            }
+            if mut_ok && mut_had {
+                mut_acc = mut_val
+            }
+        }
+    }
+    if mut_neg {
+        if mut_acc > 9_223_372_036_854_775_808u64 { return .None }
+        if mut_acc == 9_223_372_036_854_775_808u64 { return .Some(std.i64.MIN) }
+        return .Some(0i64 - mut_acc.to_i64())
+    }
+    if mut_acc > 9_223_372_036_854_775_807u64 { return .None }
+    .Some(mut_acc.to_i64())
+}
+
+fn yd_parse_legacy_float(d: YamlDoc, local: yaml.NodeId, text: str) -> Option<f64> {
+    if d.doc.as_f64(local) is .Some(v) { return .Some(v) }
+    if !text.contains("_") { return .None }
+    let mut_clean = ""
+    let mut_i = 0u64
+    while mut_i < text.len() {
+        if text.byte(mut_i) != 95u8 {
+            mut_clean.push(text[mut_i..mut_i + 1u64])
+        }
+        mut_i += 1u64
+    }
+    try {
+        .Some(std.num.parse_f64(mut_clean)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+fn yd_scalar_value_resolved(d: YamlDoc, resolved: yaml.NodeId) -> YamlValue {
+    let slot = yd_slot_of(resolved)
+    let doc = yd_doc_of(d, slot)
+    let local = yd_local_id(resolved)
+    let text = doc.as_str(local) ?? ""
+    if doc.tag(local) is .Some(tb) {
+        let tag = std.bytes.to_str(tb) ?? ""
+        if tag == "!" || tag == "tag:yaml.org,2002:str" {
+            return .Str(text.clone())
+        }
+        if tag == "tag:yaml.org,2002:merge" {
+            return .Str("<<")
+        }
+        if tag == "tag:yaml.org,2002:null" {
+            if yd_is_null_text_schema(text, d.schema11) { return .Null }
+            return .Str(text.clone())
+        }
+        if tag == "tag:yaml.org,2002:bool" {
+            if d.schema11 {
+                if yd_legacy_bool(text) is .Some(b) { return .Bool(b) }
+                return .Str(text.clone())
+            }
+            if doc.as_bool(local) is .Some(b) { return .Bool(b) }
+            return .Str(text.clone())
+        }
+        if tag == "tag:yaml.org,2002:int" {
+            if d.schema11 {
+                if yd_parse_legacy_int(text) is .Some(v) { return .Int(v) }
+                return .Str(text.clone())
+            }
+            if doc.as_i64(local) is .Some(v) { return .Int(v) }
+            return .Str(text.clone())
+        }
+        if tag == "tag:yaml.org,2002:float" {
+            if d.schema11 {
+                if yd_parse_legacy_float(d, local, text) is .Some(v) { return .Float(v) }
+                return .Str(text.clone())
+            }
+            if doc.as_f64(local) is .Some(v) { return .Float(v) }
+            return .Str(text.clone())
+        }
+        return .Str(text.clone())
+    }
+    let style = doc.scalar_style(local)
+    if style != .Plain { return .Str(text.clone()) }
+    if d.schema11 {
+        if yd_is_null_text_schema(text, true) { return .Null }
+        if yd_legacy_bool(text) is .Some(b) { return .Bool(b) }
+        if yd_parse_legacy_int(text) is .Some(v) { return .Int(v) }
+        if yd_parse_legacy_float(d, local, text) is .Some(v) { return .Float(v) }
+        return .Str(text.clone())
+    }
+    if doc.is_null(local) { return .Null }
+    if doc.as_bool(local) is .Some(b) { return .Bool(b) }
+    if doc.as_i64(local) is .Some(i) { return .Int(i) }
+    if doc.as_f64(local) is .Some(f) { return .Float(f) }
+    .Str(text.clone())
+}
+
+fn yd_value_string(v: YamlValue) -> str {
+    match v {
+        .Null => "null",
+        .Bool(b) => if b { "true" } else { "false" },
+        .Int(i) => "$i",
+        .Float(f) => {
+            if f.is_nan() { return "NaN" }
+            if f.is_infinite() { return if f > 0.0 { "Infinity" } else { "-Infinity" } }
+            if f == 0.0 { return "0" }
+            let r = std.f64.round(f)
+            if f == r && f >= -9_000_000_000_000_000_000.0 && f <= 9_000_000_000_000_000_000.0
+                && r >= -9_223_372_036_854_775_807.0 && r <= 9_223_372_036_854_775_807.0
+            {
+                return "${r.to_i64()}"
+            }
+            "$f"
+        }
+        .Str(s) => s.clone(),
+        _ => ""
+    }
+}
+
+fn yd_value_number_identity(f: f64) -> str {
+    if f.is_nan() { return "n:NaN" }
+    if f.is_infinite() { return if f > 0.0 { "n:inf" } else { "n:-inf" } }
+    if f == 0.0 { return "n:0" }
+    let r = std.f64.round(f)
+    if f == r && r >= -9_223_372_036_854_775_807.0 && r <= 9_223_372_036_854_775_807.0 {
+        return "n:${r.to_i64()}"
+    }
+    "n:$f"
+}
+
+fn yd_value_identity(v: YamlValue) -> str {
+    match v {
+        .Null => "null",
+        .Bool(b) => if b { "bool:true" } else { "bool:false" },
+        .Int(i) => "n:$i",
+        .Float(f) => yd_value_number_identity(f),
+        .Str(s) => "s:$s",
+        .Seq(_) => "seq",
+        .Map(_) => "map"
+    }
+}
+
+fn yd_scalar_values_equal(a: YamlValue, b: YamlValue) -> bool {
+    match a {
+        .Null => b is .Null,
+        .Bool(x) => match b {
+            .Bool(y) => x == y,
+            _ => false
+        },
+        .Int(x) => match b {
+            .Int(y) => x == y,
+            .Float(y) => x.to_f64() == y,
+            _ => false
+        },
+        .Float(x) => match b {
+            .Float(y) => x == y,
+            .Int(y) => x == y.to_f64(),
+            _ => false
+        },
+        .Str(x) => match b {
+            .Str(y) => x == y,
+            _ => false
+        },
+        _ => false
+    }
+}
+
+fn yd_resolved_key_identity(d: YamlDoc, id_in: yaml.NodeId) -> str {
+    let id = d.node(id_in)
+    match d.kind(id) {
+        .Scalar => yd_value_identity(d.scalar_value(id)),
+        _ => "c:${yd_node_key(id)}".clone()
+    }
+}
+
+struct YdKeyInfo {
+    style: u8,
+    source: str,
+    value: YamlValue,
+    is_nan: bool,
+    value_str: str,
+}
+
+fn yd_style_code(style: yaml.ScalarStyle) -> u8 {
+    match style {
+        .Plain => 0u8,
+        .Single => 1u8,
+        .Double => 2u8,
+        .Literal => 3u8,
+        .Folded => 4u8
+    }
+}
+
+fn yd_key_info(d: YamlDoc, raw_key_id: yaml.NodeId) -> YdKeyInfo {
+    let slot = yd_slot_of(raw_key_id)
+    let doc = yd_doc_of(d, slot)
+    let local = yd_local_id(raw_key_id)
+    let style = yd_style_code(doc.scalar_style(local))
+    let source = doc.as_str(local) ?? ""
+    let value = d.scalar_value(raw_key_id)
+    let is_nan = match value {
+        .Float(f) => f.is_nan(),
+        _ => false
+    }
+    let value_str = yd_value_string(value.dupe())
+    YdKeyInfo {
+        style,
+        source: source.clone(),
+        value,
+        is_nan,
+        value_str,
+    }
+}
+
+fn yd_same_parser_signature(a: YdKeyInfo, b: YdKeyInfo) -> bool {
+    a.style == b.style && a.source == b.source
+}
+
+fn yd_same_scalar_key_merge(a: YdKeyInfo, b: YdKeyInfo) -> bool {
+    if yd_scalar_values_equal(a.value.dupe(), b.value.dupe()) { return true }
+    a.style == b.style && a.source == b.source && a.value_str == b.value_str
+}
+
+/// Duplicate-key scan matching the TS parser's two stages: source signatures
+/// (style + decoded source, ignoring tags) and resolved scalar values. Maps
+/// with merge directives in merge mode use the reclassified non-merge check.
+fn yd_scan_duplicate(d: YamlDoc, raw_node_id: yaml.NodeId, merge_enabled: bool) -> Option<u64> {
+    let kind = yd_raw_kind(d, raw_node_id)
+    if kind == .Map {
+        let local = yd_local_id(raw_node_id)
+        let slot = yd_slot_of(raw_node_id)
+        let doc = yd_doc_of(d, slot)
+        let count = doc.pair_count(local)
+        let i = 0u64
+        while i < count {
+            if yd_raw_pair_key(d, raw_node_id, i) is .Some(k) {
+                if yd_raw_kind(d, k) == .Map || yd_raw_kind(d, k) == .Seq {
+                    match yd_scan_duplicate(d, k, merge_enabled) {
+                        .Some(off) => return .Some(off)
+                        .None => {}
+                    }
+                }
+            }
+            if yd_raw_pair_value(d, raw_node_id, i) is .Some(v) {
+                if yd_raw_kind(d, v) == .Map || yd_raw_kind(d, v) == .Seq {
+                    match yd_scan_duplicate(d, v, merge_enabled) {
+                        .Some(off) => return .Some(off)
+                        .None => {}
+                    }
+                }
+            }
+            i += 1u64
+        }
+        let mut_has_merge = false
+        if merge_enabled {
+            let j = 0u64
+            while j < count {
+                if yd_raw_pair_key(d, raw_node_id, j) is .Some(k) {
+                    if yd_key_is_merge(d, k) {
+                        mut_has_merge = true
+                        break
+                    }
+                }
+                j += 1u64
+            }
+        }
+        let seen: Vec<YdKeyInfo> = Vec.new()
+        let j = 0u64
+        while j < count {
+            let key_opt = yd_raw_pair_key(d, raw_node_id, j)
+            j += 1u64
+            let .Some(raw_key) = key_opt else { continue }
+            if yd_raw_kind(d, raw_key) != .Scalar { continue }
+            if merge_enabled && mut_has_merge {
+                if yd_key_is_merge(d, raw_key) { continue }
+                let info = yd_key_info(d, raw_key)
+                let s = 0u64
+                let mut_dup = false
+                while s < seen.len() {
+                    let prev: YdKeyInfo = seen[s].clone()
+                    if yd_same_scalar_key_merge(info, prev) {
+                        mut_dup = true
+                        break
+                    }
+                    s += 1u64
+                }
+                if mut_dup { return .Some(yd_raw_start_byte(d, raw_key)) }
+                seen.push(info)
+            } else {
+                if d.schema11 && yd_key_is_merge(d, raw_key) { continue }
+                let info = yd_key_info(d, raw_key)
+                let s = 0u64
+                let mut_dup = false
+                while s < seen.len() {
+                    let prev: YdKeyInfo = seen[s].clone()
+                    if yd_same_parser_signature(info, prev) {
+                        mut_dup = true
+                        break
+                    }
+                    if !info.is_nan && !prev.is_nan
+                        && yd_scalar_values_equal(info.value.dupe(), prev.value.dupe())
+                    {
+                        mut_dup = true
+                        break
+                    }
+                    s += 1u64
+                }
+                if mut_dup { return .Some(yd_raw_start_byte(d, raw_key)) }
+                seen.push(info)
+            }
+        }
+        return .None
+    }
+    if kind == .Seq {
+        let count = yd_raw_child_count(d, raw_node_id)
+        let i = 0u64
+        while i < count {
+            if yd_raw_at_index(d, raw_node_id, i) is .Some(item) {
+                if yd_raw_kind(d, item) == .Map || yd_raw_kind(d, item) == .Seq {
+                    match yd_scan_duplicate(d, item, merge_enabled) {
+                        .Some(off) => return .Some(off)
+                        .None => {}
+                    }
+                }
+            }
+            i += 1u64
+        }
+    }
+    .None
+}
+
+fn yd_raw_child_count(d: YamlDoc, id: yaml.NodeId) -> u64 {
+    let slot = yd_slot_of(id)
+    let doc = yd_doc_of(d, slot)
+    doc.child_count(yd_local_id(id))
+}
+
+// --- Reference / merge validation (mirrors src/yaml/resolved-ast.ts) ---
+
+struct YdRefError {
+    msg: str,
+    offset: u64,
+}
+
+fn yd_ref_err(msg: str, offset: u64) -> YdRefError {
+    YdRefError { msg: msg.clone(), offset }
+}
+
+@derive(Copy)
+struct YdEntry {
+    key: yaml.NodeId,
+    value: yaml.NodeId,
+    weight: u64,
+    height: u64,
+}
+
+fn yd_entries_replace(entries_in: Vec<YdEntry>, idx: u64, value: YdEntry) -> Vec<YdEntry> {
+    let out: Vec<YdEntry> = Vec.new()
+    let i = 0u64
+    while i < entries_in.len() {
+        if i == idx {
+            out.push(value)
+        } else {
+            out.push(entries_in[i])
+        }
+        i += 1u64
+    }
+    out
+}
+
+struct YdInfo {
+    weight: u64,
+    height: u64,
+    node: yaml.NodeId,
+    kind: yaml.NodeKind,
+    entries: Vec<YdEntry>,
+}
+
+fn yd_empty_info() -> YdInfo {
+    YdInfo {
+        weight: 0u64,
+        height: 0u64,
+        node: yaml.NodeId { idx: 0u32 },
+        kind: .Scalar,
+        entries: Vec.new(),
+    }
+}
+
+struct YdValCtx {
+    merge_enabled: bool,
+    work: u64,
+    memo: Map<str, YdInfo>,
+    active: Set<str>,
+    merge_map_ids: Set<str>,
+}
+
+fn yd_validate_node(
+    d: YamlDoc,
+    id: yaml.NodeId,
+    depth: u64,
+    mut ctx: YdValCtx,
+) -> YdInfo fails { YdRefError } {
+    ctx.work += 1u64
+    if ctx.work > 1_000_000u64 {
+        fail yd_ref_err("YAML alias/merge resolution work limit exceeded", yd_raw_start_byte(d, id))
+    }
+    if depth > 256u64 {
+        fail yd_ref_err("YAML alias/merge nesting limit exceeded", yd_raw_start_byte(d, id))
+    }
+    let slot = yd_slot_of(id)
+    let local = yd_local_id(id)
+    let doc = yd_doc_of(d, slot)
+    let raw_kind = doc.kind(local)
+    if raw_kind == .Alias {
+        let name = match doc.alias_name(local) {
+            .Some(nb) => std.bytes.to_str(nb) ?? "",
+            .None => ""
+        }
+        match doc.resolve(local) {
+            .Some(t) => {
+                let target = yd_pack_id(slot, t)
+                if ctx.active.contains(yd_node_key(target)) {
+                    fail yd_ref_err("Cyclic YAML alias or merge", yd_raw_start_byte(d, id))
+                }
+                return yd_validate_node(d, target, depth + 1u64, mut ctx)?
+            }
+            .None => {
+                fail yd_ref_err(
+                    "Unresolved alias (anchor must precede alias): ${name}",
+                    yd_raw_start_byte(d, id),
+                )
+            }
+        }
+    }
+    let key = yd_node_key(id)
+    if ctx.memo.contains(key.clone()) {
+        let info: YdInfo = ctx.memo.lookup(key) ?? yd_empty_info()
+        if depth + info.height > 256u64 {
+            fail yd_ref_err("YAML alias/merge nesting limit exceeded", yd_raw_start_byte(d, id))
+        }
+        return info
+    }
+    if ctx.active.contains(key.clone()) {
+        fail yd_ref_err("Cyclic YAML alias or merge", yd_raw_start_byte(d, id))
+    }
+    if raw_kind == .Scalar {
+        let info = YdInfo {
+            weight: 1u64,
+            height: 0u64,
+            node: id,
+            kind: .Scalar,
+            entries: Vec.new(),
+        }
+        let _ = ctx.memo.insert(key, info.clone())
+        return info
+    }
+    if raw_kind == .Map {
+        let _ = ctx.active.insert(key.clone())
+        let count = doc.pair_count(local)
+        let has_merge = {
+            let mut_hm = false
+            let z = 0u64
+            while z < count {
+                if yd_raw_pair_key(d, id, z) is .Some(rk) {
+                    if yd_key_is_merge(d, rk) {
+                        mut_hm = true
+                        break
+                    }
+                }
+                z += 1u64
+            }
+            mut_hm
+        }
+        if has_merge {
+            let _ = ctx.merge_map_ids.insert(key.clone())
+        }
+        let entries: Vec<YdEntry> = Vec.new()
+        let key_index: Map<str, u64> = Map.new()
+        let i = 0u64
+        while i < count {
+            let raw_key_opt = yd_raw_pair_key(d, id, i)
+            let raw_val_opt = yd_raw_pair_value(d, id, i)
+            i += 1u64
+            let .Some(raw_key) = raw_key_opt else { continue }
+            let .Some(raw_val) = raw_val_opt else { continue }
+            let key_info = yd_validate_node(d, raw_key, depth + 1u64, mut ctx)?
+            if yd_key_is_merge(d, raw_key) {
+                if !ctx.merge_enabled {
+                    fail yd_ref_err(
+                        "YAML merge keys are not supported by this CI platform",
+                        yd_raw_start_byte(d, raw_key),
+                    )
+                }
+                let val_info = yd_validate_node(d, raw_val, depth + 1u64, mut ctx)?
+                let source_off = yd_raw_start_byte(d, raw_val)
+                if val_info.kind == .Map {
+                    let src_info: YdInfo = ctx.memo.lookup(yd_node_key(val_info.node)) ?? yd_empty_info()
+                    let s = 0u64
+                    while s < src_info.entries.len() {
+                        ctx.work += 1u64
+                        if ctx.work > 1_000_000u64 {
+                            fail yd_ref_err(
+                                "YAML alias/merge resolution work limit exceeded",
+                                source_off,
+                            )
+                        }
+                        let e: YdEntry = src_info.entries[s]
+                        let ekey = yd_resolved_key_identity(d, e.key)
+                        if !key_index.contains(ekey.clone()) {
+                            let idx_n = entries.len()
+                            entries.push(e)
+                            let _ = key_index.insert(ekey, idx_n)
+                        }
+                        s += 1u64
+                    }
+                } else if val_info.kind == .Seq {
+                    let scount = yd_raw_child_count(d, val_info.node)
+                    let k = 0u64
+                    while k < scount {
+                        let item_opt = yd_raw_at_index(d, val_info.node, k)
+                        k += 1u64
+                        let .Some(item_raw) = item_opt else { continue }
+                        let item_info = yd_validate_node(d, item_raw, depth + 1u64, mut ctx)?
+                        if item_info.kind != .Map {
+                            fail yd_ref_err("Merge sources must be maps or map aliases", source_off)
+                        }
+                        let src_info: YdInfo = ctx.memo.lookup(yd_node_key(item_info.node)) ?? yd_empty_info()
+                        let s = 0u64
+                        while s < src_info.entries.len() {
+                            ctx.work += 1u64
+                            if ctx.work > 1_000_000u64 {
+                                fail yd_ref_err(
+                                    "YAML alias/merge resolution work limit exceeded",
+                                    source_off,
+                                )
+                            }
+                            let e: YdEntry = src_info.entries[s]
+                            let ekey = yd_resolved_key_identity(d, e.key)
+                            if !key_index.contains(ekey.clone()) {
+                                let idx_n = entries.len()
+                                entries.push(e)
+                                let _ = key_index.insert(ekey, idx_n)
+                            }
+                            s += 1u64
+                        }
+                    }
+                } else {
+                    fail yd_ref_err("Merge sources must be maps or map aliases", source_off)
+                }
+            } else {
+                let val_info = yd_validate_node(d, raw_val, depth + 1u64, mut ctx)?
+                let pair_weight = 1u64 + key_info.weight + val_info.weight
+                let max_h = if key_info.height > val_info.height {
+                    key_info.height
+                } else {
+                    val_info.height
+                }
+                let pair_height = 1u64 + max_h
+                if pair_weight > 200_000u64 {
+                    fail yd_ref_err(
+                        "YAML alias expansion limit exceeded",
+                        yd_raw_start_byte(d, raw_key),
+                    )
+                }
+                if pair_height > 256u64 {
+                    fail yd_ref_err(
+                        "YAML alias/merge nesting limit exceeded",
+                        yd_raw_start_byte(d, raw_key),
+                    )
+                }
+                let entry = YdEntry {
+                    key: key_info.node,
+                    value: val_info.node,
+                    weight: pair_weight,
+                    height: pair_height,
+                }
+                let ekey = yd_resolved_key_identity(d, key_info.node)
+                if key_index.contains(ekey.clone()) {
+                    let idx_e = key_index.lookup(ekey) ?? 0u64
+                    entries = yd_entries_replace(entries, idx_e, entry)
+                } else {
+                    let idx_n = entries.len()
+                    entries.push(entry)
+                    let _ = key_index.insert(ekey, idx_n)
+                }
+            }
+        }
+        let weight: u64 = 1u64
+        let height: u64 = 1u64
+        let j = 0u64
+        while j < entries.len() {
+            let e: YdEntry = entries[j]
+            weight += e.weight
+            let hh = 1u64 + e.height
+            if hh > height { height = hh }
+            j += 1u64
+        }
+        let info = YdInfo {
+            weight,
+            height,
+            node: id,
+            kind: .Map,
+            entries: entries.clone(),
+        }
+        if weight > 200_000u64 {
+            fail yd_ref_err("YAML alias expansion limit exceeded", yd_raw_start_byte(d, id))
+        }
+        if height > 256u64 {
+            fail yd_ref_err("YAML alias/merge nesting limit exceeded", yd_raw_start_byte(d, id))
+        }
+        let _ = ctx.active.remove(key.clone())
+        let _ = ctx.memo.insert(key, info.clone())
+        return info
+    }
+    if raw_kind == .Seq {
+        let _ = ctx.active.insert(key.clone())
+        let count = doc.child_count(local)
+        let weight: u64 = 1u64
+        let height: u64 = 1u64
+        let i = 0u64
+        while i < count {
+            let item_opt = yd_raw_at_index(d, id, i)
+            i += 1u64
+            let .Some(item) = item_opt else { continue }
+            let item_info = yd_validate_node(d, item, depth + 1u64, mut ctx)?
+            weight += item_info.weight
+            let hh = 1u64 + item_info.height
+            if hh > height { height = hh }
+            if weight > 200_000u64 {
+                fail yd_ref_err("YAML alias expansion limit exceeded", yd_raw_start_byte(d, id))
+            }
+            if height > 256u64 {
+                fail yd_ref_err("YAML alias/merge nesting limit exceeded", yd_raw_start_byte(d, id))
+            }
+        }
+        let info = YdInfo {
+            weight,
+            height,
+            node: id,
+            kind: .Seq,
+            entries: Vec.new(),
+        }
+        let _ = ctx.active.remove(key.clone())
+        let _ = ctx.memo.insert(key, info.clone())
+        return info
+    }
+    let info = YdInfo {
+        weight: 1u64,
+        height: 0u64,
+        node: id,
+        kind: .Scalar,
+        entries: Vec.new(),
+    }
+    let _ = ctx.memo.insert(key, info.clone())
+    info
+}
+
+// --- Runtime resolved-map view (merges and aliases) ---
+
+fn yd_runtime_entries(d: YamlDoc, map_id: yaml.NodeId, depth: u64) -> Vec<YdEntry> {
+    let entries: Vec<YdEntry> = Vec.new()
+    if depth > 64u64 { return entries }
+    let resolved = d.node(map_id)
+    if d.kind(resolved) != .Map { return entries }
+    let slot = yd_slot_of(resolved)
+    let doc = yd_doc_of(d, slot)
+    let local = yd_local_id(resolved)
+    let count = doc.pair_count(local)
+    let key_index: Map<str, u64> = Map.new()
+    let i = 0u64
+    while i < count {
+        let raw_key_opt = yd_raw_pair_key(d, resolved, i)
+        let raw_val_opt = yd_raw_pair_value(d, resolved, i)
+        i += 1u64
+        let .Some(raw_key) = raw_key_opt else { continue }
+        let .Some(raw_val) = raw_val_opt else { continue }
+        if d.merge_enabled && yd_key_is_merge(d, raw_key) {
+            let val = d.node(raw_val)
+            match d.kind(val) {
+                .Map => {
+                    let src = yd_runtime_entries(d, val, depth + 1u64)
+                    let s = 0u64
+                    while s < src.len() {
+                        let e: YdEntry = src[s]
+                        let ekey = yd_resolved_key_identity(d, e.key)
+                        if !key_index.contains(ekey.clone()) {
+                            let idx_n = entries.len()
+                            entries.push(e)
+                            let _ = key_index.insert(ekey, idx_n)
+                        }
+                        s += 1u64
+                    }
+                }
+                .Seq => {
+                    let scount = yd_raw_child_count(d, val)
+                    let k = 0u64
+                    while k < scount {
+                        let item_opt = yd_raw_at_index(d, val, k)
+                        k += 1u64
+                        let .Some(item_raw) = item_opt else { continue }
+                        let item = d.node(item_raw)
+                        if d.kind(item) == .Map {
+                            let src = yd_runtime_entries(d, item, depth + 1u64)
+                            let s = 0u64
+                            while s < src.len() {
+                                let e: YdEntry = src[s]
+                                let ekey = yd_resolved_key_identity(d, e.key)
+                                if !key_index.contains(ekey.clone()) {
+                                    let idx_n = entries.len()
+                                    entries.push(e)
+                                    let _ = key_index.insert(ekey, idx_n)
+                                }
+                                s += 1u64
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            let rk = d.node(raw_key)
+            let rv = d.node(raw_val)
+            let e = YdEntry { key: rk, value: rv, weight: 0u64, height: 0u64 }
+            let ekey = yd_resolved_key_identity(d, rk)
+            if key_index.contains(ekey.clone()) {
+                let idx_e = key_index.lookup(ekey) ?? 0u64
+                entries = yd_entries_replace(entries, idx_e, e)
+            } else {
+                let idx_n = entries.len()
+                entries.push(e)
+                let _ = key_index.insert(ekey, idx_n)
+            }
+        }
+    }
+    entries
+}
+
+fn yd_map_is_merged(d: YamlDoc, resolved_id: yaml.NodeId) -> bool {
+    d.merge_enabled && d.merge_map_ids.contains(yd_node_key(resolved_id))
 }
 
 pub fn YamlDoc.parse(text: str) -> YamlDoc fails { yaml.Error } {
-    let doc = yaml.parse(text)?
-    YamlDoc.from_parsed(doc, text)
-}
-
-/// CI document parse matching TS parseDocument duplicate-key rejection.
-fn yd_duplicate_key_in_node(
-    doc: YamlDoc,
-    id: yaml.NodeId,
-    allow_merge_duplicates: bool,
-    mut visited: Set<str>,
-) -> Option<(u64, u64)> {
-    let resolved = doc.node(id)
-    let visit_key = "${yd_slot_of(resolved)}:${yd_local_id(resolved).idx}"
-    if visited.contains(visit_key.clone()) {
-        return .None
-    }
-    let _ = visited.insert(visit_key)
-    match doc.kind(resolved) {
-        .Map => {
-            let seen: Set<str> = Set.new()
-            let count = doc.len(resolved)
-            let i: u64 = 0
-            while i < count {
-                match doc.pair_key(resolved, i) {
-                    .Some(key_node) => {
-                        match doc.scalar_text(key_node) {
-                            .Some(key_text) => {
-                                if !(allow_merge_duplicates && key_text == "<<") {
-                                    if seen.contains(key_text.clone()) {
-                                        let loc = doc.location("", key_node)
-                                        return .Some((loc.line, loc.column))
-                                    }
-                                    let _ = seen.insert(key_text)
-                                }
-                            }
-                            .None => {}
-                        }
-                    }
-                    .None => {}
-                }
-                match doc.pair_value(resolved, i) {
-                    .Some(value_node) => {
-                        match yd_duplicate_key_in_node(
-                            doc,
-                            value_node,
-                            allow_merge_duplicates,
-                            mut visited,
-                        ) {
-                            .Some(found) => return .Some(found)
-                            .None => {}
-                        }
-                    }
-                    .None => {}
-                }
-                i += 1
-            }
-            .None
-        }
-        .Seq => {
-            let count = doc.len(resolved)
-            let i: u64 = 0
-            while i < count {
-                match doc.at(resolved, i) {
-                    .Some(item) => {
-                        match yd_duplicate_key_in_node(
-                            doc,
-                            item,
-                            allow_merge_duplicates,
-                            mut visited,
-                        ) {
-                            .Some(found) => return .Some(found)
-                            .None => {}
-                        }
-                    }
-                    .None => {}
-                }
-                i += 1
-            }
-            .None
-        }
-        _ => .None
-    }
+    // The port's generic document loader backs CI discovery/config readers
+    // (CircleCI, GitLab, Buildkite) as well as ordinary YAML consumers. Resolve
+    // aliases and merge keys here, matching the TS `parseCiYaml` resolved view,
+    // while platform-specific CI parsing still uses `parse_ci` with its own
+    // merge policy.
+    YamlDoc.parse_ci(text, true)?
 }
 
 pub fn YamlDoc.parse_ci(text: str, allow_merge_duplicates: bool) -> YamlDoc fails { yaml.Error } {
-    let doc = YamlDoc.from_parsed(yaml.parse(text)?, text)
+    let schema11 = yd_schema_is_11(text)
+    let parsed = yaml.parse(text)?
+    let mut_doc = YamlDoc.from_parsed(parsed, text, allow_merge_duplicates, schema11)
+    let root_opt = mut_doc.root()
+    let .Some(root) = root_opt else { return mut_doc }
+    match yd_scan_duplicate(mut_doc, root, allow_merge_duplicates) {
+        .Some(off) => {
+            fail yd_error_at(text, .DuplicateKey, off, "duplicate mapping key")
+        }
+        .None => {}
+    }
+    let mut_ctx = YdValCtx {
+        merge_enabled: allow_merge_duplicates,
+        work: 0u64,
+        memo: Map.new(),
+        active: Set.new(),
+        merge_map_ids: Set.new(),
+    }
+    let res: Result<YdInfo, YdRefError> = try { .Ok(yd_validate_node(mut_doc, root, 0u64, mut mut_ctx)?) } catch { e => .Err(e) }
+    match res {
+        .Ok(_) => {}
+        .Err(e) => {
+            fail yd_error_at(text, .BadReference, e.offset, e.msg)
+        }
+    }
+    mut_doc.merge_map_ids = mut_ctx.merge_map_ids.clone()
+    mut_doc
+}
+
+fn yd_error_at(text: str, kind: yaml.ErrorKind, offset: u64, msg: str) -> yaml.Error {
+    let (line, col) = line_column(text, offset)
+    yaml.Error {
+        kind,
+        line,
+        col,
+        offset,
+        msg: msg.clone(),
+    }
+}
+
+/// Strict YAML parse for lockfiles: duplicate mapping keys and aliases are
+/// rejected instead of silently accepted (mirrors the TS uniqueKeys /
+/// maxAliasCount: 0 policy).
+pub fn YamlDoc.parse_strict(text: str) -> YamlDoc fails { yaml.Error } {
+    let schema11 = yd_schema_is_11(text)
+    let options = yaml.Options {
+        allow_duplicate_keys: true,
+        validate_aliases: true,
+        max_alias_expansions: 0,
+    }
+    let parsed = yaml.parse_with(text, options)?
+    let doc = YamlDoc.from_parsed(parsed, text, false, schema11)
     match doc.root() {
         .Some(root) => {
-            let visited: Set<str> = Set.new()
-            match yd_duplicate_key_in_node(doc, root, allow_merge_duplicates, mut visited) {
-                .Some(found) => {
-                    fail yaml.Error {
-                        kind: .DuplicateKey,
-                        line: found.0,
-                        col: found.1,
-                        offset: 0,
-                        msg: "duplicate mapping key",
-                    }
+            match yd_scan_duplicate(doc, root, false) {
+                .Some(off) => {
+                    fail yd_error_at(text, .DuplicateKey, off, "duplicate mapping key")
                 }
                 .None => {}
             }
@@ -244,20 +1132,7 @@ pub fn YamlDoc.parse_ci(text: str, allow_merge_duplicates: bool) -> YamlDoc fail
     doc
 }
 
-/// Strict YAML parse for lockfiles: duplicate mapping keys and aliases are
-/// rejected instead of silently accepted (mirrors the TS uniqueKeys /
-/// maxAliasCount: 0 policy).
-pub fn YamlDoc.parse_strict(text: str) -> YamlDoc fails { yaml.Error } {
-    let options = yaml.Options {
-        allow_duplicate_keys: false,
-        validate_aliases: true,
-        max_alias_expansions: 0,
-    }
-    let doc = yaml.parse_with(text, options)?
-    YamlDoc.from_parsed(doc, text)
-}
-
-fn YamlDoc.from_parsed(doc: yaml.Doc, text: str) -> YamlDoc {
+priv fn YamlDoc.from_parsed(doc: yaml.Doc, text: str, merge_enabled: bool, schema11: bool) -> YamlDoc {
     let starts: Vec<u64> = Vec.new()
     starts.push(0)
     let si: u64 = 0
@@ -274,6 +1149,9 @@ fn YamlDoc.from_parsed(doc: yaml.Doc, text: str) -> YamlDoc {
         extra_docs: Vec.new(),
         extra_srcs: Vec.new(),
         extra_paths: Vec.new(),
+        merge_enabled,
+        schema11,
+        merge_map_ids: Set.new(),
     }
 }
 
@@ -305,6 +1183,9 @@ pub fn YamlDoc.attach_extra(d: YamlDoc, extra: YamlDoc, path: str) -> (YamlDoc, 
         extra_docs: docs,
         extra_srcs: srcs,
         extra_paths: paths,
+        merge_enabled: d.merge_enabled,
+        schema11: d.schema11,
+        merge_map_ids: d.merge_map_ids.clone(),
     }
     let slot = next.extra_docs.len().to_u32()
     (next, slot)
@@ -353,71 +1234,86 @@ pub fn YamlDoc.kind(d: YamlDoc, id: yaml.NodeId) -> yaml.NodeKind {
     doc.kind(yd_local_id(resolved))
 }
 
-fn yd_get_merged(
-    d: YamlDoc,
-    id: yaml.NodeId,
-    key: str,
-    depth: u64,
-) -> Option<yaml.NodeId> {
-    if depth > 32 {
-        return .None
-    }
-    let slot = yd_slot_of(id)
-    let nid = d.node(id)
-    let doc = yd_doc_of(d, slot)
-    match doc.get(yd_local_id(nid), key) {
-        .Some(vid) => return .Some(yd_pack_id(slot, vid)),
-        .None => {}
-    }
-    let .Some(merge_raw) = doc.get(yd_local_id(nid), "<<") else { return .None }
-    let merge_id = d.node(yd_pack_id(slot, merge_raw))
-    match d.kind(merge_id) {
-        .Map => yd_get_merged(d, merge_id, key, depth + 1),
-        .Seq => {
-            let count = d.len(merge_id)
-            let i: u64 = 0
-            while i < count {
-                match d.at(merge_id, i) {
-                    .Some(item) => {
-                        let item_id = d.node(item)
-                        if d.kind(item_id) == .Map {
-                            match yd_get_merged(d, item_id, key, depth + 1) {
-                                .Some(v) => return .Some(v),
-                                .None => {}
-                            }
-                        }
-                    }
-                    .None => {}
-                }
-                i += 1
-            }
-            .None
-        }
-        _ => .None
-    }
-}
-
 /// Value node for a map key, or `.None` (including YAML merge keys).
 pub fn YamlDoc.get(d: YamlDoc, id: yaml.NodeId, key: str) -> Option<yaml.NodeId> {
-    yd_get_merged(d, id, key, 0)
+    let resolved = d.node(id)
+    if d.kind(resolved) != .Map {
+        return .None
+    }
+    if yd_map_is_merged(d, resolved) {
+        let entries = yd_runtime_entries(d, resolved, 0u64)
+        let i = 0u64
+        while i < entries.len() {
+            let e: YdEntry = entries[i]
+            if d.scalar_text(e.key) is .Some(k) {
+                if k == key { return .Some(e.value) }
+            }
+            i += 1u64
+        }
+        return .None
+    }
+    let slot = yd_slot_of(resolved)
+    let doc = yd_doc_of(d, slot)
+    let local = yd_local_id(resolved)
+    let current = doc.first_child(local)
+    let going = true
+    let found: Option<yaml.NodeId> = .None
+    while going && current is .Some(key_id) {
+        match doc.next_child(local, key_id) {
+            .Some(value_id) => {
+                let key_enc = yd_pack_id(slot, key_id)
+                if d.scalar_text(key_enc) is .Some(k) {
+                    if k == key {
+                        found = .Some(yd_pack_id(slot, value_id))
+                    }
+                }
+                match doc.next_child(local, value_id) {
+                    .Some(next) => {
+                        current = .Some(next)
+                    }
+                    .None => {
+                        going = false
+                    }
+                }
+            }
+            .None => {
+                going = false
+            }
+        }
+    }
+    found
 }
 
 /// Key node at pair `i` (alternating key/value slots).
 pub fn YamlDoc.pair_key(d: YamlDoc, id: yaml.NodeId, i: u64) -> Option<yaml.NodeId> {
-    let slot = yd_slot_of(id)
-    let doc = yd_doc_of(d, slot)
     let resolved = d.node(id)
-    match doc.at(yd_local_id(resolved), i * 2) {
+    if d.kind(resolved) == .Map && yd_map_is_merged(d, resolved) {
+        let entries = yd_runtime_entries(d, resolved, 0u64)
+        if i >= entries.len() { return .None }
+        let e: YdEntry = entries[i]
+        return .Some(e.key)
+    }
+    let slot = yd_slot_of(resolved)
+    let doc = yd_doc_of(d, slot)
+    let local = yd_local_id(resolved)
+    match doc.at(local, i * 2u64) {
         .Some(k) => .Some(d.node(yd_pack_id(slot, k))),
         .None => .None
     }
 }
 
 pub fn YamlDoc.pair_value(d: YamlDoc, id: yaml.NodeId, i: u64) -> Option<yaml.NodeId> {
-    let slot = yd_slot_of(id)
-    let doc = yd_doc_of(d, slot)
     let resolved = d.node(id)
-    match doc.at(yd_local_id(resolved), i * 2 + 1) {
+    if d.kind(resolved) == .Map && yd_map_is_merged(d, resolved) {
+        let entries = yd_runtime_entries(d, resolved, 0u64)
+        if i >= entries.len() { return .None }
+        let e: YdEntry = entries[i]
+        return .Some(e.value)
+    }
+    let slot = yd_slot_of(resolved)
+    let doc = yd_doc_of(d, slot)
+    let local = yd_local_id(resolved)
+    match doc.at(local, i * 2u64 + 1u64) {
         .Some(v) => .Some(d.node(yd_pack_id(slot, v))),
         .None => .None
     }
@@ -441,7 +1337,13 @@ pub fn YamlDoc.len(d: YamlDoc, id: yaml.NodeId) -> u64 {
     let local = yd_local_id(resolved)
     match doc.kind(local) {
         .Seq => doc.child_count(local),
-        .Map => doc.pair_count(local),
+        .Map => {
+            if yd_map_is_merged(d, resolved) {
+                yd_runtime_entries(d, resolved, 0u64).len()
+            } else {
+                doc.pair_count(local)
+            }
+        }
         _ => doc.child_count(local)
     }
 }
@@ -578,35 +1480,9 @@ pub fn YamlDoc.scalar_comment(
     comment
 }
 
-fn is_null_text(t: str) -> bool {
-    t == "" || t == "~" || t == "null" || t == "Null" || t == "NULL"
-}
-
 pub fn YamlDoc.scalar_value(d: YamlDoc, id: yaml.NodeId) -> YamlValue {
     let resolved = d.node(id)
-    let slot = yd_slot_of(resolved)
-    let doc = yd_doc_of(d, slot)
-    let nid = yd_local_id(resolved)
-    let text = doc.as_str(nid) ?? ""
-    if text == "" {
-        if doc.scalar_style(nid) != .Plain {
-            return .Str("")
-        }
-        return .Null
-    }
-    if is_null_text(text) {
-        return .Null
-    }
-    if doc.as_bool(nid) is .Some(b) {
-        return .Bool(b)
-    }
-    if doc.as_i64(nid) is .Some(i) {
-        return .Int(i)
-    }
-    if doc.as_f64(nid) is .Some(f) {
-        return .Float(f)
-    }
-    .Str(text.clone())
+    yd_scalar_value_resolved(d, resolved)
 }
 
 /// Full JSON-like value of a node, resolving aliases and recursing.
@@ -617,6 +1493,21 @@ pub fn YamlDoc.value(d: YamlDoc, id: yaml.NodeId) -> YamlValue {
     let nid = yd_local_id(resolved)
     match doc.kind(nid) {
         .Map => {
+            if yd_map_is_merged(d, resolved) {
+                let entries = yd_runtime_entries(d, resolved, 0u64)
+                let pairs = Vec.new()
+                let i = 0u64
+                while i < entries.len() {
+                    let e: YdEntry = entries[i]
+                    let key_text = d.scalar_text(e.key) ?? ""
+                    pairs.push(YamlPair {
+                        key: key_text.clone(),
+                        value: d.value(e.value),
+                    })
+                    i += 1u64
+                }
+                return .Map(pairs)
+            }
             let pairs = Vec.new()
             let current = doc.first_child(nid)
             let going = true
@@ -674,7 +1565,7 @@ pub fn YamlDoc.value(d: YamlDoc, id: yaml.NodeId) -> YamlValue {
                 .None => .Null
             }
         }
-        .Scalar => d.scalar_value(resolved)
+        .Scalar => yd_scalar_value_resolved(d, resolved)
     }
 }
 
@@ -683,21 +1574,58 @@ pub fn yd_line_column_from_starts(starts: Vec<u64>, offset: u64) -> (u64, u64) {
     if starts.len() == 0 {
         return (1, 1)
     }
-    let lo: u64 = 0
-    let hi = starts.len()
-    let mut_lo = lo
-    let mut_hi = hi
+    let mut_lo: u64 = 0
+    let mut_hi = starts.len()
     while mut_lo < mut_hi {
         let mid = mut_lo + (mut_hi - mut_lo) / 2
         if starts[mid] <= offset {
-            mut_lo = mid + 1
+            mut_lo = mid + 1u64
         } else {
             mut_hi = mid
         }
     }
-    let idx = if mut_lo == 0 { 0 } else { mut_lo - 1 }
+    let idx = if mut_lo == 0 { 0 } else { mut_lo - 1u64 }
     let start = starts[idx]
-    (idx + 1, if offset >= start { offset - start + 1 } else { 1 })
+    (idx + 1u64, if offset >= start { offset - start + 1u64 } else { 1u64 })
+}
+
+fn yd_utf16_units(src: str, start: u64, end: u64) -> u64 {
+    let n = src.len()
+    let limit = if end > n { n } else { end }
+    let mut_i = start
+    let mut_units: u64 = 0u64
+    while mut_i < limit {
+        let b = src.byte(mut_i)
+        if (b & 0xC0u8) != 0x80u8 {
+            mut_units += if b >= 0xF0u8 { 2u64 } else { 1u64 }
+        }
+        mut_i += 1u64
+    }
+    mut_units
+}
+
+fn yd_line_column_from_starts_src(starts: Vec<u64>, src: str, offset: u64) -> (u64, u64) {
+    if starts.len() == 0 {
+        return (1, 1)
+    }
+    let mut_lo: u64 = 0
+    let mut_hi = starts.len()
+    while mut_lo < mut_hi {
+        let mid = mut_lo + (mut_hi - mut_lo) / 2
+        if starts[mid] <= offset {
+            mut_lo = mid + 1u64
+        } else {
+            mut_hi = mid
+        }
+    }
+    let idx = if mut_lo == 0 { 0 } else { mut_lo - 1u64 }
+    let start = starts[idx]
+    let col = if offset >= start {
+        yd_utf16_units(src, start, offset) + 1u64
+    } else {
+        1u64
+    }
+    (idx + 1u64, col)
 }
 
 /// Origin document text for a possibly slot-tagged node id.
@@ -730,26 +1658,48 @@ pub fn YamlDoc.location(d: YamlDoc, path: str, id: yaml.NodeId) -> SourceLocatio
     let doc = yd_doc_of(d, slot)
     let offset = doc.source_start(yd_local_id(resolved))
     let (line, column) = if slot == 0u32 && d.line_starts.len() > 0 {
-        yd_line_column_from_starts(d.line_starts, offset)
+        yd_line_column_from_starts_src(d.line_starts, d.src, offset)
     } else {
         line_column(yd_src_of(d, slot), offset)
     }
     SourceLocation { path: yd_path_of(d, slot, path), line, column }
 }
 
-/// 1-based (line, column) of a byte offset in `src`.
+/// 1-based (line, column) of a byte offset in `src`; columns count UTF-16
+/// code units and line breaks follow the TS parser's linePosAt.
 pub fn line_column(src: str, offset: u64) -> (u64, u64) {
+    let n = src.len()
+    let limit = if offset > n { n } else { offset }
     let line: u64 = 1
     let column: u64 = 1
     let i: u64 = 0
-    while i < offset && i < src.len() {
-        if src.byte(i) == 10 {
-            line += 1
-            column = 1
+    while i < limit {
+        let b = src.byte(i)
+        if b == 13u8 {
+            if i + 1u64 < n && src.byte(i + 1u64) == 10u8 {
+                i += 2u64
+            } else {
+                i += 1u64
+            }
+            line += 1u64
+            column = 1u64
+        } else if b == 10u8 {
+            i += 1u64
+            line += 1u64
+            column = 1u64
         } else {
-            column += 1
+            let step = if b < 0x80u8 {
+                1u64
+            } else if b < 0xE0u8 {
+                2u64
+            } else if b < 0xF0u8 {
+                3u64
+            } else {
+                4u64
+            }
+            column += if b >= 0xF0u8 { 2u64 } else { 1u64 }
+            i += step
         }
-        i += 1
     }
     (line, column)
 }

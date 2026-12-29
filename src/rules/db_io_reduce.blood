@@ -212,6 +212,14 @@ fn dbio_check_docker_run_steps(
     }
 }
 
+fn dbio_service_db_type(svc: DbioComposeService) -> Option<DbType> {
+    let image = svc.image ?? ""
+    if image.len() > 0 {
+        return dbio_detect_db_type(image)
+    }
+    .None
+}
+
 fn dbio_check_docker_compose_steps(
     mut findings: Vec<Diagnostic>,
     workflow: WorkflowDocument,
@@ -263,7 +271,10 @@ fn dbio_check_docker_compose_steps(
                                     let unknown_db = {
                                         let found = false
                                         for svc in services.clone() {
-                                            if started.contains(svc.name.clone()) && svc.unresolved {
+                                            if started.contains(svc.name.clone())
+                                                && svc.unresolved
+                                                && dbio_service_db_type(svc) is .Some(_)
+                                            {
                                                 found = true
                                             }
                                         }
@@ -278,7 +289,18 @@ fn dbio_check_docker_compose_steps(
                                         }
                                         found
                                     }
-                                    if !unknown_db {
+                                    let has_started_db = {
+                                        let found = false
+                                        for svc in services.clone() {
+                                            if started.contains(svc.name.clone())
+                                                && dbio_service_db_type(svc) is .Some(_)
+                                            {
+                                                found = true
+                                            }
+                                        }
+                                        found
+                                    }
+                                    if !unknown_db && has_started_db {
                                         for svc in services.clone() {
                                             if !started.contains(svc.name.clone()) {
                                                 continue
@@ -348,8 +370,10 @@ fn dbio_check_docker_compose_steps(
                                                 .None => {}
                                             }
                                         }
+                                        skip_hint = true
+                                    } else if !variable_image && !unknown_db {
+                                        skip_hint = true
                                     }
-                                    skip_hint = !unknown_db && !variable_image
                                 }
                                 .None => {}
                             }

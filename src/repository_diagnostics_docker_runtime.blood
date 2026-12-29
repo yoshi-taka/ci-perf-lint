@@ -816,8 +816,153 @@ fn rdrt_find_for_path(scan: RepositoryScanContext, path: str) -> Option<RdrtEvid
     .Some(evidence)
 }
 
+fn rdrt_word_boundary_char(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn rdrt_contains_word(text: str, word: str) -> bool {
+    let lower = ascii_lower(text)
+    let target = ascii_lower(word)
+    let mut_pos: u64 = 0
+    while mut_pos < lower.len() {
+        let rel = lower[mut_pos..].find(target) ?? lower.len()
+        if rel >= lower.len() {
+            return false
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || !rdrt_word_boundary_char(lower.byte(idx - 1))
+        let after = idx + target.len()
+        let after_ok = after >= lower.len() || !rdrt_word_boundary_char(lower.byte(after))
+        if before_ok && after_ok {
+            return true
+        }
+        mut_pos = idx + target.len()
+    }
+    false
+}
+
+fn rdrt_non_runtime_label(value: str) -> bool {
+    let lower = ascii_lower(value)
+    for word in ["build", "builder", "dev", "development", "test", "tests", "ci", "debug",
+        "tool", "tools", "bench", "benchmark"] {
+        let mut_pos: u64 = 0
+        while mut_pos < lower.len() {
+            let rel = lower[mut_pos..].find(word) ?? lower.len()
+            if rel >= lower.len() {
+                break
+            }
+            let idx = mut_pos + rel
+            let before_ok = idx == 0 || {
+                let b = lower.byte(idx - 1)
+                b == 47 || b == 46 || b == 95 || b == 45 || b == 32 || b == 9
+            }
+            let after = idx + word.len()
+            let after_ok = after >= lower.len() || {
+                let b = lower.byte(after)
+                b == 47 || b == 46 || b == 95 || b == 45 || b == 32 || b == 9
+            }
+            if before_ok && after_ok {
+                return true
+            }
+            mut_pos = after
+        }
+    }
+    false
+}
+
+fn rdrt_text_has_build_tools(text: str) -> bool {
+    for word in ["gcc", "clang", "make", "cmake", "build-essential", "rustc"] {
+        if rdrt_contains_word(text, word) {
+            return true
+        }
+    }
+    for phrase in ["cargo build", "cargo install", "go build", "go install", "dotnet build",
+        "dotnet publish"] {
+        let lower = ascii_lower(text)
+        if lower.contains(phrase) {
+            return true
+        }
+    }
+    let lower = ascii_lower(text)
+    let mut_pos: u64 = 0
+    while mut_pos < lower.len() {
+        let rel = lower[mut_pos..].find("g++") ?? lower.len()
+        if rel >= lower.len() {
+            return false
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || !rdrt_word_boundary_char(lower.byte(idx - 1))
+        let after = idx + 3
+        let after_ok = after >= lower.len() || {
+            let b = lower.byte(after)
+            b == 32 || b == 9 || b == 10 || b == 13 || b == 41 || b == 34 || b == 39
+        }
+        if before_ok && after_ok {
+            return true
+        }
+        mut_pos = after
+    }
+    false
+}
+
+fn rdrt_heavy_base_suppressed(scan: RepositoryScanContext, path: str) -> bool {
+    if rdrt_non_runtime_label(path) {
+        return true
+    }
+    let text = scan.cached_text(path) ?? return false
+    let instructions = rdrt_parse_instructions(text)
+    let mut_final: i64 = -1
+    let mut_i: u64 = 0
+    while mut_i < instructions.len() {
+        if instructions[mut_i].keyword == "from" {
+            mut_final = mut_i.to_i64()
+        }
+        mut_i += 1
+    }
+    if mut_final < 0 {
+        return true
+    }
+    let final_idx = mut_final.to_u64()
+    match rdrt_alias_from_args(instructions[final_idx].clone()) {
+        .Some(alias) => {
+            if rdrt_non_runtime_label(alias) {
+                return true
+            }
+        }
+        .None => {}
+    }
+    let mut_has_entry = false
+    let mut_i2 = final_idx + 1
+    while mut_i2 < instructions.len() {
+        let instr = instructions[mut_i2].clone()
+        if instr.keyword == "cmd" || instr.keyword == "entrypoint" {
+            mut_has_entry = true
+        }
+        if instr.keyword == "run" || instr.keyword == "cmd" || instr.keyword == "entrypoint" {
+            if rdrt_text_has_build_tools(instr.args) {
+                return true
+            }
+            let mut_joined = ""
+            for item in instr.json_strings.clone() {
+                if mut_joined.len() > 0 {
+                    mut_joined.push(" ")
+                }
+                mut_joined.push(item)
+            }
+            if rdrt_text_has_build_tools(mut_joined) {
+                return true
+            }
+        }
+        mut_i2 += 1
+    }
+    !mut_has_entry
+}
+
 pub fn rdrt_has_runtime_separation(scan: RepositoryScanContext, path: str) -> bool {
-    rdrt_find_for_path(scan, path).is_some()
+    if rdrt_find_for_path(scan, path).is_some() {
+        return true
+    }
+    rdrt_heavy_base_suppressed(scan, path)
 }
 
 pub fn collect_dockerfile_runtime_inherits_build_environment_repository(context: RuleContext) -> Vec<Diagnostic> {

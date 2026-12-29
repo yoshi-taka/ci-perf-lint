@@ -57,3 +57,37 @@ test "meta carries the skip predicate and implied checks" {
     assert m.implied_checks.len() == 1 && m.implied_checks[0] == "missing-timeout-minutes"
     assert m.skip_if.is_some()
 }
+
+test "missing-concurrency adds stacked diff context and score bonus" {
+    let w = parse_workflow(
+        "wf.yml",
+        "",
+        "name: CI\non: pull_request\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n",
+    )?
+    let ctx = RuleContext.new()
+    ctx.repository.stacked_diffs.likely_used = true
+    ctx.repository.stacked_diffs.provider = .Some("graphite")
+    ctx.repository.stacked_diffs.evidence.push(".graphite directory is present")
+    let findings = check_missing_concurrency(w, mut ctx)
+    assert findings.len() == 1
+    assert findings[0].score == 68
+    assert findings[0].why.contains("appears to use stacked diffs")
+    assert findings[0].why.contains("For read-only validation, superseded runs from restacks")
+    assert findings[0].why.contains("Graphite/stacked diff evidence: .graphite directory is present.")
+    assert findings[0].ai_handoff.contains("For superseded read-only PR validation only")
+    assert findings[0].ai_handoff.contains("required-check semantics")
+
+    let no_evidence = RuleContext.new()
+    no_evidence.repository.stacked_diffs.likely_used = true
+    no_evidence.repository.stacked_diffs.provider = .Some("github")
+    let no_ev_findings = check_missing_concurrency(w, mut no_evidence)
+    assert no_ev_findings.len() == 1
+    assert no_ev_findings[0].score == 68
+    assert no_ev_findings[0].why.contains("GitHub gh-stack evidence was found.")
+
+    let base_ctx = RuleContext.new()
+    let base = check_missing_concurrency(w, mut base_ctx)
+    assert base.len() == 1
+    assert base[0].score == 58
+    assert !base[0].why.contains("stacked diffs")
+}

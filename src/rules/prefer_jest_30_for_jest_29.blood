@@ -966,7 +966,7 @@ pub fn check_prefer_jest_30_for_jest_29(
     let minor = context.jest.minor
     let ts_spec = match context.typescript.version_spec {
         .Some(ts) => ts.clone(),
-        .None => ""
+        .None => "unknown"
     }
     let from_jest29 = major == .Some(29)
         && pj30_typescript_meets_minimum(context)
@@ -993,7 +993,7 @@ pub fn check_prefer_jest_30_for_jest_29(
             .Some(s) => s.clone(),
             .None => match context.jest.jsdom_environment_version_spec {
                 .Some(s) => s.clone(),
-                .None => ""
+                .None => "unknown"
             }
         }
         let details = LegacyWorkflowDiagnosticDetails.new(

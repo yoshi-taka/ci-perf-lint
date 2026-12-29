@@ -1637,11 +1637,37 @@ fn sal_is_type_alias_import(source: str, tokens: Vec<SalToken>, idx: u64) -> boo
     false
 }
 
+// Two bare names cannot form an expression statement on the same line.
+// Limit this check to simple statements; declarations and TS operators can
+// legitimately place identifiers next to one another.
+fn sal_invalid_name_pair(source: str, tokens: Vec<SalToken>, i: u64) -> bool {
+    if i + 1 >= tokens.len() || tokens[i + 1].kind != .Ident { return false }
+    if i > 0 && !sal_tok_is_punct(source, tokens, i - 1, 59)
+        && !(i >= 2 && sal_tok_is_ident(source, tokens, i - 2, "export")
+            && sal_tok_is_ident(source, tokens, i - 1, "default")) { return false }
+    let end = i + 2
+    if sal_tok_is_punct(source, tokens, end, 33) { end += 1 }
+    if end < tokens.len() && !sal_tok_is_punct(source, tokens, end, 59) { return false }
+    for offset in tokens[i].end..tokens[i + 1].start {
+        if sal_is_lf_at(source, offset) > 0 { return false }
+    }
+    let first = sal_tok_ident_text(source, tokens, i) ?? return false
+    for keyword in ["let", "var", "const", "class", "function", "async", "await", "yield",
+        "return", "throw", "break", "continue", "void", "typeof", "delete", "new", "debugger",
+        "import", "export", "declare", "using", "namespace", "module", "interface", "type", "enum"] {
+        if first == keyword { return false }
+    }
+    true
+}
+
 fn sal_tokens_plausible(source: str, tokens: Vec<SalToken>) -> bool {
     let opens: Vec<u8> = Vec.new()
     let mut_i: u64 = 0
     while mut_i < tokens.len() {
         let tok = tokens[mut_i]
+        if opens.is_empty() && tok.kind == .Ident && sal_invalid_name_pair(source, tokens, mut_i) {
+            return false
+        }
         if tok.kind == .Punct && tok.end - tok.start == 1 {
             let b = source.byte(tok.start)
             if b == 123 || b == 91 || b == 40 {

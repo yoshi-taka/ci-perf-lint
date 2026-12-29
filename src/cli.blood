@@ -1,7 +1,6 @@
 namespace actions_performance_lint
 
-// CLI entry: lint a workflow file or a repository directory (GitHub Actions
-// workflows). Full CI document/repository scan modes are still deferred.
+// CLI entry for individual CI documents, repositories and workspaces.
 
 pub fn cli_usage() -> str {
     "ci-perf-lint\n\nUsage:\n  bunx ci-perf-lint [path] [--format handoff|text|json|markdown|sarif|github|gitlab] [--mode strict|exploratory] [--top N] [--fail-on error|warning|suggestion|none] [--exit-zero] [--fix|--diff] [--workflow-only|--repository-only] [--findings-only] [--show-workflows] [--show-all-locations]\n\nOptions:\n  --format              Output format: handoff (default), text, json, markdown, sarif,\n                        github or gitlab. sarif emits one result per finding for GitHub\n                        code scanning; github prints Actions annotations and gitlab\n                        prints a GitLab Code Quality JSON report.\n  --top N               Limit output to the top N findings. N counts rule groups\n                        (aggregated findings); with --findings-only it counts flat findings.\n  --mode                strict (default) or exploratory (includes suggestions).\n  --fail-on             Minimum severity that exits non-zero: suggestion (default),\n                        warning, error or none.\n  --exit-zero           Always exit 0 for findings (same as --fail-on none; takes precedence).\n  --fix                 Apply machine-safe suggested edits to the repository.\n  --diff                Print the suggested edits as a diff without writing files.\n  --workflow-only       Only workflow-scoped findings.\n  --repository-only     Only repository-wide source/tooling findings.\n  --assume-visibility private|public\n                        Assert target repository visibility (default: unknown).\n                        Inner-loop advice still requires private API verification.\n  --findings-only       Emit a flat finding list with no aggregation or handoff guidance.\n                        --format json becomes a raw finding array. --top N limits the list\n                        only when explicitly passed; otherwise the full list is emitted.\n  --show-workflows      List selected workflow files without auditing.\n  --show-all-locations  Show all affected locations instead of a truncated list.\n\nExamples:\n  bunx ci-perf-lint .\n  bunx ci-perf-lint . --format handoff\n  bunx ci-perf-lint . --mode exploratory\n  bunx ci-perf-lint . --workflow-only\n  bunx ci-perf-lint . --repository-only\n  bunx ci-perf-lint . --findings-only\n  bunx ci-perf-lint . --findings-only --format json --top 20\n  bunx ci-perf-lint . --fail-on warning\n  bunx ci-perf-lint . --exit-zero\n  bunx ci-perf-lint . --diff\n  bunx ci-perf-lint . --show-workflows\n  bunx ci-perf-lint . --show-all-locations\n  bunx ci-perf-lint /path/to/repo --format markdown\n  bunx ci-perf-lint . --format sarif > ci-perf-lint.sarif\n  bunx ci-perf-lint . --format github\n  bunx ci-perf-lint . --format json --top 5"
@@ -51,7 +50,7 @@ fn cli_collect_workflow_paths(target: str) -> Vec<str> needs { std.sys.Fs } {
         let workflows_dir = cli_join(target, dir_name)
         cli_walk_workflows(workflows_dir, mut paths)
     }
-    paths.sort()
+    paths.sort_by { a, b => compare_file_names(a, b) }
     paths
 }
 
@@ -67,7 +66,7 @@ fn cli_collect_gitlab_paths(target: str) -> Vec<str> needs { std.sys.Fs } {
     } else if target.ends_with(".gitlab-ci.yml") || target.ends_with(".gitlab-ci.yaml") {
         paths.push(target.clone())
     }
-    paths.sort()
+    paths.sort_by { a, b => compare_file_names(a, b) }
     paths
 }
 
@@ -362,7 +361,7 @@ fn cli_collect_buildkite_paths(target: str) -> Vec<str> needs { std.sys.Fs } {
             paths.push(target.clone())
         }
     }
-    paths.sort()
+    paths.sort_by { a, b => compare_file_names(a, b) }
     paths
 }
 
@@ -384,7 +383,7 @@ fn cli_collect_circleci_paths(target: str) -> Vec<str> needs { std.sys.Fs } {
             paths.push(target.clone())
         }
     }
-    paths.sort()
+    paths.sort_by { a, b => compare_file_names(a, b) }
     paths
 }
 
@@ -868,7 +867,7 @@ fn cli_primary_path(current: Option<str>, candidate: str) -> Option<str> {
     match current {
         .None => .Some(candidate.clone()),
         .Some(existing) => {
-            if candidate < existing {
+            if compare_file_names(candidate, existing) == .Less {
                 .Some(candidate.clone())
             } else {
                 .Some(existing.clone())
@@ -958,6 +957,8 @@ priv fn cli_scan_paths(
         primary_path,
     )
     let prefetch_task = fork { sa_run_disk_plan(prefetch_plan) }
+    preload_compose_inputs(mut scan0, workflows)
+    context0.all_workflows = workflows.clone()
     let context = finish_repository_context(
         move context0,
         move scan0,
@@ -1019,6 +1020,21 @@ priv fn cli_scan_paths(
                     workflows,
                     mut target_warnings,
                 )
+                for target in targets {
+                    let dir = target.context
+                    let manifest_path = cgh_manifest_file_path(dir) ?? continue
+                    let manifest = scan.cached_text(manifest_path) ?? continue
+                    let path = cgh_manifest_build_path(dir, manifest, true) ?? continue
+                    if scan.text_cache.contains(path.clone()) || !scan.known_paths.contains(path.clone()) {
+                        continue
+                    }
+                    let root = std.sys.Fs.resolve(scan.repo_root) ?? continue
+                    let (_, owned) = rsc_path_ownership(scan, path, root)
+                    if owned {
+                        let script = rsc_probe_read_text(scan.resolve(path)) ?? continue
+                        let _ = scan.text_cache.insert(path.clone(), script)
+                    }
+                }
                 scan.docker_build_targets = .Some(targets)
                 scan.docker_target_warnings = target_warnings.clone()
             }
@@ -1046,7 +1062,6 @@ priv fn cli_scan_paths(
     context.reusable_workflow_graph = .Some(build_reusable_workflow_graph(move graph_workflows))
     context.repository.similar_workflows = collect_similar_workflow_signals(workflows)
     context.repository.repo_precedents = collect_repository_precedent_signals(workflows)
-    context.all_workflows = workflows.clone()
     let prefetched_results = prefetch_task.join_ok()
     context.source_prefetch = .Some(SaPrefetchResult {
         plan: prefetch_plan,
@@ -1246,7 +1261,7 @@ fn cli_list_workflow_files(dir: str) -> Vec<str> needs { std.sys.Fs } {
             _ => {}
         }
     }
-    out.sort()
+    out.sort_by { a, b => compare_file_names(a, b) }
     out
 }
 
@@ -1289,7 +1304,7 @@ fn cli_discover_workspace_repositories(target: str) -> Vec<str> needs { std.sys.
             _ => {}
         }
     }
-    out.sort()
+    out.sort_by { a, b => compare_file_names(a, b) }
     out
 }
 
@@ -1313,7 +1328,7 @@ fn cli_find_buildkite_dir(path: str) -> Option<str> {
 fn cli_list_buildkite_files(dir: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = Vec.new()
     cli_walk_buildkite(dir, mut out)
-    out.sort()
+    out.sort_by { a, b => compare_file_names(a, b) }
     out
 }
 
@@ -1564,7 +1579,7 @@ fn cli_analyze_target(opts: CliOptions) -> ReportData needs { std.sys.Fs, std.sy
             }
         }
     }
-    gitlab_expanded.sort()
+    gitlab_expanded.sort_by { a, b => compare_file_names(a, b) }
     let gitlab_paths = gitlab_expanded
     let gitlab_file_count_pre = gitlab_paths.len()
     let gitlab_parse_result = cli_parse_gitlab_docs(
@@ -1822,9 +1837,7 @@ fn cli_analyze_target(opts: CliOptions) -> ReportData needs { std.sys.Fs, std.sy
             findings: matched,
         })
     }
-    summaries.sort_by { a, b =>
-        if a.path < b.path { .Less } else if a.path > b.path { .Greater } else { .Equal }
-    }
+    summaries.sort_by { a, b => compare_file_names(a.path, b.path) }
 
     let report = cli_build_full_report(CliReportBuildInput {
         target_path: opts.target_path.clone(),
@@ -1926,7 +1939,7 @@ fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         for input in cc_disc.0 {
             if !all_paths.contains(input.path.clone()) { all_paths.push(input.path.clone()) }
         }
-        all_paths.sort()
+        all_paths.sort_by { a, b => compare_file_names(a, b) }
         let selection = cli_render_workflow_selection_with_root(all_paths, resolved.repo_root)
         std.sys.Stdio.write_out(selection) ?? { return 2 }
         let _ = cli_emit_timing("show-workflows", show_timer)
@@ -1951,7 +1964,12 @@ fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
         if fix_root.trim().len() == 0 {
             fix_root = "."
         }
-        let outcome = apply_suggested_edits(report.findings, fix_root, opts.fix)
+        let outcome = try { apply_suggested_edits(report.findings, fix_root, opts.fix)? } catch {
+            err => {
+                std.sys.Stdio.eprintln(err.message)
+                return 2
+            }
+        }
         if opts.diff {
             let diff_text = if outcome.diff.is_empty() {
                 "No fixable findings."
@@ -1964,10 +1982,7 @@ fn cli_run_options(options: CliOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio,
             return if diff_should_fail { 1 } else { 0 }
         }
         if outcome.applied > 0 {
-            let rerun = opts.clone()
-            rerun.fix = false
-            rerun.diff = false
-            return cli_run_options(rerun)
+            report = cli_analyze_target(opts)
         }
     }
     let should_fail = cli_fails_on_findings(report.findings, opts.fail_on)

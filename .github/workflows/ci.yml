@@ -40,7 +40,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             platform: linux-arm64
     env:
-      BLOOD_VERSION: "0.0.25"
+      BLOOD_VERSION: "0.0.26"
 
     steps:
       - name: Enable Git parallel checkout
@@ -103,7 +103,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      BLOOD_VERSION: "0.0.25"
+      BLOOD_VERSION: "0.0.26"
 
     steps:
       - name: Enable Git parallel checkout
@@ -200,7 +200,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     env:
-      BLOOD_VERSION: "0.0.25"
+      BLOOD_VERSION: "0.0.26"
 
     steps:
       - name: Disable Spotlight indexing (macOS)
@@ -257,7 +257,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      BLOOD_VERSION: "0.0.25"
+      BLOOD_VERSION: "0.0.26"
 
     steps:
       - name: Enable Git parallel checkout
@@ -357,7 +357,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      BLOOD_VERSION: "0.0.25"
+      BLOOD_VERSION: "0.0.26"
       XWIN_VERSION: "0.10.0"
       XWIN_SHA256: "d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88"
 
@@ -492,7 +492,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 45
     env:
-      BLOOD_VERSION: "0.0.25"
+      BLOOD_VERSION: "0.0.26"
       BLOOD_CACHE_DIR: D:\blood-cache
       LLVM_VERSION: "21.1.8"
       LLVM_WIN64_ARCHIVE: "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"

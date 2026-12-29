@@ -105,10 +105,7 @@ fn rptc_ci_evaluate(
             .Some(w) => w.clone(),
             .None => "."
         }
-        if cwd.contains("$") || cwd.contains("`") || cwd.contains("__shell_substitution__") {
-            continue
-        }
-        if cwd.starts_with("/") || cwd.contains("..") {
+        if !rptc_cwd_usable(cwd) {
             continue
         }
         match candidate.config.clone() {
@@ -118,6 +115,15 @@ fn rptc_ci_evaluate(
                 }
             }
             .None => {}
+        }
+    }
+    for candidate in candidates.clone() {
+        let cwd = match candidate.cwd.clone() {
+            .Some(w) => w.clone(),
+            .None => "."
+        }
+        if !rptc_cwd_usable(cwd) {
+            continue
         }
         let meta = RuleMeta.new(
             "consider-faster-python-type-checker",

@@ -95,13 +95,13 @@ fn rdcx_unquote(value: str) -> str {
 }
 
 fn rdcx_is_compose_option_value(arg: str) -> bool {
-    let names = "-f --file -p --project-name --project-directory --env-file --profile --progress --ansi --build-arg --builder --ssh --platform --memory -m --memory-swap --shm-size --ulimit --build-context --secret --label --network --iidfile --metadata-file --allow --attest --provenance --output --target --cache-from --cache-to > <"
+    let names = "-f --file -p --project-name --project-directory --env-file --profile --parallel --progress --ansi --build-arg --builder --ssh --platform --memory -m --memory-swap --shm-size --ulimit --build-context --secret --label --network --iidfile --metadata-file --allow --attest --provenance --output --target --cache-from --cache-to > <"
         .split(" ")
     names.contains(arg.clone())
 }
 
 fn rdcx_parse_compose_build(inv: Vec<str>) -> Option<(Option<str>, Vec<str>)> {
-    if inv.len() < 4 || inv[0] != "docker" || inv[1] != "compose" {
+    if inv.len() < 3 || inv[0] != "docker" || inv[1] != "compose" {
         return .None
     }
     let file: Option<str> = .None
@@ -825,9 +825,143 @@ fn rdcx_collect_persistent_github_targets(workflow: WorkflowDocument) -> Vec<Dcx
     out
 }
 
+fn rdcx_bk_caches_docker_state(value: YamlValue) -> bool {
+    match value {
+        .Str(s) => s == "/var/lib/docker",
+        .Seq(items) => {
+            for item in items {
+                if rdcx_bk_caches_docker_state(item) {
+                    return true
+                }
+            }
+            false
+        }
+        .Map(pairs) => {
+            for pair in pairs {
+                if pair.key == "paths" && rdcx_bk_caches_docker_state(pair.value) {
+                    return true
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+fn rdcx_bk_flatten_things(value: YamlValue) -> Vec<YamlValue> {
+    let out: Vec<YamlValue> = Vec.new()
+    match value {
+        .Seq(items) => {
+            for item in items {
+                match item {
+                    .Map(_) => {
+                        out.push(YamlValue.dupe(item))
+                        match item.get("group") {
+                            .Some(_) => match item.get("steps") {
+                                .Some(inner) => {
+                                    for nested in rdcx_bk_flatten_things(inner) {
+                                        out.push(nested.clone())
+                                    }
+                                }
+                                .None => {}
+                            },
+                            .None => {}
+                        }
+                    }
+                    _ => out.push(.Null)
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn rdcx_scan_text(scan: RepositoryScanContext, rel: str) -> str {
+    scan.cached_text(rel) ?? ""
+}
+
+fn rdcx_bk_parse_pipeline_root(text: str) -> Option<YamlValue> {
+    if text.len() == 0 {
+        return .None
+    }
+    let doc = YamlDoc.parse(text) ?? { return .None }
+    let .Some(root) = doc.root() else { return .None }
+    .Some(doc.value(root))
+}
+
+fn rdcx_bk_merge_env(env: Map<str, YamlValue>, value: Option<YamlValue>) -> Map<str, YamlValue> {
+    let out: Map<str, YamlValue> = Map.new()
+    env.for_each { k, v =>
+        let _ = out.insert(k.clone(), YamlValue.dupe(v))
+    }
+    match value {
+        .Some(.Map(pairs)) => {
+            for pair in pairs {
+                let _ = out.insert(pair.key.clone(), YamlValue.dupe(pair.value))
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn rdcx_bk_env_is_zero(env: Map<str, YamlValue>, key: str) -> bool {
+    if !env.contains(key.clone()) {
+        return false
+    }
+    let value = env.get(key.clone()) ?? YamlValue.Null
+    match value {
+        .Str(s) => s == "0",
+        .Int(i) => i == 0,
+        _ => false
+    }
+}
+
+fn rdcx_bk_env_is_default(env: Map<str, YamlValue>, key: str) -> bool {
+    if !env.contains(key.clone()) {
+        return false
+    }
+    let value = env.get(key.clone()) ?? YamlValue.Null
+    match value {
+        .Str(s) => s == "default",
+        _ => false
+    }
+}
+
 fn rdcx_collect_persistent_buildkite_targets(scan: RepositoryScanContext) -> Vec<DcxTarget> {
     let out: Vec<DcxTarget> = Vec.new()
     for pipeline in scan.buildkite_docs.clone() {
+        let text = rdcx_scan_text(scan, pipeline.relative_path)
+        let pipeline_env: Option<YamlValue> = .None
+        let pipeline_cache: Option<YamlValue> = .None
+        let raw_steps: Vec<YamlValue> = Vec.new()
+        let root_opt = rdcx_bk_parse_pipeline_root(text)
+        match root_opt {
+            .Some(root_value) => {
+                match root_value.get("env") {
+                    .Some(v) => {
+                        pipeline_env = .Some(v)
+                    }
+                    .None => {}
+                }
+                match root_value.get("cache") {
+                    .Some(v) => {
+                        pipeline_cache = .Some(v)
+                    }
+                    .None => {}
+                }
+                match root_value.get("steps") {
+                    .Some(v) => {
+                        for item in rdcx_bk_flatten_things(v) {
+                            raw_steps.push(item.clone())
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
         let index: u64 = 0
         for step in pipeline.steps.clone() {
             let step_index = index
@@ -849,6 +983,40 @@ fn rdcx_collect_persistent_buildkite_targets(scan: RepositoryScanContext) -> Vec
             if mut_run.len() == 0 || rdcx_commands_blocked(mut_run) {
                 continue
             }
+            let raw_step: Option<YamlValue> = if step_index < raw_steps.len() {
+                .Some(raw_steps[step_index].clone())
+            } else {
+                .None
+            }
+            let base_env = rdcx_bk_merge_env(Map.new(), pipeline_env)
+            let step_cache: Option<YamlValue> = pipeline_cache.clone()
+            let env = match raw_step.clone() {
+                .Some(raw) => {
+                    let cache_opt = raw.get("cache")
+                    match cache_opt {
+                        .Some(v) => {
+                            step_cache = .Some(v)
+                        }
+                        .None => {}
+                    }
+                    rdcx_bk_merge_env(base_env, raw.get("env"))
+                }
+                .None => base_env
+            }
+            let mut_has_docker_plugin = false
+            for plugin in step.plugins.clone() {
+                if plugin.base_name == "docker" || plugin.base_name == "docker-compose" {
+                    mut_has_docker_plugin = true
+                }
+            }
+            let cache_value: YamlValue = step_cache ?? YamlValue.Null
+            let local_state = rdcx_bk_caches_docker_state(cache_value)
+                && !mut_has_docker_plugin
+                && !env.contains("DOCKER_HOST")
+                && !env.contains("DOCKER_CONTEXT")
+                && !rdcx_bk_env_is_zero(env, "DOCKER_BUILDKIT")
+            let overrides_host = rdcx_declares_builder_override(mut_run)
+            let builder_default = rdcx_bk_env_is_default(env, "BUILDX_BUILDER")
             let job_id = if step.key.len() > 0 {
                 step.key.clone()
             } else {
@@ -858,6 +1026,11 @@ fn rdcx_collect_persistent_buildkite_targets(scan: RepositoryScanContext) -> Vec
                 let .Some(build) = rdcx_parse_build_command(inv) else { continue }
                 let persistence: Option<str> = if build.depot {
                     .Some("depot")
+                } else if local_state && !overrides_host
+                    && (build.builder == .Some("default")
+                        || (build.builder.is_none() && builder_default))
+                {
+                    .Some("buildkite-docker-state")
                 } else {
                     .None
                 }
@@ -1189,7 +1362,7 @@ fn rdcx_dedupe_targets(targets: Vec<DcxTarget>) -> Vec<DcxTarget> {
             if out[index].cache_mount_persistence.is_none()
                 && target.cache_mount_persistence.is_some()
             {
-                out[index].cache_mount_persistence = target.cache_mount_persistence.clone()
+                out[index] = target.clone()
             }
         } else {
             keys.push(key)
@@ -1411,86 +1584,6 @@ fn rdcx_noisy_root_names(include_ci_metadata: bool) -> Vec<str> {
     out
 }
 
-fn rdcx_strip_comments(source: str) -> str {
-    let no_block = ""
-    let i: u64 = 0
-    while i < source.len() {
-        if i + 1 < source.len() && source.byte(i) == 47 && source.byte(i + 1) == 42 {
-            let rel = source[i + 2..].find("*/") ?? source.len()
-            let stop = if i + 2 + rel >= source.len() { source.len() } else { i + 2 + rel + 2 }
-            i = stop
-            continue
-        }
-        push_char_at(mut no_block, source, i)
-        i += 1
-    }
-    let out = ""
-    for raw in no_block.split("\n") {
-        let trimmed = rdcx_trim_start(raw)
-        if trimmed.starts_with("//") {
-            continue
-        }
-        out.push(raw)
-        out.push("\n")
-    }
-    out
-}
-
-fn rdcx_cargo_build_reads_history(scan: RepositoryScanContext, context: str) -> bool {
-    let manifest_rel = rdcx_join(context, "Cargo.toml")
-    let manifest_opt = scan.cached_text(manifest_rel)
-    let .Some(manifest) = manifest_opt else { return false }
-    let mut_in_package = false
-    let mut_build_false = false
-    let mut_build_name = ""
-    for raw in manifest.split("\n") {
-        let line = raw.trim().clone()
-        if line.starts_with("[") {
-            mut_in_package = line == "[package]"
-            continue
-        }
-        if !mut_in_package {
-            continue
-        }
-        if line.starts_with("build") {
-            let rest = line[5..].trim().clone()
-            let no_space = if rest.starts_with("=") { rest[1..].trim().clone() } else { rest.clone() }
-            if no_space.starts_with("false") {
-                mut_build_false = true
-            } else if no_space.starts_with("\"") || no_space.starts_with("'") {
-                let q = no_space.byte(0)
-                let end: u64 = 1
-                while end < no_space.len() && no_space.byte(end) != q {
-                    end += 1
-                }
-                if end < no_space.len() {
-                    mut_build_name = no_space[1..end].clone()
-                }
-            }
-        }
-    }
-    if mut_build_false {
-        return false
-    }
-    let build_rel = if mut_build_name.len() > 0 {
-        mut_build_name.clone()
-    } else {
-        "build.rs"
-    }
-    if build_rel.contains("..") || build_rel.starts_with("/") {
-        return false
-    }
-    let build_path = rdcx_join(context, build_rel)
-    let source_opt = scan.cached_text(build_path)
-    let .Some(source) = source_opt else { return false }
-    let cleaned = rdcx_strip_comments(source)
-    let lower = ascii_lower(cleaned)
-    if lower.contains("\"git\"") && (lower.contains("\"describe\"") || lower.contains("\"log\"") || lower.contains("\"rev-list\"")) {
-        return true
-    }
-    false
-}
-
 fn rdcx_line_looks_wide_copy(line: str) -> bool {
     let lower = ascii_lower(line.trim().clone())
     let mut_rest = lower.clone()
@@ -1666,8 +1759,8 @@ pub fn collect_dockerignore_diagnostics(context: RuleContext, workflows: Vec<Wor
         } else {
             .None
         }
-        let representative = if target.context == "." || target.context.len() == 0 {
-            rdcx_basename(scan.repo_root)
+        let representative = if target.context.len() == 0 || target.context == "." {
+            rd_repo_root_basename(scan)
         } else {
             target.context
         }
@@ -1702,7 +1795,7 @@ pub fn collect_dockerignore_diagnostics(context: RuleContext, workflows: Vec<Wor
                             let has_copy_dot = lower.contains("copy . .")
                             if has_cargo && has_copy_dot {
                                 let context_rel = if target.context.len() == 0 { "." } else { target.context }
-                                mut_git_required = rdcx_cargo_build_reads_history(scan, context_rel)
+                                mut_git_required = cargo_build_script_reads_history_cached(scan, context_rel)
                             }
                         }
                         .None => {}
@@ -1870,6 +1963,352 @@ pub fn collect_dockerfile_copy_order_diagnostics(context: RuleContext, workflows
         diagnostic.location.line = mut_broad_line
         diagnostic.location.column = 1
         findings.push(diagnostic)
+    }
+    for link_finding in collect_dockerfile_copy_link_diagnostics(context, workflows) {
+        findings.push(link_finding.clone())
+    }
+    findings
+}
+
+struct RdcxCopyInstruction {
+    sources: Vec<str>
+    destination: str
+    linked: bool
+}
+
+fn rdcx_copy_path_token(token: str) -> str {
+    let trimmed = token.trim().clone()
+    let mut_unquoted = if trimmed.len() >= 2
+        && ((trimmed.starts_with("'") && trimmed.ends_with("'"))
+            || (trimmed.starts_with("\"") && trimmed.ends_with("\"")))
+    {
+        trimmed[1..trimmed.len() - 1].clone()
+    } else {
+        trimmed
+    }
+    mut_unquoted = mut_unquoted.replace("\\", "/")
+    mut_unquoted
+}
+
+fn rdcx_parse_copy_instruction(instr: RdrtInstr) -> Option<RdcxCopyInstruction> {
+    if instr.keyword != "copy" {
+        return .None
+    }
+    let linked = {
+        let mut_found = false
+        for flag in instr.flags.clone() {
+            if flag.0 == "link" && ascii_lower(flag.1) != "false" {
+                mut_found = true
+            }
+        }
+        mut_found
+    }
+    let tokens: Vec<str> = Vec.new()
+    if instr.json_strings.len() > 0 {
+        for value in instr.json_strings.clone() {
+            tokens.push(rdcx_copy_path_token(value))
+        }
+    } else if instr.args.trim().starts_with("[") {
+        match rdrt_parse_json_string_array(instr.args.trim().clone()) {
+            .Some(values) => {
+                for value in values {
+                    tokens.push(rdcx_copy_path_token(value))
+                }
+            }
+            .None => return .None
+        }
+    } else {
+        for token in rdcx_tokenize_copy_args(instr.args.trim().clone()) {
+            tokens.push(rdcx_copy_path_token(token))
+        }
+    }
+    if tokens.len() < 2 {
+        return .None
+    }
+    let destination = tokens[tokens.len() - 1].clone()
+    let sources: Vec<str> = Vec.new()
+    let mut_i: u64 = 0
+    while mut_i + 1 < tokens.len() {
+        sources.push(tokens[mut_i].clone())
+        mut_i += 1
+    }
+    .Some(RdcxCopyInstruction {
+        sources,
+        destination,
+        linked,
+    })
+}
+
+fn rdcx_copy_normalized_source(source: str) -> str {
+    let normalized = rdcx_copy_path_token(source)
+    if normalized.starts_with("./") {
+        normalized[2..].clone()
+    } else {
+        normalized
+    }
+}
+
+fn rdcx_copy_source_broad(source: str) -> bool {
+    let normalized = rdcx_copy_normalized_source(source)
+    if normalized == "." || normalized == "./" || normalized.len() == 0 {
+        return true
+    }
+    let lower = ascii_lower(normalized)
+    if lower.starts_with("src/") || lower == "src" || lower.starts_with("app/") || lower == "app"
+        || lower.starts_with("lib/") || lower == "lib" || lower.starts_with("pkg/") || lower == "pkg"
+        || lower == "package*.json"
+    {
+        return true
+    }
+    false
+}
+
+fn rdcx_copy_source_allowed_artifact(source: str) -> bool {
+    let normalized = ascii_lower(rdcx_copy_normalized_source(source))
+    normalized.starts_with("dist/") || normalized == "dist"
+        || normalized.starts_with("build/") || normalized == "build"
+        || normalized.starts_with("public/") || normalized == "public"
+}
+
+fn rdcx_copy_source_small_manifest(source: str) -> bool {
+    let normalized = rdcx_copy_normalized_source(source)
+    if rdcx_copy_source_broad(source) || rdcx_copy_source_allowed_artifact(source) {
+        return false
+    }
+    if !normalized.contains("/") && !normalized.contains("\\") {
+        return true
+    }
+    let lower = ascii_lower(normalized)
+    let slash = lower.rfind("/") ?? lower.len()
+    let base = if slash < lower.len() { lower[slash + 1..].clone() } else { lower.clone() }
+    for name in ["go.mod", "go.sum", "package.json", "package-lock.json", "pnpm-lock.yaml",
+        "yarn.lock", "bun.lock", "uv.lock", "Cargo.toml", "Cargo.lock", "pom.xml", "Gemfile",
+        "Gemfile.lock"] {
+        if base == name {
+            return true
+        }
+    }
+    false
+}
+
+fn rdcx_contains_word_at(text: str, pos: u64, word: str) -> bool {
+    if pos + word.len() > text.len() {
+        return false
+    }
+    if text[pos..pos + word.len()] != word {
+        return false
+    }
+    let before_ok = pos == 0 || {
+        let b = text.byte(pos - 1)
+        !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+    }
+    let after = pos + word.len()
+    let after_ok = after >= text.len() || {
+        let b = text.byte(after)
+        !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+    }
+    before_ok && after_ok
+}
+
+fn rdcx_copy_later_mutated(instr: RdrtInstr, destination: str) -> bool {
+    if instr.keyword != "run" {
+        return false
+    }
+    let raw = instr.text.clone()
+    let lower_raw = ascii_lower(raw)
+    let target_trim = destination.trim().clone()
+    let mut_target = if target_trim.len() >= 2
+        && ((target_trim.starts_with("'") && target_trim.ends_with("'"))
+            || (target_trim.starts_with("\"") && target_trim.ends_with("\"")))
+    {
+        target_trim[1..target_trim.len() - 1].clone()
+    } else {
+        target_trim
+    }
+    mut_target = mut_target.replace("\\", "/")
+    while mut_target.len() > 1 && mut_target.ends_with("/") {
+        mut_target = mut_target[..mut_target.len() - 1].clone()
+    }
+    if mut_target.len() == 0 {
+        mut_target = "/"
+    }
+    let lower_target = ascii_lower(mut_target)
+    let mut_verb_pos: i64 = -1
+    for verb in ["chmod", "chown", "rm", "mv", "cp", "touch", "find", "sed"] {
+        let mut_pos: u64 = 0
+        while mut_pos < lower_raw.len() {
+            let rel = lower_raw[mut_pos..].find(verb) ?? lower_raw.len()
+            if rel >= lower_raw.len() {
+                break
+            }
+            let pos = mut_pos + rel
+            if rdcx_contains_word_at(lower_raw, pos, verb) {
+                mut_verb_pos = pos.to_i64()
+                break
+            }
+            mut_pos = pos + verb.len()
+        }
+        if mut_verb_pos >= 0 {
+            break
+        }
+    }
+    if mut_verb_pos < 0 {
+        return false
+    }
+    let mut_pos: u64 = 0
+    while mut_pos < lower_raw.len() {
+        let rel = lower_raw[mut_pos..].find(lower_target) ?? lower_raw.len()
+        if rel >= lower_raw.len() {
+            break
+        }
+        let pos = mut_pos + rel
+        let before_ok = pos == 0 || {
+            let b = lower_raw.byte(pos - 1)
+            b == 32 || b == 9 || b == 10 || b == 13
+        }
+        let after = pos + lower_target.len()
+        let after_ok = after >= lower_raw.len() || {
+            let b = lower_raw.byte(after)
+            b == 32 || b == 9 || b == 10 || b == 13 || b == 47
+        }
+        if before_ok && after_ok && pos.to_i64() >= mut_verb_pos {
+            return true
+        }
+        mut_pos = pos + lower_target.len()
+    }
+    false
+}
+
+pub fn collect_dockerfile_copy_link_diagnostics(context: RuleContext, workflows: Vec<WorkflowDocument>) -> Vec<Diagnostic> {
+    let findings: Vec<Diagnostic> = Vec.new()
+    let .Some(scan) = context.scan_context else { return findings }
+    let targets = rdcx_targets_for_context(context, workflows)
+    let seen: Vec<str> = Vec.new()
+    for target in targets {
+        let dockerfile = target.dockerfile.clone()
+        if seen.contains(dockerfile.clone()) {
+            continue
+        }
+        seen.push(dockerfile.clone())
+        let text_opt = scan.cached_text(dockerfile)
+        let .Some(text) = text_opt else { continue }
+        let instructions = rdrt_parse_instructions(text)
+        let from_indexes: Vec<u64> = Vec.new()
+        let mut_final_from: u64 = 0
+        let mut_i: u64 = 0
+        while mut_i < instructions.len() {
+            if instructions[mut_i].keyword == "from" {
+                from_indexes.push(mut_i)
+                mut_final_from = mut_i
+            }
+            mut_i += 1
+        }
+        mut_i = 0
+        while mut_i < instructions.len() {
+            let instr = instructions[mut_i].clone()
+            let copy_opt = rdcx_parse_copy_instruction(instr)
+            let .Some(copy) = copy_opt else {
+                mut_i += 1
+                continue
+            }
+            if !copy.linked {
+                mut_i += 1
+                continue
+            }
+            let mut_stage_start: Option<u64> = .None
+            for from_idx in from_indexes.clone() {
+                if from_idx <= mut_i {
+                    mut_stage_start = .Some(from_idx)
+                }
+            }
+            let in_final_stage = match mut_stage_start {
+                .Some(idx) => idx == mut_final_from,
+                .None => false
+            }
+            let mut_all_allowed = copy.sources.len() > 0
+            for source in copy.sources.clone() {
+                if !rdcx_copy_source_allowed_artifact(source) {
+                    mut_all_allowed = false
+                }
+            }
+            let mut_later_mutated = false
+            let mut_j = mut_i + 1
+            while mut_j < instructions.len() {
+                if rdcx_copy_later_mutated(instructions[mut_j].clone(), copy.destination) {
+                    mut_later_mutated = true
+                    break
+                }
+                mut_j += 1
+            }
+            let reasons: Vec<str> = Vec.new()
+            if !in_final_stage {
+                reasons.push("it is used before the final Docker stage")
+            }
+            let mut_has_broad = false
+            for source in copy.sources.clone() {
+                if rdcx_copy_source_broad(source) {
+                    mut_has_broad = true
+                }
+            }
+            if mut_has_broad {
+                reasons.push("it copies broad or frequently-changing source paths")
+            }
+            let mut_all_small = copy.sources.len() > 0
+            for source in copy.sources.clone() {
+                if !rdcx_copy_source_small_manifest(source) {
+                    mut_all_small = false
+                }
+            }
+            if mut_all_small {
+                reasons.push("it only copies small manifest-style files")
+            }
+            if mut_later_mutated {
+                reasons.push("a later RUN instruction modifies the copied destination")
+            }
+            if in_final_stage && !mut_all_allowed {
+                reasons.push("it is not limited to final-stage build artifacts such as dist/, build/, or public/")
+            }
+            if reasons.len() == 0 {
+                mut_i += 1
+                continue
+            }
+            let joined_reasons = ""
+            let ri: u64 = 0
+            while ri < reasons.len() {
+                if ri > 0 {
+                    joined_reasons.push(" and ")
+                }
+                joined_reasons.push(reasons[ri].clone())
+                ri += 1
+            }
+            let why = "`COPY --link` pays extra build graph and layer-linking overhead. It is only likely to help when a relatively large, stable artifact copy can be reused independently, usually in the final image stage."
+            let suggestion = "Remove --link from this COPY, or keep it only for final-stage copies of stable generated artifacts such as dist/, build/, or public/."
+            let measurement = "Compare Docker build wall-clock time and cache-hit behavior before and after removing --link from cache-hostile COPY instructions."
+            let ai = "Review ${dockerfile} and remove `--link` from cache-hostile Dockerfile COPY instructions. Keep it only for final-stage artifact copies such as `COPY --link dist/ ...` when that artifact is large and stable enough to reuse.".clone()
+            let meta = RuleMeta.new(
+                "dockerfile-copy-link-without-cache-benefit",
+                .Error,
+                .Medium,
+                "docs/rules/dockerfile-copy-link-without-cache-benefit.md",
+            )
+            let diagnostic = rd_build_diagnostic(
+                context,
+                meta,
+                dockerfile,
+                "Dockerfile ${dockerfile} uses `COPY --link` where cache reuse is unlikely because ${joined_reasons}.".clone(),
+                why,
+                suggestion,
+                measurement,
+                ai,
+                90,
+                .None,
+                .None,
+            )
+            diagnostic.location.line = instr.start_line
+            diagnostic.location.column = 1
+            findings.push(diagnostic)
+            mut_i += 1
+        }
     }
     findings
 }

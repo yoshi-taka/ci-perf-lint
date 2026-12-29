@@ -41,3 +41,51 @@ test "worker tuning accepts explicit flags, custom runners and tuned configs" {
     pctx.scan_context = .Some(scan)
     assert check_missing_test_worker_tuning_for_standard_runner(playwright, pctx).len() == 0
 }
+
+test "commented test worker config does not suppress worker tuning advice" {
+    let cases = [
+        ("jest", "jest.config.js", "export default { // maxWorkers: 2 };\n", "npx jest"),
+        ("jest", "jest.config.js", "export default { /* maxWorkers: 2 */ };\n", "npx jest"),
+        ("vitest", "vitest.config.ts", "export default { /* poolOptions: {} */ };\n", "npx vitest run"),
+        ("playwright", "playwright.config.ts", "// workers: 2\n", "npx playwright test"),
+        ("pytest", "pytest.ini", "# addopts = -n auto\n", "pytest"),
+        ("pytest", "pyproject.toml", "# addopts = \"-n auto\"\n", "pytest")
+    ]
+    for (tool, file, text, command) in cases {
+        let ctx = RuleContext.new()
+        ctx.frameworks.test_worker_tuning_configured.insert(tool.clone(), file.clone().split("|"))
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.text_cache.insert(file.clone(), text.clone())
+        let _ = scan.known_paths.insert(file.clone())
+        ctx.scan_context = .Some(scan)
+        let findings = check_missing_test_worker_tuning_for_standard_runner(
+            mtw_test_wf(command.clone(), "ubuntu-latest")?,
+            ctx,
+        )
+        assert findings.len() == 1
+    }
+}
+
+test "active test worker config still suppresses worker tuning advice" {
+    let ctx = RuleContext.new()
+    ctx.frameworks.test_worker_tuning_configured.insert("jest", "jest.config.js".split("|"))
+    let scan = RepositoryScanContext.new(".")
+    let _ = scan.text_cache.insert("jest.config.js", "export default { maxWorkers: 2 };\n")
+    let _ = scan.known_paths.insert("jest.config.js")
+    ctx.scan_context = .Some(scan)
+    assert check_missing_test_worker_tuning_for_standard_runner(
+        mtw_test_wf("npx jest", "ubuntu-latest")?,
+        ctx,
+    ).len() == 0
+
+    let pctx = RuleContext.new()
+    pctx.frameworks.test_worker_tuning_configured.insert("pytest", "pytest.ini".split("|"))
+    let pscan = RepositoryScanContext.new(".")
+    let _ = pscan.text_cache.insert("pytest.ini", "[pytest]\naddopts = -n auto\n")
+    let _ = pscan.known_paths.insert("pytest.ini")
+    pctx.scan_context = .Some(pscan)
+    assert check_missing_test_worker_tuning_for_standard_runner(
+        mtw_test_wf("pytest", "ubuntu-latest")?,
+        pctx,
+    ).len() == 0
+}

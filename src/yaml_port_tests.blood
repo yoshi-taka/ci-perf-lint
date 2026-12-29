@@ -1,0 +1,311 @@
+namespace actions_performance_lint
+
+fn yp_err(text: str, merge: bool) -> Option<yaml.Error> {
+    try {
+        let _ = YamlDoc.parse_ci(text, merge)?
+        .None
+    } catch {
+        e => .Some(e)
+    }
+}
+
+test "yaml port: GHA rejects merges but accepts aliases and quoted << keys" {
+    let alias = YamlDoc.parse_ci("a: &a {x: 1}\nout: *a\n", false)?
+    let root = alias.root() ?? { assert false; return }
+    let out = alias.get(root, "out") ?? { assert false; return }
+    assert alias.kind(out) == .Map
+
+    match yp_err("a: &a {x: 1}\nout: {<<: *a}\n", false) {
+        .Some(e) => {
+            assert e.kind == .BadReference
+            assert e.msg.contains("merge keys are not supported")
+            assert e.line == 2u64 && e.col == 7u64
+        }
+        .None => assert false
+    }
+
+    let wf_err = try parse_workflow(
+        ".github/workflows/ci.yml",
+        "",
+        "on: push\njobs:\n  b: &base {runs-on: ubuntu-latest, steps: [{run: npm install}]}\n  copy: {<<: *base}\n",
+    )
+    match wf_err {
+        .Err(e) => {
+            assert e.message.contains("merge keys are not supported")
+            assert e.message.contains("at line 4, column 10")
+            assert !e.message.contains("^^^^")
+        }
+        .Ok(_) => assert false
+    }
+
+    let quoted = YamlDoc.parse_ci("a: &a {x: 1}\nout: {\"<<\": literal}\n", false)?
+    let qr = quoted.root() ?? { assert false; return }
+    let qo = quoted.get(qr, "out") ?? { assert false; return }
+    assert quoted.get(qo, "<<") is .Some(_)
+    assert quoted.get(qo, "x") is .None
+}
+
+test "yaml port: quoted merges stay ordinary and sort out duplicate rules" {
+    let d = YamlDoc.parse_ci("out: {\"<<\": literal}\n", true)?
+    let root = d.root() ?? { assert false; return }
+    let out = d.get(root, "out") ?? { assert false; return }
+    assert d.get(out, "<<") is .Some(_)
+    assert (d.value(root).get("out") ?? .Null).get("<<") is .Some(_)
+
+    let both = YamlDoc.parse_ci("a: &a {x: 1}\nout: {<<: *a, \"<<\": literal}\n", true)?
+    let br = both.root() ?? { assert false; return }
+    let bo = both.get(br, "out") ?? { assert false; return }
+    assert both.get(bo, "x") is .Some(_)
+    assert both.get(bo, "<<") is .Some(_)
+
+    match yp_err("out: {\"<<\": one, \"<<\": two}\n", true) {
+        .Some(e) => assert e.kind == .DuplicateKey
+        .None => assert false
+    }
+    match yp_err("a: &a {x: 1}\nout: {<<: *a, \"<<\": literal}\n", false) {
+        .Some(e) => {
+            assert e.kind == .DuplicateKey
+            assert e.line == 2u64 && e.col == 15u64
+        }
+        .None => assert false
+    }
+    match yp_err("a: &a {x: 1}\nout: {<<: *a, !!str <<: one, !!str <<: two}\n", true) {
+        .Some(e) => assert e.kind == .DuplicateKey
+        .None => assert false
+    }
+}
+
+test "yaml port: repeated merge keys inherit from all sources and preserve order" {
+    let src = "a: &a {x: 1, shared: a}\nb: &b {y: 2, shared: b}\nout:\n  x: explicit\n  <<: *a\n  <<: *b\n"
+    let d = YamlDoc.parse_ci(src, true)?
+    let root = d.root() ?? { assert false; return }
+    let out = d.get(root, "out") ?? { assert false; return }
+    assert d.scalar_text(d.get(out, "x") ?? { assert false; return }) == .Some("explicit")
+    assert d.scalar_text(d.get(out, "shared") ?? { assert false; return }) == .Some("a")
+    assert d.scalar_text(d.get(out, "y") ?? { assert false; return }) == .Some("2")
+    assert d.len(out) == 3u64
+    assert d.pair_key(out, 0) is .Some(_)
+    let v = d.value(out)
+    assert v.get("shared") is .Some(.Str("a"))
+    assert v.get("y") is .Some(.Int(2))
+
+    let later = YamlDoc.parse_ci(
+        "a: &a {x: 1}\nb: &b {y: 2}\nout: {<<: [*a, *b]}\n",
+        true,
+    )?
+    let lr = later.root() ?? { assert false; return }
+    let lo = later.get(lr, "out") ?? { assert false; return }
+    assert later.get(lo, "x") is .Some(_) && later.get(lo, "y") is .Some(_)
+
+    let cc = parse_circleci(
+        "/repo/.circleci/config.yml",
+        "/repo",
+        "version: 2.1\nbase: &base\n  docker: [{image: circleci/node:14.17.5}]\nresources: &resources {resource_class: small}\njobs:\n  test:\n    <<: *base\n    <<: *resources\n    steps:\n      - run: npm test\nworkflows: {ci: {jobs: [test]}}\n",
+    )?
+    assert cc.jobs.len() == 1
+    assert cc.jobs[0].docker_images.len() == 1
+    assert cc.jobs[0].resource_class == "small"
+
+    let bk = parse_buildkite_pipeline(
+        "/repo/.buildkite/pipeline.yml",
+        "/repo",
+        "base: &base {command: npm test}\nresources: &resources {agents: {queue: default}}\nsteps:\n  - label: inherited\n    <<: *base\n    <<: *resources\n",
+    )?
+    assert bk.steps.len() == 1
+    assert bk.steps[0].command == "npm test"
+}
+
+test "yaml port: alias validation rejects missing forward and cyclic references" {
+    match yp_err("on: push\njobs: {b: *missing}\n", false) {
+        .Some(e) => {
+            assert e.kind == .BadReference
+            assert e.msg == "Unresolved alias (anchor must precede alias): missing"
+            assert e.line == 2u64 && e.col == 11u64
+        }
+        .None => assert false
+    }
+    match yp_err("out: *later\nlater: &later [x]\n", false) {
+        .Some(e) => assert e.msg.contains("Unresolved alias")
+        .None => assert false
+    }
+    match yp_err("out: &self [*self]\n", false) {
+        .Some(e) => assert e.msg.contains("Cyclic YAML alias or merge")
+        .None => assert false
+    }
+    match yp_err("out: &self {<<: *self}\n", true) {
+        .Some(e) => assert e.msg.contains("Cyclic YAML alias or merge")
+        .None => assert false
+    }
+    match yp_err("out: {<<: 1}\n", true) {
+        .Some(e) => {
+            assert e.msg.contains("Merge sources must be maps")
+            assert e.line == 1u64 && e.col == 11u64
+        }
+        .None => assert false
+    }
+
+    let alias_key = YamlDoc.parse_ci(
+        "key: &key <<\nbase: &base {x: 1}\nout: {*key : *base}\n",
+        true,
+    )?
+    let ar = alias_key.root() ?? { assert false; return }
+    let ao = alias_key.get(ar, "out") ?? { assert false; return }
+    let literal = alias_key.get(ao, "<<") ?? { assert false; return }
+    assert alias_key.get(literal, "x") is .Some(_)
+}
+
+test "yaml port: typed duplicate keys follow resolved values and merge reclassification" {
+    match yp_err("jobs: {b: {1: one, 1.0: two}}\n", false) {
+        .Some(e) => assert e.kind == .DuplicateKey && e.col == 20u64
+        .None => assert false
+    }
+    let _ = YamlDoc.parse_ci("jobs: {b: {true: one, \"true\": two}}\n", false)?
+    let _ = YamlDoc.parse_ci("a: {1: one, \"1\": two}\n", false)?
+    assert yp_err("a: {1: one, 0x1: two}\n", false) is .Some(_)
+    assert yp_err("a: {true: one, True: two}\n", false) is .Some(_)
+    assert yp_err("a: {.nan: one, .nan: two}\n", false) is .Some(_)
+    assert yp_err("a: {.nan: one, .NaN: two}\n", false) is .None
+    assert yp_err("a: {!!str 1: one, 1: two}\n", false) is .Some(_)
+    assert yp_err("a: &a {x: 1}\nout: {<<: *a, 1: one, 1.0: two}\n", true) is .Some(_)
+    assert yp_err("a: &a {x: 1}\nout: {<<: *a, .nan: one, .nan: two}\n", true) is .Some(_)
+    let _ = YamlDoc.parse_ci(
+        "a: &a {x: 1}\nout: {<<: *a, !!str .nan: one, .nan: two}\n",
+        true,
+    )?
+    assert yp_err("a: {.nan: one, .nan: two}\n", true) is .Some(_)
+    assert yp_err("%YAML 1.1\n---\na: {on: one, true: two}\n", false) is .Some(_)
+    let _ = YamlDoc.parse_ci("%YAML 1.1\n---\na: {\"on\": one, true: two}\n", false)?
+
+    match try YamlDoc.parse("a: {1: one, 1.0: two}\n") {
+        .Err(e) => assert e.kind == .DuplicateKey,
+        .Ok(_) => assert false
+    }
+    match try YamlDoc.parse_strict("a: {1: one, 1.0: two}\n") {
+        .Err(e) => assert e.kind == .DuplicateKey,
+        .Ok(_) => assert false
+    }
+    match try YamlDoc.parse("a: {true: one, \"true\": two}\n") {
+        .Ok(_) => {}
+        .Err(_) => assert false
+    }
+}
+
+test "yaml port: generic parse accepts repeated merge keys in CircleCI discovery" {
+    let circle = YamlDoc.parse(
+        "version: 2.1\nsetup: true\norbs: {resume: circleci/continuation@1.1.0}\ndefaults: &defaults {context: release}\nfilters: &filters {filters: {branches: {only: main}}}\njobs:\n  setup:\n    docker: [{image: cimg/base:stable}]\n    steps:\n      - resume/continue: {configuration_path: .circleci/continued.yml}\nworkflows:\n  setup:\n    jobs:\n      - setup:\n          <<: *defaults\n          <<: *filters\n",
+    )?
+    let root = circle.root() ?? { assert false; return }
+    let workflows = circle.get(root, "workflows") ?? { assert false; return }
+    let workflow = circle.get(workflows, "setup") ?? { assert false; return }
+    let jobs = circle.get(workflow, "jobs") ?? { assert false; return }
+    let item = circle.at(jobs, 0) ?? { assert false; return }
+    let setup = circle.get(item, "setup") ?? { assert false; return }
+    let context = circle.get(setup, "context") ?? { assert false; return }
+    assert circle.scalar_text(context) == .Some("release")
+    let filters = circle.get(setup, "filters") ?? { assert false; return }
+    let branches = circle.get(filters, "branches") ?? { assert false; return }
+    let only = circle.get(branches, "only") ?? { assert false; return }
+    assert circle.scalar_text(only) == .Some("main")
+}
+
+test "yaml port: generic parse resolves inherited CI configs for discovery" {
+    let circle = YamlDoc.parse(
+        "version: 2.1\nsetup: true\norbs: {resume: circleci/continuation@1.1.0}\ncommon: &base\n  steps:\n    - resume/continue: {configuration_path: .circleci/continued.yml}\njobs:\n  setup:\n    <<: *base\nworkflows: {ci: {jobs: [setup]}}\n",
+    )?
+    let cr = circle.root() ?? { assert false; return }
+    let jobs = circle.get(cr, "jobs") ?? { assert false; return }
+    let setup = circle.get(jobs, "setup") ?? { assert false; return }
+    let steps = circle.get(setup, "steps") ?? { assert false; return }
+    let step = circle.at(steps, 0) ?? { assert false; return }
+    let resume = circle.get(step, "resume/continue") ?? { assert false; return }
+    let path = circle.get(resume, "configuration_path") ?? { assert false; return }
+    assert circle.scalar_text(path) == .Some(".circleci/continued.yml")
+
+    let gitlab = YamlDoc.parse(
+        ".paths: &paths {include: ci/continued.yml}\n<<: *paths\n",
+    )?
+    let gr = gitlab.root() ?? { assert false; return }
+    let include = gitlab.get(gr, "include") ?? { assert false; return }
+    assert gitlab.scalar_text(include) == .Some("ci/continued.yml")
+
+    let buildkite = YamlDoc.parse(
+        "common: &base\n  steps:\n    - label: inherited\n      command: docker build --no-cache .\n<<: *base\n",
+    )?
+    let br = buildkite.root() ?? { assert false; return }
+    let bk_steps = buildkite.get(br, "steps") ?? { assert false; return }
+    assert buildkite.kind(bk_steps) == .Seq && buildkite.len(bk_steps) == 1u64
+    let bk_item = buildkite.at(bk_steps, 0) ?? { assert false; return }
+    let command = buildkite.get(bk_item, "command") ?? { assert false; return }
+    assert buildkite.scalar_text(command) == .Some("docker build --no-cache .")
+}
+
+test "yaml port: syntax error messages and positions match CI parser contract" {
+    match yp_err("steps:\n  - wait\n    parallelism: 4", true) {
+        .Some(e) => {
+            assert e.kind == .Syntax
+            assert e.line == 2u64 && e.col == 5u64
+            assert e.msg == "Implicit keys need to be on a single line"
+        }
+        .None => assert false
+    }
+    match yp_err(
+        "name: docker\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \"Docker Build: passed\"\n",
+        false,
+    ) {
+        .Some(e) => {
+            assert e.kind == .Syntax
+            assert e.line == 7u64 && e.col == 14u64
+            assert e.msg == "Nested mappings are not allowed in compact mappings"
+        }
+        .None => assert false
+    }
+    match yp_err(
+        "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n    env:\n      PDM_USE_UV: false\n      - run: pdm install\n",
+        false,
+    ) {
+        .Some(e) => {
+            assert e.kind == .Syntax
+            assert e.line == 10u64 && e.col == 7u64
+            assert e.msg == "Unexpected seq-item-ind at node end"
+        }
+        .None => assert false
+    }
+}
+
+test "yaml port: utf16 columns after astral characters and CRLF" {
+    let src = "jobs:\n  b: {runs-on: ubuntu-latest, steps: [{name: \"🌟\", run: npm install}]}\n"
+    let w = parse_workflow(".github/workflows/ci.yml", "", src)?
+    let run_node = w.jobs[0].steps[0].run_node ?? { assert false; return }
+    let loc = get_location(w, .Some(run_node))
+    assert loc.line == 2u64 && loc.column == 57u64
+
+    match yp_err("a: {x: \"🌟\", x: y}\n", false) {
+        .Some(e) => assert e.line == 1u64 && e.col == 14u64
+        .None => assert false
+    }
+    let crlf = YamlDoc.parse("emoji: 🌟\r\njobs:\r\n  build:\r\n    run: \"echo done\"\n")?
+    let cr = crlf.root() ?? { assert false; return }
+    let jobs = crlf.get(cr, "jobs") ?? { assert false; return }
+    let build = crlf.get(jobs, "build") ?? { assert false; return }
+    let run = crlf.get(build, "run") ?? { assert false; return }
+    let rl = crlf.location("ci.yml", run)
+    assert rl.line == 4u64 && rl.column == 10u64
+}
+
+test "yaml port: alias expansion and nesting limits stay bounded" {
+    let exp = "a0: &a0 [echo]\na1: &a1 [*a0, *a0, *a0, *a0, *a0, *a0, *a0, *a0, *a0, *a0]\na2: &a2 [*a1, *a1, *a1, *a1, *a1, *a1, *a1, *a1, *a1, *a1]\na3: &a3 [*a2, *a2, *a2, *a2, *a2, *a2, *a2, *a2, *a2, *a2]\na4: &a4 [*a3, *a3, *a3, *a3, *a3, *a3, *a3, *a3, *a3, *a3]\na5: &a5 [*a4, *a4, *a4, *a4, *a4, *a4, *a4, *a4, *a4, *a4]\na6: &a6 [*a5, *a5, *a5, *a5, *a5, *a5, *a5, *a5, *a5, *a5]\na7: &a7 [*a6, *a6, *a6, *a6, *a6, *a6, *a6, *a6, *a6, *a6]\na8: &a8 [*a7, *a7, *a7, *a7, *a7, *a7, *a7, *a7, *a7, *a7]\n"
+    match yp_err(exp, true) {
+        .Some(e) => assert e.msg.contains("expansion limit")
+        .None => assert false
+    }
+    let deep = "a0: &a0 [echo]"
+    let i = 1u64
+    while i <= 300u64 {
+        deep.push("\na${i}: &a${i} [*a${i - 1u64}]")
+        i += 1u64
+    }
+    match yp_err(deep, true) {
+        .Some(e) => assert e.msg.contains("nesting limit")
+        .None => assert false
+    }
+}

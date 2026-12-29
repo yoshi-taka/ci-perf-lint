@@ -7,6 +7,9 @@ test "runner provider prefix matching" {
     assert matches_runner_provider("avrea-macos-14", "avrea")
     assert !matches_runner_provider("ubuntu-latest", "blacksmith")
     assert !matches_runner_provider("blacksmith-4vcpu-ubuntu-2204", "depot")
+    assert matches_runner_provider("namespace-profile-builds", "namespace")
+    assert matches_runner_provider("namespace-profile-builds;overrides.cache-tag=shared", "namespace")
+    assert !matches_runner_provider("namespace-profile-;", "namespace")
 }
 
 test "blacksmith and depot job detection" {

@@ -62,21 +62,9 @@ fn cfp_provider_for_label(lower: str) -> str {
             return "namespace"
         }
         if lower.starts_with("namespace-profile-") && lower.len() > 18 {
-            let rest = lower[18..]
-            let all_ok = {
-                let ok = true
-                let i: u64 = 0
-                while i < rest.len() {
-                    let b = rest.byte(i)
-                    if !((b >= 48 && b <= 57) || (b >= 97 && b <= 122) || b == 95 || b == 46 || b == 45) {
-                        ok = false
-                        break
-                    }
-                    i += 1
-                }
-                ok
-            }
-            if all_ok {
+            // A profile can have a suffix such as ;overrides.cache-tag=shared.
+            let b = lower.byte(18)
+            if cfp_word_byte(b) || b == 46 || b == 45 {
                 return "namespace"
             }
         }
@@ -84,11 +72,59 @@ fn cfp_provider_for_label(lower: str) -> str {
     ""
 }
 
+fn cfp_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 97 && b <= 122) || b == 95
+}
+
+// A comparison operand, call argument or index cannot be the resulting label.
+fn cfp_result_literals(label: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if !label.contains("$${{") { return out }
+    let depth: u64 = 0
+    let argument_depth: u64 = 0
+    let i: u64 = 0
+    while i < label.len() {
+        let b = label.byte(i)
+        if b == 39 || b == 34 {
+            let start = i
+            i += 1
+            while i < label.len() && label.byte(i) != b { i += 1 }
+            if i == label.len() { break }
+            if argument_depth == 0 {
+                let before = label[..start].trim()
+                let after = label[i + 1..].trim()
+                if !before.ends_with("=") && !before.ends_with("<") && !before.ends_with(">")
+                    && !after.starts_with("==") && !after.starts_with("!=")
+                    && !after.starts_with("<") && !after.starts_with(">")
+                {
+                    out.push(label[start + 1..i].clone())
+                }
+            }
+        } else if b == 40 || b == 91 {
+            depth += 1
+            let before = label[..i].trim()
+            if argument_depth == 0 && !before.is_empty() {
+                let prev = before.byte(before.len() - 1)
+                if cfp_word_byte(prev) || prev == 41 || prev == 93 { argument_depth = depth }
+            }
+        } else if (b == 41 || b == 93) && depth > 0 {
+            if depth == argument_depth { argument_depth = 0 }
+            depth -= 1
+        }
+        i += 1
+    }
+    out
+}
+
 fn cfp_provider_for_labels(labels: Vec<str>) -> str {
     for label in labels {
         let provider = cfp_provider_for_label(ascii_lower(label))
         if provider.len() > 0 {
             return provider
+        }
+        for literal in cfp_result_literals(label) {
+            let candidate = cfp_provider_for_label(literal)
+            if !candidate.is_empty() { return candidate }
         }
     }
     ""
@@ -205,7 +241,7 @@ fn cfp_fixed_expression_text(label: str) -> str {
     let out = ""
     let i: u64 = 0
     while i < lower.len() {
-        if i + 2 < lower.len() && lower.byte(i) == 36 && lower.byte(i + 1) == 36 && lower.byte(i + 2) == 123 {
+        if i + 2 < lower.len() && lower.byte(i) == 36 && lower.byte(i + 1) == 123 && lower.byte(i + 2) == 123 {
             let rest = lower[i + 3..].clone()
             let idx = rest.find("}}") ?? 0
             if rest.contains("}}") {
@@ -340,6 +376,9 @@ fn cfp_classify_labels(labels: Vec<str>) -> Option<CfpTarget> {
                 if cfp_larger_pattern(cfp_fixed_expression_text(label)) {
                     found = true
                 }
+                for literal in cfp_result_literals(label) {
+                    if cfp_is_larger_label(literal) { found = true }
+                }
             }
             found
         }
@@ -368,13 +407,7 @@ pub fn collect_github_consider_faster_ci_provider(workflows: Vec<WorkflowDocumen
             let targets: Vec<CfpTarget> = Vec.new()
             for form in runs_on_forms(workflow, job) {
                 match cfp_classify_labels(form.labels) {
-                    .Some(target) => {
-                        if target.reason == "unknown" && target.labels.len() > 0 {
-                            targets.push(target)
-                        } else {
-                            targets.push(target)
-                        }
-                    }
+                    .Some(target) => targets.push(target)
                     .None => {}
                 }
             }

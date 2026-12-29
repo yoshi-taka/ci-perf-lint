@@ -140,16 +140,12 @@ fn is_allowed_redirect_target(t: str) -> bool {
 
 fn name_is_metadata(name: str) -> bool {
     // ^(?:[A-Za-z_]\w*_)?(?:VERSION|TAG|DATE_STAMP|SHA|COMMIT_SHA)$
-    let tail_start: u64 = 0
-    let i: u64 = 0
-    while i < name.len() {
-        if name.byte(i) == 95 {
-            tail_start = i + 1
+    for allowed in ["VERSION", "TAG", "DATE_STAMP", "SHA", "COMMIT_SHA"] {
+        if name == allowed || name.ends_with("_${allowed}") {
+            return true
         }
-        i += 1
     }
-    let tail = name[tail_start..]
-    (tail == "VERSION" || tail == "TAG" || tail == "DATE_STAMP" || tail == "SHA" || tail == "COMMIT_SHA")
+    false
 }
 
 fn name_is_forbidden(name: str) -> bool {

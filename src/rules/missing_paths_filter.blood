@@ -1,7 +1,7 @@
 namespace actions_performance_lint
 
-// Port of src/rules/missing-paths-filter.ts. Repository precedent/consensus
-// and stacked-diff enrichment are deferred with the repository signals port.
+// Port of src/rules/missing-paths-filter.ts, including repository
+// precedent/consensus and stacked-diff enrichment.
 
 pub fn missing_paths_filter_meta() -> RuleMeta {
     let m = RuleMeta.new(
@@ -255,7 +255,14 @@ pub fn check_missing_paths_filter_with_context(
     let base = check_missing_paths_filter(workflow)
     let out: Vec<Diagnostic> = Vec.new()
     for d in base {
-        out.push(enrich_missing_paths_filter(d, context, workflow))
+        let enriched = enrich_missing_paths_filter(d, context, workflow)
+        out.push(with_stacked_diff_context(
+            enriched,
+            context,
+            5,
+            "Trigger filters can keep unrelated changes in a stack from multiplying expensive workflow runs.",
+            "When adding trigger filters, verify required checks do not remain pending for skipped stacked PRs.",
+        ))
     }
     out
 }

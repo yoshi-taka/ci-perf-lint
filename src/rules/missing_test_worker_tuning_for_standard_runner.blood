@@ -27,6 +27,146 @@ fn mtw_worker_examples(tool: str) -> str {
     "worker flags"
 }
 
+fn mtw_is_identifier_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn mtw_has_identifier(text: str, word: str) -> bool {
+    if word.len() == 0 || text.len() < word.len() {
+        return false
+    }
+    let pos: u64 = 0
+    while pos < text.len() {
+        let rel = text[pos..].find(word) ?? text.len()
+        if rel >= text.len() {
+            return false
+        }
+        let idx = pos + rel
+        let before_ok = idx == 0 || !mtw_is_identifier_byte(text.byte(idx - 1))
+        let after = idx + word.len()
+        let after_ok = after >= text.len() || !mtw_is_identifier_byte(text.byte(after))
+        if before_ok && after_ok {
+            return true
+        }
+        pos = idx + word.len()
+    }
+    false
+}
+
+fn mtw_pytest_workers_flag(value: str) -> bool {
+    let i: u64 = 0
+    while i < value.len() {
+        let before_ok = i == 0 || {
+            let b = value.byte(i - 1)
+            b == 32 || b == 9 || b == 10 || b == 13
+        }
+        if before_ok && i + 2 <= value.len() && value[i..i + 2] == "-n" {
+            let after = i + 2
+            let after_ok = after >= value.len() || !mtw_is_identifier_byte(value.byte(after))
+            if after_ok {
+                return true
+            }
+        }
+        if before_ok && i + 14 <= value.len() && value[i..i + 14] == "--numprocesses" {
+            let after = i + 14
+            let after_ok = after >= value.len() || !mtw_is_identifier_byte(value.byte(after))
+            if after_ok {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+fn mtw_pytest_addopts_tunes_workers(text: str) -> bool {
+    let active = active_worker_config_text(text, true)
+    for line in active.split("\n") {
+        let trimmed = line.trim().clone()
+        if !trimmed.starts_with("addopts") {
+            continue
+        }
+        let rest = trimmed["addopts".len()..].trim().clone()
+        if !rest.starts_with("=") {
+            continue
+        }
+        let value = rest[1..].trim().clone()
+        let mut_candidate = value.clone()
+        if value.starts_with("\"") || value.starts_with("'") {
+            let q = value.byte(0)
+            let end = value[1..].find("\"") ?? value.len()
+            let end_single = value[1..].find("'") ?? value.len()
+            let stop = if q == 34 { end } else { end_single }
+            if stop < value.len() {
+                mut_candidate = value[1..1 + stop].clone()
+            } else {
+                continue
+            }
+        }
+        if mtw_pytest_workers_flag(mut_candidate) {
+            return true
+        }
+    }
+    false
+}
+
+fn mtw_js_config_tunes_workers(text: str) -> bool {
+    let active = active_worker_config_text(text, false)
+    mtw_has_identifier(active, "maxWorkers")
+        || mtw_has_identifier(active, "minWorkers")
+        || mtw_has_identifier(active, "poolOptions")
+}
+
+fn mtw_config_text_tunes_workers(text: str, tool: str) -> bool {
+    if tool == "pytest" {
+        return mtw_pytest_addopts_tunes_workers(text)
+    }
+    if tool == "playwright" {
+        return playwright_config_tunes_workers(text)
+    }
+    mtw_js_config_tunes_workers(text)
+}
+
+/// Verify the framework signal against the file text when a scan snapshot is
+/// available; synthetic tests with only the signal keep trusting it.
+fn mtw_config_file_tunes_workers(
+    scan_opt: Option<RepositoryScanContext>,
+    path: str,
+    tool: str,
+) -> bool {
+    let .Some(scan) = scan_opt else { return true }
+    match scan.cached_text(path) {
+        .Some(text) => mtw_config_text_tunes_workers(text, tool),
+        .None => true
+    }
+}
+
+fn mtw_any_config_tunes_workers(
+    scan_opt: Option<RepositoryScanContext>,
+    configs: Vec<str>,
+    tool: str,
+) -> bool {
+    let .Some(scan) = scan_opt else { return true }
+    let known = false
+    let tuned = false
+    for config in configs {
+        match scan.cached_text(config) {
+            .Some(text) => {
+                known = true
+                if mtw_config_text_tunes_workers(text, tool) {
+                    tuned = true
+                }
+            }
+            .None => {}
+        }
+    }
+    if known {
+        tuned
+    } else {
+        true
+    }
+}
+
 fn mtw_has_applicable_config(command: TestWorkerCommand, context: RuleContext) -> bool {
     if command.config_overridden {
         return false
@@ -45,18 +185,25 @@ fn mtw_has_applicable_config(command: TestWorkerCommand, context: RuleContext) -
             }
             let normalized = mbc_posix_normalize(mbc_posix_join(directory, cfg))
             if configs.contains(normalized) {
-                return true
+                return mtw_config_file_tunes_workers(
+                    context.scan_context,
+                    normalized,
+                    command.tool,
+                )
             }
         }
         .Unset => {
             if mbc_posix_normalize(directory) == "." && configs.len() > 0 {
-                return true
+                if mtw_any_config_tunes_workers(
+                    context.scan_context,
+                    configs,
+                    command.tool,
+                ) {
+                    return true
+                }
             }
         }
         .Inline => {}
-    }
-    if command.tool != "playwright" && command.tool != "playwright" {
-        return false
     }
     if command.tool != "playwright" || directory.starts_with("/") {
         return false

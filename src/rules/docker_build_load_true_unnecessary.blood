@@ -114,6 +114,13 @@ fn invocation_consumes_image(words: Vec<str>, tags: Vec<str>) -> bool {
     {
         return true
     }
+    if (in_strs(["pixi", "uv", "poetry", "hatch", "pdm", "npm", "pnpm", "yarn", "bun"], tool)
+            && action == "run")
+        || (in_strs(["npm", "pnpm", "yarn", "bun"], tool)
+            && in_strs(["test", "build", "exec"], action))
+    {
+        return true
+    }
     let text = words_join(words, " ")
     if text.contains("steps.")
         && (text.contains(".outputs.imageid") || text.contains(".outputs.digest"))

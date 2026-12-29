@@ -1,0 +1,1056 @@
+namespace actions_performance_lint
+
+// Literal-only ESLint config reader for consider-eslint-warning-rules-off-in-ci.
+// Mirrors the TypeScript oxc-parser based reader closely enough to avoid
+// executing configs or guessing from substrings.
+
+enum ErwjVal {
+    Unknown
+    Null
+    Bool(bool)
+    Num(i64)
+    Str(str)
+    Arr(Vec<ErwjVal>)
+    Obj(Vec<ErwjProp>)
+    Call(Vec<ErwjVal>)
+    Spread(Vec<ErwjVal>)
+}
+
+struct ErwjProp {
+    key: str
+    value: ErwjVal
+    spread: bool
+    computed: bool
+    method: bool
+}
+
+struct ErwjTok {
+    kind: u8
+    text: str
+    num: i64
+}
+
+struct ErwjParser {
+    toks: Vec<ErwjTok>
+    pos: u64
+    ok: bool
+    vars: Map<str, ErwjVal>
+}
+
+struct ErwjSink {
+    pairs: Vec<(str, bool)>
+    scoped: Vec<str>
+    global_mode: bool
+}
+
+struct ErwjFlatState {
+    global: Vec<(str, bool)>
+    scoped: Vec<str>
+}
+
+fn erwj_is_ident_start(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 36
+}
+
+fn erwj_is_ident_byte(b: u8) -> bool {
+    erwj_is_ident_start(b) || (b >= 48 && b <= 57)
+}
+
+fn erwj_hex_digit(b: u8) -> i64 {
+    if b >= 48 && b <= 57 { return (b - 48).to_i64() }
+    if b >= 65 && b <= 70 { return (b - 55).to_i64() }
+    if b >= 97 && b <= 102 { return (b - 87).to_i64() }
+    -1
+}
+
+fn erwj_tokenize(text: str) -> Vec<ErwjTok> {
+    let src = erw_strip_js_comments(text)
+    let toks: Vec<ErwjTok> = Vec.new()
+    let n = src.len()
+    let i: u64 = 0
+    while i < n {
+        let b = src.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12 {
+            i += 1
+            continue
+        }
+        if erwj_is_ident_start(b) {
+            let start = i
+            i += 1
+            while i < n && erwj_is_ident_byte(src.byte(i)) {
+                i += 1
+            }
+            toks.push(ErwjTok {
+                kind: 0u8,
+                text: src[start..i].clone(),
+                num: 0,
+            })
+            continue
+        }
+        if b == 34 || b == 39 || b == 96 {
+            let quote = b
+            i += 1
+            let out = ""
+            while i < n {
+                let c = src.byte(i)
+                if c == 92 && i + 1 < n {
+                    let e = src.byte(i + 1)
+                    if e == 110 {
+                        out.push("\n")
+                    } else if e == 116 {
+                        out.push("\t")
+                    } else if e == 114 {
+                        out.push("\r")
+                    } else if e == 117 && i + 5 < n {
+                        let h1 = erwj_hex_digit(src.byte(i + 2))
+                        let h2 = erwj_hex_digit(src.byte(i + 3))
+                        let h3 = erwj_hex_digit(src.byte(i + 4))
+                        let h4 = erwj_hex_digit(src.byte(i + 5))
+                        if h1 >= 0 && h2 >= 0 && h3 >= 0 && h4 >= 0 {
+                            let cp: u32 = (h1.to_u32() << 12) | (h2.to_u32() << 8)
+                                | (h3.to_u32() << 4) | h4.to_u32()
+                            let buf: Vec<u8> = Vec.new()
+                            if cp <= 127 {
+                                buf.push(cp.to_u8())
+                            } else if cp <= 2047 {
+                                buf.push((192 + (cp >> 6)).to_u8())
+                                buf.push((128 + (cp & 63)).to_u8())
+                            } else {
+                                buf.push((224 + (cp >> 12)).to_u8())
+                                buf.push((128 + ((cp >> 6) & 63)).to_u8())
+                                buf.push((128 + (cp & 63)).to_u8())
+                            }
+                            out.push(std.text.from_utf8_lossy(buf.view_of()))
+                        }
+                    } else {
+                        let end = utf8_char_end(src, i + 1)
+                        out.push(src[i + 1..end].clone())
+                    }
+                    i += 2
+                    continue
+                }
+                if c == quote {
+                    i += 1
+                    break
+                }
+                let end = utf8_char_end(src, i)
+                out.push(src[i..end].clone())
+                i = end
+            }
+            toks.push(ErwjTok { kind: 1u8, text: out, num: 0 })
+            continue
+        }
+        if b >= 48 && b <= 57 {
+            let start = i
+            i += 1
+            while i < n && src.byte(i) >= 48 && src.byte(i) <= 57 {
+                i += 1
+            }
+            let raw = src[start..i].clone()
+            toks.push(ErwjTok {
+                kind: 2u8,
+                text: raw.clone(),
+                num: std.num.parse_i64(raw) ?? 0,
+            })
+            continue
+        }
+        if b == 46 && i + 2 < n && src.byte(i + 1) == 46 && src.byte(i + 2) == 46 {
+            toks.push(ErwjTok { kind: 3u8, text: "...", num: 0 })
+            i += 3
+            continue
+        }
+        let end = utf8_char_end(src, i)
+        toks.push(ErwjTok {
+            kind: 3u8,
+            text: src[i..end].clone(),
+            num: 0,
+        })
+        i = end
+    }
+    toks
+}
+
+fn erwj_at_end(p: ErwjParser) -> bool {
+    p.pos >= p.toks.len()
+}
+
+fn erwj_peek(p: ErwjParser) -> ErwjTok {
+    if p.pos < p.toks.len() {
+        return p.toks[p.pos].clone()
+    }
+    ErwjTok { kind: 4u8, text: "", num: 0 }
+}
+
+fn erwj_is_punct(p: ErwjParser, s: str) -> bool {
+    if p.pos >= p.toks.len() {
+        return false
+    }
+    let t = p.toks[p.pos]
+    t.kind == 3u8 && t.text == s
+}
+
+fn erwj_is_word(p: ErwjParser, s: str) -> bool {
+    if p.pos >= p.toks.len() {
+        return false
+    }
+    let t = p.toks[p.pos]
+    t.kind == 0u8 && t.text == s
+}
+
+fn erwj_vars_get(p: ErwjParser, name: str) -> ErwjVal {
+    if p.vars.contains(name.clone()) {
+        let v = p.vars.get(name) ?? ErwjVal.Unknown
+        return v.clone()
+    }
+    .Unknown
+}
+
+fn erwj_skip_paren(mut p: ErwjParser) {
+    // Current token is '('.
+    let mut_depth: i64 = 0
+    while p.pos < p.toks.len() {
+        if erwj_is_punct(p, "(") {
+            mut_depth += 1
+        } else if erwj_is_punct(p, ")") {
+            mut_depth -= 1
+            if mut_depth == 0 {
+                p.pos += 1
+                return
+            }
+        }
+        p.pos += 1
+    }
+    p.ok = false
+}
+
+fn erwj_parse_expr(mut p: ErwjParser) -> ErwjVal {
+    let mut_v = erwj_parse_primary(mut p)
+    while p.ok && !erwj_at_end(p) {
+        if erwj_is_punct(p, ".") {
+            p.pos += 1
+            let t = erwj_peek(p)
+            if t.kind == 0u8 || t.kind == 1u8 {
+                p.pos += 1
+            } else {
+                p.ok = false
+                break
+            }
+            mut_v = .Unknown
+            continue
+        }
+        if erwj_is_punct(p, "[") {
+            p.pos += 1
+            let _idx = erwj_parse_expr(mut p)
+            if !erwj_is_punct(p, "]") {
+                p.ok = false
+                break
+            }
+            p.pos += 1
+            mut_v = .Unknown
+            continue
+        }
+        if erwj_is_punct(p, "(") {
+            p.pos += 1
+            let args: Vec<ErwjVal> = Vec.new()
+            if !erwj_is_punct(p, ")") {
+                while p.ok && !erwj_at_end(p) {
+                    let arg = erwj_parse_expr(mut p)
+                    args.push(arg)
+                    if !p.ok {
+                        break
+                    }
+                    if erwj_is_punct(p, ",") {
+                        p.pos += 1
+                        if erwj_is_punct(p, ")") {
+                            break
+                        }
+                        continue
+                    }
+                    break
+                }
+            }
+            if !erwj_is_punct(p, ")") {
+                p.ok = false
+                break
+            }
+            p.pos += 1
+            mut_v = .Call(args)
+            continue
+        }
+        break
+    }
+    mut_v
+}
+
+fn erwj_parse_primary(mut p: ErwjParser) -> ErwjVal {
+    if erwj_at_end(p) {
+        p.ok = false
+        return .Unknown
+    }
+    let t = erwj_peek(p)
+    if t.kind == 1u8 {
+        p.pos += 1
+        return .Str(t.text.clone())
+    }
+    if t.kind == 2u8 {
+        p.pos += 1
+        return .Num(t.num)
+    }
+    if t.kind == 0u8 {
+        p.pos += 1
+        let w = t.text.clone()
+        if w == "true" {
+            return .Bool(true)
+        }
+        if w == "false" {
+            return .Bool(false)
+        }
+        if w == "null" {
+            return .Null
+        }
+        if w == "undefined" {
+            return .Unknown
+        }
+        if p.vars.contains(w.clone()) {
+            let stored = p.vars.get(w) ?? ErwjVal.Unknown
+            return stored.clone()
+        }
+        return .Unknown
+    }
+    if erwj_is_punct(p, "[") {
+        p.pos += 1
+        let items: Vec<ErwjVal> = Vec.new()
+        while p.ok && !erwj_at_end(p) && !erwj_is_punct(p, "]") {
+            if erwj_is_punct(p, "...") {
+                p.pos += 1
+                let _spread_val = erwj_parse_expr(mut p)
+                let inner: Vec<ErwjVal> = Vec.new()
+                items.push(.Spread(inner))
+            } else {
+                let v = erwj_parse_expr(mut p)
+                items.push(v)
+            }
+            if !p.ok {
+                break
+            }
+            if erwj_is_punct(p, ",") {
+                p.pos += 1
+                if erwj_is_punct(p, "]") {
+                    break
+                }
+                continue
+            }
+            break
+        }
+        if !erwj_is_punct(p, "]") {
+            p.ok = false
+            return .Unknown
+        }
+        p.pos += 1
+        return .Arr(items)
+    }
+    if erwj_is_punct(p, "{") {
+        p.pos += 1
+        let props: Vec<ErwjProp> = Vec.new()
+        while p.ok && !erwj_at_end(p) && !erwj_is_punct(p, "}") {
+            if erwj_is_punct(p, "...") {
+                p.pos += 1
+                let value = erwj_parse_expr(mut p)
+                props.push(ErwjProp {
+                    key: "",
+                    value,
+                    spread: true,
+                    computed: false,
+                    method: false,
+                })
+            } else {
+                let computed = false
+                let key = ""
+                if erwj_is_punct(p, "[") {
+                    computed = true
+                    p.pos += 1
+                    let _key_expr = erwj_parse_expr(mut p)
+                    if !erwj_is_punct(p, "]") {
+                        p.ok = false
+                        break
+                    }
+                    p.pos += 1
+                } else {
+                    let kt = erwj_peek(p)
+                    if kt.kind == 0u8 || kt.kind == 1u8 {
+                        key = kt.text.clone()
+                        p.pos += 1
+                    } else if kt.kind == 2u8 {
+                        computed = true
+                        key = kt.text.clone()
+                        p.pos += 1
+                    } else {
+                        p.ok = false
+                        break
+                    }
+                }
+                if p.ok && erwj_is_punct(p, ":") {
+                    p.pos += 1
+                    let value = erwj_parse_expr(mut p)
+                    props.push(ErwjProp {
+                        key,
+                        value,
+                        spread: false,
+                        computed,
+                        method: false,
+                    })
+                } else if p.ok && !computed && erwj_is_punct(p, "(") {
+                    erwj_skip_paren(mut p)
+                    if p.ok && erwj_is_punct(p, "{") {
+                        let mut_depth: i64 = 0
+                        while p.pos < p.toks.len() {
+                            if erwj_is_punct(p, "{") {
+                                mut_depth += 1
+                            } else if erwj_is_punct(p, "}") {
+                                mut_depth -= 1
+                                if mut_depth == 0 {
+                                    p.pos += 1
+                                    break
+                                }
+                            }
+                            p.pos += 1
+                        }
+                    }
+                    props.push(ErwjProp {
+                        key,
+                        value: .Unknown,
+                        spread: false,
+                        computed: false,
+                        method: true,
+                    })
+                } else if p.ok && !computed
+                    && (erwj_is_punct(p, ",") || erwj_is_punct(p, "}"))
+                {
+                    let shorthand = erwj_vars_get(p, key)
+                    props.push(ErwjProp {
+                        key,
+                        value: shorthand,
+                        spread: false,
+                        computed: false,
+                        method: false,
+                    })
+                } else {
+                    p.ok = false
+                    break
+                }
+            }
+            if !p.ok {
+                break
+            }
+            if erwj_is_punct(p, ",") {
+                p.pos += 1
+                if erwj_is_punct(p, "}") {
+                    break
+                }
+                continue
+            }
+            break
+        }
+        if !erwj_is_punct(p, "}") {
+            p.ok = false
+            return .Unknown
+        }
+        p.pos += 1
+        return .Obj(props)
+    }
+    if erwj_is_punct(p, "(") {
+        p.pos += 1
+        let v = erwj_parse_expr(mut p)
+        if !erwj_is_punct(p, ")") {
+            p.ok = false
+            return .Unknown
+        }
+        p.pos += 1
+        return v
+    }
+    p.ok = false
+    p.pos += 1
+    .Unknown
+}
+
+fn erwj_finish_statement(mut p: ErwjParser) -> bool {
+    if erwj_is_punct(p, ";") {
+        p.pos += 1
+        return true
+    }
+    if erwj_at_end(p) {
+        return true
+    }
+    false
+}
+
+fn erwj_skip_until_semicolon(mut p: ErwjParser) {
+    while !erwj_at_end(p) && !erwj_is_punct(p, ";") {
+        p.pos += 1
+    }
+    if erwj_is_punct(p, ";") {
+        p.pos += 1
+    }
+}
+
+fn erwj_skip_block(mut p: ErwjParser) {
+    // Current token is '{'.
+    let mut_depth: i64 = 0
+    while p.pos < p.toks.len() {
+        if erwj_is_punct(p, "{") {
+            mut_depth += 1
+        } else if erwj_is_punct(p, "}") {
+            mut_depth -= 1
+            if mut_depth == 0 {
+                p.pos += 1
+                return
+            }
+        }
+        p.pos += 1
+    }
+    p.ok = false
+}
+
+fn erwj_parse_declarations(mut p: ErwjParser) {
+    // Current token is const/let/var.
+    p.pos += 1
+    while p.ok {
+        let name_tok = erwj_peek(p)
+        if name_tok.kind != 0u8 {
+            p.ok = false
+            return
+        }
+        let name = name_tok.text.clone()
+        p.pos += 1
+        if erwj_is_punct(p, "=") {
+            p.pos += 1
+            let value = erwj_parse_expr(mut p)
+            let _ = p.vars.insert(name.clone(), value)
+        } else {
+            let _ = p.vars.insert(name.clone(), ErwjVal.Unknown)
+        }
+        if !p.ok {
+            return
+        }
+        if erwj_is_punct(p, ",") {
+            p.pos += 1
+            continue
+        }
+        break
+    }
+    if p.ok && !erwj_finish_statement(mut p) {
+        p.ok = false
+    }
+}
+
+fn erwj_parse_flat_value(text: str) -> Option<ErwjVal> {
+    let toks = erwj_tokenize(text)
+    let p = ErwjParser {
+        toks,
+        pos: 0,
+        ok: true,
+        vars: Map.new(),
+    }
+    let mut_q = p
+    let found = false
+    let config: ErwjVal = .Unknown
+    while mut_q.ok && !erwj_at_end(mut_q) {
+        if erwj_is_punct(mut_q, ";") {
+            mut_q.pos += 1
+            continue
+        }
+        if erwj_is_word(mut_q, "import") {
+            erwj_skip_until_semicolon(mut mut_q)
+            continue
+        }
+        if erwj_is_word(mut_q, "export") {
+            mut_q.pos += 1
+            if !erwj_is_word(mut_q, "default") {
+                mut_q.ok = false
+                break
+            }
+            mut_q.pos += 1
+            if found {
+                mut_q.ok = false
+                break
+            }
+            let value = erwj_parse_expr(mut mut_q)
+            if !mut_q.ok {
+                break
+            }
+            if !erwj_finish_statement(mut mut_q) {
+                mut_q.ok = false
+                break
+            }
+            config = value
+            found = true
+            continue
+        }
+        if erwj_is_word(mut_q, "const") || erwj_is_word(mut_q, "let")
+            || erwj_is_word(mut_q, "var")
+        {
+            erwj_parse_declarations(mut mut_q)
+            continue
+        }
+        if erwj_is_word(mut_q, "function") || erwj_is_word(mut_q, "class") {
+            while !erwj_at_end(mut_q) && !erwj_is_punct(mut_q, "{") {
+                mut_q.pos += 1
+            }
+            if erwj_is_punct(mut_q, "{") {
+                erwj_skip_block(mut mut_q)
+            }
+            continue
+        }
+        if erwj_is_word(mut_q, "module") {
+            mut_q.pos += 1
+            if !erwj_is_punct(mut_q, ".") {
+                mut_q.ok = false
+                break
+            }
+            mut_q.pos += 1
+            if !erwj_is_word(mut_q, "exports") {
+                mut_q.ok = false
+                break
+            }
+            mut_q.pos += 1
+            if !erwj_is_punct(mut_q, "=") {
+                mut_q.ok = false
+                break
+            }
+            mut_q.pos += 1
+            if found {
+                mut_q.ok = false
+                break
+            }
+            let value = erwj_parse_expr(mut mut_q)
+            if !mut_q.ok {
+                break
+            }
+            if !erwj_finish_statement(mut mut_q) {
+                mut_q.ok = false
+                break
+            }
+            config = value
+            found = true
+            continue
+        }
+        // Unknown top-level statements (including throw) are unsafe to infer.
+        mut_q.ok = false
+        break
+    }
+    if !mut_q.ok || !found {
+        return .None
+    }
+    .Some(config)
+}
+
+fn erwj_parse_legacy_js_value(text: str) -> Option<ErwjVal> {
+    let toks = erwj_tokenize(text)
+    let p = ErwjParser {
+        toks,
+        pos: 0,
+        ok: true,
+        vars: Map.new(),
+    }
+    let mut_q = p
+    let found = false
+    let config: ErwjVal = .Unknown
+    while mut_q.ok && !erwj_at_end(mut_q) {
+        if erwj_is_punct(mut_q, ";") {
+            mut_q.pos += 1
+            continue
+        }
+        if erwj_is_word(mut_q, "module") {
+            mut_q.pos += 1
+            if !erwj_is_punct(mut_q, ".") {
+                return .None
+            }
+            mut_q.pos += 1
+            if !erwj_is_word(mut_q, "exports") {
+                return .None
+            }
+            mut_q.pos += 1
+            if !erwj_is_punct(mut_q, "=") {
+                return .None
+            }
+            mut_q.pos += 1
+            if found {
+                return .None
+            }
+            let value = erwj_parse_expr(mut mut_q)
+            if !mut_q.ok {
+                return .None
+            }
+            if !erwj_finish_statement(mut mut_q) {
+                return .None
+            }
+            config = value
+            found = true
+            continue
+        }
+        return .None
+    }
+    if !mut_q.ok || !found {
+        return .None
+    }
+    .Some(config)
+}
+
+fn erwj_pairs_set(pairs: Vec<(str, bool)>, name: str, warn: bool) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = Vec.new()
+    let found = false
+    for pair in pairs {
+        if pair.0 == name {
+            out.push((pair.0.clone(), warn))
+            found = true
+        } else {
+            out.push((pair.0.clone(), pair.1))
+        }
+    }
+    if !found {
+        out.push((name.clone(), warn))
+    }
+    out
+}
+
+fn erwj_pairs_delete(pairs: Vec<(str, bool)>, name: str) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = Vec.new()
+    for pair in pairs {
+        if pair.0 != name {
+            out.push((pair.0.clone(), pair.1))
+        }
+    }
+    out
+}
+
+fn erwj_scoped_remove(items: Vec<str>, name: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for item in items {
+        if item != name {
+            out.push(item.clone())
+        }
+    }
+    out
+}
+
+fn erwj_sink_clear(mut s: ErwjSink) {
+    s.pairs = Vec.new()
+    if s.global_mode {
+        s.scoped = Vec.new()
+    }
+}
+
+fn erwj_sink_set(mut s: ErwjSink, name: str, warn: bool) {
+    s.pairs = erwj_pairs_set(s.pairs, name, warn)
+    if s.global_mode && !warn {
+        s.scoped = erwj_scoped_remove(s.scoped, name)
+    }
+}
+
+fn erwj_sink_delete(mut s: ErwjSink, name: str) {
+    s.pairs = erwj_pairs_delete(s.pairs, name)
+    if s.global_mode {
+        s.scoped = erwj_scoped_remove(s.scoped, name)
+    }
+}
+
+fn erwj_collect_rules(rules: ErwjVal, mut sink: ErwjSink) {
+    let props = match rules {
+        .Obj(items) => items
+        _ => {
+            erwj_sink_clear(mut sink)
+            return
+        }
+    }
+    for prop in props {
+        if prop.spread || prop.computed || prop.method {
+            erwj_sink_clear(mut sink)
+            continue
+        }
+        let name = prop.key.clone()
+        if name.len() == 0 {
+            continue
+        }
+        let severity = match prop.value {
+            .Arr(items) => {
+                if items.len() > 0 {
+                    items[0].clone()
+                } else {
+                    ErwjVal.Unknown
+                }
+            }
+            other => other.clone(),
+        }
+        match severity {
+            .Str(s) => {
+                if s == "warn" {
+                    erwj_sink_set(mut sink, name, true)
+                } else if s == "error" || s == "off" {
+                    erwj_sink_set(mut sink, name, false)
+                } else {
+                    erwj_sink_delete(mut sink, name)
+                }
+            }
+            .Num(i) => {
+                if i == 1 {
+                    erwj_sink_set(mut sink, name, true)
+                } else if i == 0 || i == 2 {
+                    erwj_sink_set(mut sink, name, false)
+                } else {
+                    erwj_sink_delete(mut sink, name)
+                }
+            }
+            _ => {
+                erwj_sink_delete(mut sink, name)
+            }
+        }
+    }
+}
+
+fn erwj_collect_flat(node: ErwjVal, mut state: ErwjFlatState) {
+    match node {
+        .Arr(items) => {
+            for item in items {
+                match item {
+                    .Spread(_) => {
+                        state.global = Vec.new()
+                        state.scoped = Vec.new()
+                    }
+                    other => {
+                        erwj_collect_flat(other, mut state)
+                    }
+                }
+            }
+        }
+        .Call(args) => {
+            for arg in args {
+                erwj_collect_flat(arg, mut state)
+            }
+        }
+        .Obj(props) => {
+            let scoped = for prop in props {
+                if !prop.spread && !prop.computed && !prop.method && prop.key == "files" {
+                    break true
+                }
+            } else { false }
+            if scoped {
+                let local_sink = ErwjSink {
+                    pairs: Vec.new(),
+                    scoped: Vec.new(),
+                    global_mode: false,
+                }
+                let mut_sink = local_sink
+                for prop in props {
+                    if prop.spread || prop.computed || prop.method {
+                        erwj_sink_clear(mut mut_sink)
+                        continue
+                    }
+                    if prop.key == "rules" {
+                        erwj_collect_rules(prop.value, mut mut_sink)
+                    } else if prop.key == "extends" {
+                        erwj_sink_clear(mut mut_sink)
+                    }
+                }
+                for pair in mut_sink.pairs {
+                    if pair.1 {
+                        let exists = state.scoped.contains(pair.0.clone())
+                        if !exists {
+                            state.scoped.push(pair.0.clone())
+                        }
+                    }
+                }
+            } else {
+                let global_sink = ErwjSink {
+                    pairs: state.global.clone(),
+                    scoped: state.scoped.clone(),
+                    global_mode: true,
+                }
+                let mut_sink = global_sink
+                for prop in props {
+                    if prop.spread || prop.computed || prop.method {
+                        erwj_sink_clear(mut mut_sink)
+                        continue
+                    }
+                    if prop.key == "rules" {
+                        erwj_collect_rules(prop.value, mut mut_sink)
+                    } else if prop.key == "extends" {
+                        erwj_sink_clear(mut mut_sink)
+                    }
+                }
+                state.global = mut_sink.pairs
+                state.scoped = mut_sink.scoped
+            }
+        }
+        _ => {}
+    }
+}
+
+fn erwj_flat_warning_names(text: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let config = match erwj_parse_flat_value(text) {
+        .Some(v) => v,
+        .None => return out
+    }
+    let initial = ErwjFlatState { global: Vec.new(), scoped: Vec.new() }
+    let mut_state = initial
+    erwj_collect_flat(config, mut mut_state)
+    let global_snapshot = mut_state.global.clone()
+    for pair in mut_state.global {
+        if pair.1 && !out.contains(pair.0.clone()) {
+            out.push(pair.0.clone())
+        }
+    }
+    for name in mut_state.scoped {
+        let mut_blocked = for pair in global_snapshot {
+            if pair.0 == name && !pair.1 {
+                break true
+            }
+        } else { false }
+        if !mut_blocked && !out.contains(name.clone()) {
+            out.push(name.clone())
+        }
+    }
+    out
+}
+
+fn erwj_valid_severity(v: ErwjVal) -> Option<bool> {
+    match v {
+        .Str(s) => {
+            if s == "warn" {
+                return .Some(true)
+            }
+            if s == "off" || s == "error" {
+                return .Some(false)
+            }
+            .None
+        }
+        .Num(i) => {
+            if i == 1 {
+                return .Some(true)
+            }
+            if i == 0 || i == 2 {
+                return .Some(false)
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+fn erwj_legacy_js_validate(value: ErwjVal) -> Option<Vec<str>> {
+    let out: Vec<str> = Vec.new()
+    let props = match value {
+        .Obj(items) => items,
+        _ => return .None
+    }
+    let names: Vec<str> = Vec.new()
+    for prop in props {
+        if prop.spread || prop.computed || prop.method || prop.key.len() == 0 {
+            return .None
+        }
+        if names.contains(prop.key.clone()) {
+            return .None
+        }
+        names.push(prop.key.clone())
+        if prop.key == "root" {
+            match prop.value {
+                .Bool(_) => {}
+                _ => return .None
+            }
+            continue
+        }
+        if prop.key != "rules" {
+            return .None
+        }
+        let rule_props = match prop.value {
+            .Obj(items) => items,
+            _ => return .None
+        }
+        for rule in rule_props {
+            if rule.spread || rule.computed || rule.method || rule.key.len() == 0 {
+                return .None
+            }
+            let severity = match rule.value {
+                .Arr(items) => {
+                    if items.len() > 0 {
+                        items[0].clone()
+                    } else {
+                        ErwjVal.Unknown
+                    }
+                }
+                other => other.clone(),
+            }
+            let warn = match erwj_valid_severity(severity) {
+                .Some(w) => w,
+                .None => return .None
+            }
+            if warn && !out.contains(rule.key.clone()) {
+                out.push(rule.key.clone())
+            }
+        }
+    }
+    .Some(out)
+}
+
+fn erwj_legacy_js_warning_names(text: str) -> Vec<str> {
+    let value = match erwj_parse_legacy_js_value(text) {
+        .Some(v) => v,
+        .None => return Vec.new()
+    }
+    match erwj_legacy_js_validate(value) {
+        .Some(names) => names,
+        .None => Vec.new()
+    }
+}
+
+fn erwj_js_truthy(v: YamlValue) -> bool {
+    match v {
+        .Null => false,
+        .Bool(b) => b,
+        .Int(i) => i != 0,
+        .Float(f) => f != 0.0,
+        .Str(s) => s.len() > 0,
+        _ => true
+    }
+}
+
+fn erwj_legacy_json_warning_names(config: YamlValue) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    match config {
+        .Map(_) => {}
+        _ => return out
+    }
+    match config.get("extends") ?? .Null {
+        .Null => {}
+        v => if erwj_js_truthy(v) { return out }
+    }
+    match config.get("overrides") ?? .Null {
+        .Null => {}
+        v => if erwj_js_truthy(v) { return out }
+    }
+    let rules = match config.get("rules") ?? .Null {
+        .Map(_) => config.get("rules") ?? .Null,
+        _ => return out
+    }
+    let pairs = match rules {
+        .Map(p) => p,
+        _ => return out
+    }
+    for rule in pairs {
+        let severity = match rule.value {
+            .Seq(items) => {
+                if items.len() > 0 { items[0].clone() } else { YamlValue.Null }
+            }
+            other => other
+        }
+        let warn = match severity {
+            .Str(s) => s == "warn",
+            .Int(i) => i == 1,
+            _ => false
+        }
+        if warn && !out.contains(rule.key.clone()) {
+            out.push(rule.key.clone())
+        }
+    }
+    out
+}

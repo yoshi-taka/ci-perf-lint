@@ -1,0 +1,251 @@
+namespace actions_performance_lint
+
+fn jrtest_wf(run: str, job_id: str) -> WorkflowDocument fails { WorkflowParseError } {
+    parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  $job_id:\n    runs-on: ubuntu-latest\n    steps:\n      - run: $run\n",
+    )?
+}
+
+fn jrtest_ctx_with_paths(paths: Vec<str>) -> RuleContext {
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    for path in paths {
+        let _ = scan.known_paths.insert(path.clone())
+    }
+    ctx.scan_context = .Some(scan.clone())
+    ctx
+}
+
+fn jrtest_scan_put(mut scan: RepositoryScanContext, path: str, text: str) {
+    let _ = scan.known_paths.insert(path.clone())
+    let _ = scan.text_cache.insert(path.clone(), text.clone())
+}
+
+test "maven commands honor env config heredoc and value options" {
+    let env: Map<str, YamlValue> = Map.new()
+    let with_env = rd_maven_collect_commands("MAVEN_ARGS=-T2 mvn verify", env)
+    assert with_env.len() == 1
+    assert with_env[0].parallel_configured
+    assert with_env[0].lifecycle
+
+    let heredoc = rd_maven_collect_commands("cat <<EOF\nmvn verify\nEOF", env)
+    assert heredoc.len() == 0
+
+    let define_only = rd_maven_collect_commands("mvn help:evaluate --define verify", env)
+    assert define_only.len() == 1
+    assert !define_only[0].lifecycle
+
+    let exported = rd_maven_collect_commands("export MAVEN_ARGS=-T1 && mvn verify", env)
+    assert exported.len() == 1
+    assert exported[0].parallel_configured
+    assert exported[0].lifecycle
+
+    assert rd_maven_configures_threads("--threads=$$WORKERS") == .None
+    assert rd_maven_configures_threads("-T=2") == .Some(true)
+    assert rd_maven_configures_threads("-T1") == .Some(true)
+}
+
+test "maven parallel repository diagnostic respects maven environment and config" {
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    jrtest_scan_put(mut scan, "pom.xml", "<project><modules><module>app</module></modules></project>")
+    ctx.scan_context = .Some(scan.clone())
+    let env_wf = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\nenv:\n  MAVEN_ARGS: --threads 1C\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: mvn verify\n",
+    )?
+    let tuned = Vec.new()
+    tuned.push(env_wf)
+    assert collect_maven_parallel_not_enabled(ctx, tuned).len() == 0
+
+    let plain = jrtest_wf("mvn verify", "build")?
+    let wfs = Vec.new()
+    wfs.push(plain)
+    assert collect_maven_parallel_not_enabled(ctx, wfs).len() == 1
+
+    let config_scan = RepositoryScanContext.new(".")
+    jrtest_scan_put(
+        mut config_scan,
+        "pom.xml",
+        "<project><modules><module>app</module></modules></project>",
+    )
+    jrtest_scan_put(mut config_scan, ".mvn/maven.config", "--threads=$$WORKERS")
+    let config_ctx = RuleContext.new()
+    config_ctx.scan_context = .Some(config_scan)
+    assert collect_maven_parallel_not_enabled(config_ctx, wfs).len() == 0
+}
+
+test "jvm cds recognizes dump class list and skips non-jvm repositories" {
+    let wf = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: \"java -XX:DumpLoadedClassList=classes.lst -jar app.jar\"\n      - run: \"java -XX:DumpLoadedClassList=classes.lst -jar app.jar\"\n",
+    )?
+    let wfs = Vec.new()
+    wfs.push(wf)
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    jrtest_scan_put(mut scan, "pom.xml", "<project/>")
+    ctx.scan_context = .Some(scan)
+    assert collect_jvm_cds_opportunity_repository(ctx, wfs).len() == 0
+
+    let gradle_wf = parse_workflow(
+        "wf2.yml",
+        "",
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: gradle build\n      - run: gradle test\n",
+    )?
+    let wfs2 = Vec.new()
+    wfs2.push(gradle_wf)
+    let empty_ctx = RuleContext.new()
+    empty_ctx.scan_context = .Some(RepositoryScanContext.new("."))
+    assert collect_jvm_cds_opportunity_repository(empty_ctx, wfs2).len() == 0
+}
+
+test "gradle formatter ignores non-production examples and module count ignores buildSrc" {
+    let ctx = RuleContext.new()
+    ctx.frameworks.uses_gradle = true
+    let scan = RepositoryScanContext.new(".")
+    jrtest_scan_put(mut scan, "build.gradle", "plugins { id(\"java\") }\n")
+    jrtest_scan_put(
+        mut scan,
+        "examples/demo/build.gradle",
+        "compileJava.dependsOn \"spotlessApply\"\n",
+    )
+    ctx.scan_context = .Some(scan.clone())
+    assert collect_gradle_formatter_apply_in_compile(ctx).len() == 0
+
+    let ctx2 = RuleContext.new()
+    ctx2.frameworks.uses_gradle = true
+    let scan2 = RepositoryScanContext.new(".")
+    let _ = scan2.known_paths.insert("gradlew")
+    let _ = scan2.known_paths.insert("buildSrc/build.gradle")
+    let _ = scan2.known_paths.insert("apps/api/build.gradle")
+    ctx2.scan_context = .Some(scan2)
+    let wf = jrtest_wf("./gradlew build", "build")?
+    let wfs = Vec.new()
+    wfs.push(wf)
+    assert collect_gradle_parallel_not_enabled(ctx2, wfs).len() == 0
+}
+
+test "gradle workflow build roots feed parallel and cache diagnostics" {
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    jrtest_scan_put(mut scan, "java/settings.gradle", "include(\"lib\")\n")
+    jrtest_scan_put(mut scan, "java/build.gradle", "plugins { id(\"java\") }\n")
+    jrtest_scan_put(mut scan, "java/lib/build.gradle", "plugins { id(\"java\") }\n")
+    ctx.scan_context = .Some(scan)
+    let wf = jrtest_wf("gradle -p java build", "build")?
+    let wfs = Vec.new()
+    wfs.push(wf.clone())
+    ctx.all_workflows = wfs.clone()
+    assert collect_gradle_parallel_not_enabled(ctx, wfs).len() == 1
+    assert check_missing_gradle_build_cache(wf, ctx).len() == 1
+
+    assert gradle_parallel_property("systemProp.org.gradle.parallel : true\n") == "enabled"
+    assert gradle_parallel_property("org.gradle.parallel=\\\n  true\n") == "enabled"
+}
+
+test "cargo workspace reader rejects malformed and excluded patterns" {
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    jrtest_scan_put(mut scan, "Cargo.toml", "[workspace]\nmembers=[\"a\"]\nmembers=[\"b\"]\n")
+    jrtest_scan_put(mut scan, "a/Cargo.toml", "[package]\nname=\"a\"\n")
+    jrtest_scan_put(mut scan, "b/Cargo.toml", "[package]\nname=\"b\"\n")
+    ctx.scan_context = .Some(scan)
+    let wf = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo test --workspace\n        working-directory: a\n",
+    )?
+    assert collect_prefer_nextest_for_heavy_rust_tests_repository(ctx, Vec.new()).len() == 0
+    assert check_prefer_nextest_for_heavy_rust_tests(wf, ctx).len() == 0
+
+    let wildcard_ctx = RuleContext.new()
+    let wildcard_scan = RepositoryScanContext.new(".")
+    jrtest_scan_put(
+        mut wildcard_scan,
+        "Cargo.toml",
+        "[workspace]\nmembers=[\"a\"]\nexclude=[\"a*\"]\n",
+    )
+    jrtest_scan_put(mut wildcard_scan, "a/Cargo.toml", "[package]\nname=\"a\"\n")
+    wildcard_ctx.scan_context = .Some(wildcard_scan)
+    assert collect_prefer_nextest_for_heavy_rust_tests_repository(wildcard_ctx, Vec.new()).len() == 0
+}
+
+test "cargo workspace reader keeps excluded job and single package workspace" {
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    jrtest_scan_put(
+        mut scan,
+        "Cargo.toml",
+        "[workspace]\nmembers=[\"crates/*\"]\nexclude=[\"crates/excluded\"]\n",
+    )
+    let _ = scan.known_paths.insert(".config/nextest.toml")
+    jrtest_scan_put(mut scan, "crates/a/Cargo.toml", "[package]\nname=\"a\"\n")
+    jrtest_scan_put(mut scan, "crates/b/Cargo.toml", "[package]\nname=\"b\"\n")
+    jrtest_scan_put(mut scan, "crates/excluded/Cargo.toml", "[package]\nname=\"excluded\"\n")
+    ctx.scan_context = .Some(scan)
+    let wf = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  member:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo test --workspace\n        working-directory: crates/a\n  excluded:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo test --workspace\n        working-directory: crates/excluded\n",
+    )?
+    assert collect_prefer_nextest_for_heavy_rust_tests_repository(ctx, Vec.new()).len() == 0
+    let findings = check_prefer_nextest_for_heavy_rust_tests(wf, ctx)
+    assert findings.len() == 1
+    assert findings[0].message.contains("crates/excluded")
+
+    let pkg_ctx = RuleContext.new()
+    let pkg_scan = RepositoryScanContext.new(".")
+    jrtest_scan_put(
+        mut pkg_scan,
+        "tools/lint/Cargo.toml",
+        "[package]\nname=\"lint\"\n[workspace]\n",
+    )
+    pkg_ctx.scan_context = .Some(pkg_scan)
+    let pkg_wf = parse_workflow(
+        "wf2.yml",
+        "",
+        "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo test --locked\n        working-directory: tools/lint\n",
+    )?
+    assert check_prefer_nextest_for_heavy_rust_tests(pkg_wf, pkg_ctx).len() == 0
+}
+
+test "cargo shear coverage unwraps uv run" {
+    let ctx = RuleContext.new()
+    let scan = RepositoryScanContext.new(".")
+    jrtest_scan_put(mut scan, "Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n")
+    jrtest_scan_put(mut scan, "a/Cargo.toml", "[package]\nname=\"a\"\n[dependencies]\nserde=\"1\"\n")
+    jrtest_scan_put(mut scan, "b/Cargo.toml", "[package]\nname=\"b\"\n[dependencies]\nserde=\"1\"\n")
+    ctx.scan_context = .Some(scan)
+    let wf = parse_workflow(
+        "wf.yml",
+        "",
+        "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cargo build --workspace\n      - run: uv run --only-dev cargo shear\n",
+    )?
+    let wfs = Vec.new()
+    wfs.push(wf)
+    assert collect_prefer_cargo_shear_in_ci_repository(ctx, wfs).len() == 0
+}
+
+test "testcontainers java masks non-code and validates container bindings" {
+    let source = "import org.testcontainers.containers.GenericContainer;\nimport org.testcontainers.junit.jupiter.Container;\nclass T {\n  @Container private static final GenericContainer<?> database = new GenericContainer<>(\"postgres:16\");\n  void f() throws Exception {\n    // database.start(); Thread.sleep(5000);\n    String s = \"database.start(); Thread.sleep(5000);\";\n    other.database.start(); Thread.sleep(5000);\n    database.start(); verifyReady(); Thread.sleep(5000);\n    database.start();\n    Thread.sleep(5_000L);\n  }\n}\n"
+    let code = jtr_mask_java(source)
+    let types = jtr_imported_container_types(code)
+    assert types.len() == 1
+    assert types[0] == "GenericContainer"
+    let containers = jtr_initialized_containers(code, types)
+    assert containers.len() == 1
+    assert containers[0].name == "database"
+    let sleeps = jtr_find_sleeps(code, "database")
+    assert sleeps.len() == 1
+    assert sleeps[0].1 == 5000
+
+    let shadow = "import org.testcontainers.containers.GenericContainer;\nclass T { private Sleeper Thread; }\n"
+    assert jtr_thread_shadowed(jtr_mask_java(shadow))
+    let text_block = "String s = \"\"\"\ndatabase.start(); Thread.sleep(5000);\n\"\"\";\n"
+    assert !jtr_mask_java(text_block).contains("Thread.sleep")
+}

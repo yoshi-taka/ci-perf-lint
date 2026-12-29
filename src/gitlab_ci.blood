@@ -125,6 +125,10 @@ fn gl_collect_script_entries(
     node: yaml.NodeId,
     mut out: Vec<GitlabScriptLine>,
 ) {
+    // !reference contains a job/key path. Its elements are data, not shell lines.
+    if doc.doc.tag(node) is .Some(tag) {
+        if (std.bytes.to_str(tag) ?? "") == "!reference" { return }
+    }
     match doc.kind(node) {
         .Scalar => {
             let loc = doc.location(relative_path, node)

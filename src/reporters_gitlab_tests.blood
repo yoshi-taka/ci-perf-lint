@@ -23,8 +23,9 @@ test "gitlab code quality entries" {
     assert text.contains("\"check_name\": \"missing-concurrency\"")
     assert text.contains("\"severity\": \"major\"")
     assert text.contains("\"path\": \"wf.yml\"")
-    assert text.contains("\"lines\": { \"begin\": 3 }")
-    assert render_gitlab_code_quality(Vec.new()) == "[\n]\n"
+    assert text.contains("\"lines\": {\n        \"begin\": 3\n      }")
+    assert text.ends_with("\n]")
+    assert render_gitlab_code_quality(Vec.new()) == "[]"
 }
 
 test "fingerprint matches v1.7 TS NUL-joined sha256" {

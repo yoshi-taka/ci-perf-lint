@@ -1,0 +1,191 @@
+namespace actions_performance_lint
+
+// JavaScript package milestones and source evidence for test infrastructure.
+
+pub fn collect_prefer_nock_memory_fixes(context: RuleContext) -> Vec<Diagnostic> {
+    let findings = Vec.new()
+    let .Some(scan) = context.scan_context else { return findings }
+    let text = scan.cached_text("package.json") ?? { return findings }
+    let pkg = parse_package_json_object_text(text) ?? { return findings }
+    let version = effective_dependency_version_spec_for_manifest(
+        scan,
+        pkg,
+        "nock".split("|"),
+        "package.json",
+    ) ?? { return findings }
+    let major_opt = rsc_parse_spec3(version).0
+    let .Some(major) = major_opt else { return findings }
+    let target: (u64, u64, u64) = if major == 13 {
+        (13, 5, 5)
+    } else if major == 14 {
+        (14, 0, 11)
+    } else {
+        return findings
+    }
+    if version_spec_is_below(version, target) != .Some(true) {
+        return findings
+    }
+    let milestone = "${target.0}.${target.1}.${target.2}"
+    let why = if major == 13 {
+        "Nock 13.5.5 backports a timer-reference leak fix: completed timeout/immediate callbacks no longer remain strongly referenced by the internal timer tracking sets, and unused interval spying is removed. It also includes the earlier Jest-related leak fix from 13.5.1. This can reduce retained memory in long or repeatedly executed test suites, but does not establish a whole-suite speedup."
+    } else {
+        "Nock 14.0.11 updates @mswjs/interceptors to the 0.41 line, which removes passthrough socket listeners on close and correctly frees HTTP parsers. These upstream memory/resource leak fixes can reduce retention during repeated HTTP tests; no fixed reduction in memory or CI time is established."
+    }
+    let (line, col) = rd_package_json_key_location(text, "nock")
+    let meta = RuleMeta.new(
+        "prefer-nock-memory-fixes",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-nock-memory-fixes.md",
+    )
+    let suggestion = "Upgrade Nock to at least $milestone within the existing $major.x major and regenerate the lockfile with the current package manager. Verify the resolved interceptor dependencies, supported Node.js versions, and test-runner compatibility. Preserve request assertions, timer semantics, cleanup, and network-blocking policy; do not migrate to another major solely for this finding.".clone()
+    let ai = "Review package.json:$line, upgrade the root nock dependency from $version to at least $milestone without crossing $major.x, and regenerate its lockfile. Check resolved interceptor dependencies and Node/test-runner compatibility. Retain done/isDone assertions, cleanup, network isolation, and intentional delays; measure repeated-run memory and total test duration.".clone()
+    let diagnostic = rd_build_diagnostic(
+        context,
+        meta,
+        "package.json",
+        "Repository Nock version evidence is $version, below the $milestone memory-fix milestone.".clone(),
+        why,
+        suggestion,
+        "Compare peak heap/RSS, retained memory across repeated test runs, pending handles, and complete suite time. Keep the same HTTP client, fixtures, real/fake timer policy, request assertions, and cleanup behavior; distinguish leak prevention from throughput improvement.",
+        ai,
+        50,
+        .None,
+        .None,
+    )
+    diagnostic.location.line = line
+    diagnostic.location.column = col
+    findings.push(diagnostic)
+    findings
+}
+
+pub fn collect_prefer_msw_2_memory_fixes_with_cache(
+    context: RuleContext,
+    mut cache: RepositoryTextCache,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let findings = Vec.new()
+    let .Some(scan) = context.scan_context else { return findings }
+    let package_text = scan.cached_text("package.json") ?? { return findings }
+    let pkg = parse_package_json_object_text(package_text) ?? { return findings }
+    let version = effective_dependency_version_spec_for_manifest(
+        scan,
+        pkg,
+        "msw".split("|"),
+        "package.json",
+    ) ?? { return findings }
+    if version_spec_is_below(version, (2, 10, 2)) != .Some(false) {
+        return findings
+    }
+    if version_spec_is_below(version, (2, 12, 8)) != .Some(true) {
+        return findings
+    }
+    let candidates: Vec<str> = Vec.new()
+    for path in scan.cached_paths() {
+        if source_js_is_source(path)
+            && !source_js_ignored_generated_path(path)
+        {
+            candidates.push(path.clone())
+        }
+    }
+    candidates.sort_by { a, b => source_js_msw_file_compare(a, b) }
+    let evidence = ""
+    let count: u64 = 0
+    for path in candidates {
+        if count >= 200 {
+            break
+        }
+        count += 1
+        let text = scan.lazy_text_read_cached_view(mut cache, path.clone()) ?? continue
+        if text.len() == 0 || text.len() > 500000 || !text.contains("msw/node") {
+            continue
+        }
+        if source_js_msw_node_import_evidence(path, text.clone()) {
+            evidence = path.clone()
+            break
+        }
+    }
+    if evidence.len() == 0 {
+        return findings
+    }
+    let (line, col) = rd_package_json_key_location(package_text, "msw")
+    let meta = RuleMeta.new(
+        "prefer-msw-2-memory-fixes",
+        .Warning,
+        .Medium,
+        "docs/rules/prefer-msw-2-memory-fixes.md",
+    )
+    let diagnostic = rd_build_diagnostic(
+        context,
+        meta,
+        "package.json",
+        "Repository uses MSW $version with a Node setupServer import in $evidence, below the 2.12.8 memory-fix milestone.".clone(),
+        "MSW 2.12.8 updates @mswjs/interceptors to the 0.41 line, which removes passthrough socket listeners on close and correctly frees HTTP parsers. An upstream Node reproduction and a local repeated-request comparison show reduced retained heap with this update. This addresses specific resource leaks, not all memory issues, and does not establish faster individual requests or a whole-CI speedup. Import presence alone does not prove CI execution.",
+        "Upgrade MSW to at least 2.12.8 within the existing 2.x major and regenerate the lockfile with the current package manager. Verify resolved interceptor dependencies, Node.js and test-runner compatibility. Preserve request assertions, passthrough/network policy, timer behavior, resetHandlers() and close() cleanup. Do not blindly override @mswjs/interceptors or migrate to MSW 3 solely for this finding.",
+        "Compare GC-settled retained heap across repeated requests, peak RSS, worker restarts/OOMs and complete suite time using the same Node.js version, HTTP client, passthrough behavior, fixtures and cleanup. A lower heap slope is not proof of a lower RSS peak or a faster CI job.",
+        "Review root package.json and Node mocking in $evidence. Upgrade MSW $version to at least 2.12.8 while staying on 2.x, regenerate its lockfile, and verify resolved interceptor dependencies and runner compatibility. Preserve request assertions, network policy, timers, resetHandlers and close cleanup. Measure repeated-run heap and actual suite time; do not force a major migration, transitive override, or removal of mocks.".clone(),
+        50,
+        .None,
+        .None,
+    )
+    diagnostic.location.line = line
+    diagnostic.location.column = col
+    findings.push(diagnostic)
+    findings
+}
+
+pub fn collect_testcontainers_node_fixed_sleep_after_start_with_cache(
+    context: RuleContext,
+    mut cache: RepositoryTextCache,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let findings = Vec.new()
+    let .Some(scan) = context.scan_context else { return findings }
+    let files: Vec<str> = Vec.new()
+    for path in scan.cached_paths() {
+        if source_js_is_source(path)
+            && !source_js_ignored_generated_path(path)
+        {
+            files.push(path.clone())
+        }
+    }
+    files.sort()
+    let meta = RuleMeta.new(
+        "testcontainers-node-fixed-sleep-after-start",
+        .Warning,
+        .Medium,
+        "docs/rules/testcontainers-node-fixed-sleep-after-start.md",
+    )
+    let count: u64 = 0
+    for file in files {
+        if count >= 200 {
+            break
+        }
+        count += 1
+        let source = scan.lazy_text_read_cached_view(mut cache, file.clone()) ?? continue
+        if source.len() == 0 || source.len() > 500000
+            || !source.contains("testcontainers") || !source.contains("start")
+        {
+            continue
+        }
+        for hit in source_js_testcontainers_node_sleeps(file, source.clone()) {
+            let (line, col) = line_column_for_index(source.clone(), hit.offset)
+            let millis = hit.millis
+            let diagnostic = rd_build_diagnostic(
+                context,
+                meta,
+                file,
+                "${file} waits a fixed $millis ms immediately after awaiting Testcontainers startup.".clone(),
+                "Awaiting Testcontainers start() already applies its configured wait strategy. A following fixed delay adds its full duration on every execution, even if the service is ready sooner, and may still be insufficient on slow CI runners. Port readiness is not necessarily application readiness; source presence alone does not prove CI execution or a measured whole-suite speedup.",
+                "Review what the delay protects. Replace startup padding with a bounded withWaitStrategy(Wait.forHttp(...)), healthcheck, log, or application-specific readiness condition. Retain intentional elapsed-time assertions or required stabilization. Preserve startup timeouts, request assertions, isolation, stop()/cleanup, and Ryuk; do not simply delete synchronization or enable cross-run reuse.",
+                "Measure startup-to-ready and total suite duration across repeated cold and slow-runner runs. Count executions of this delay, include readiness-check overhead, and verify timeout/failure paths, stabilization, and cleanup. One successful fast run does not prove the sleep is unnecessary.",
+                "Review the fixed $millis ms delay after Testcontainers startup in $file. Determine whether it is readiness padding, stabilization, or an elapsed-time assertion. Replace only padding with the correct bounded wait strategy. Preserve isolation, assertions, timeouts, stop/cleanup, and Ryuk; do not introduce cross-run reuse or assume shared containers outperform per-test parallel startup. Measure actual suite impact.".clone(),
+                50,
+                .None,
+                .None,
+            )
+            diagnostic.location.line = line
+            diagnostic.location.column = col
+            findings.push(diagnostic)
+        }
+    }
+    findings
+}

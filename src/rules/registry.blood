@@ -350,7 +350,7 @@ pub fn evaluate_workflow_rule(id: str, workflow: WorkflowDocument, mut context: 
         "prefer-ruff-format-over-black" => check_prefer_ruff_format_over_black(workflow, context),
         "prefer-standard-arm-runner-for-api-cli" => check_prefer_standard_arm_runner_for_api_cli(workflow),
         "prefer-standard-arm-runner-for-portable-tooling" => check_prefer_standard_arm_runner_for_portable_tooling(workflow),
-        "prefer-sparse-checkout-for-scoped-workflow" => check_prefer_sparse_checkout_for_scoped_workflow(workflow),
+        "prefer-sparse-checkout-for-scoped-workflow" => psc_check_with_precedents(workflow, context.repository.repo_precedents.sparse_checkout_scoped),
         "prefer-elixir-parallel-deps-compile" => check_prefer_elixir_parallel_deps_compile(workflow),
         "depot-xcode-xcconfig-override" => check_depot_xcode_xcconfig_override(workflow),
         "prefer-download-artifact-v8-for-archives" => check_prefer_download_artifact_v8_for_archives(workflow),
@@ -393,7 +393,7 @@ pub fn evaluate_workflow_rule(id: str, workflow: WorkflowDocument, mut context: 
         "prefer-nextjs-16-minor-performance-milestone" => check_prefer_nextjs_16_minor_performance_milestone(workflow, context),
         "prefer-storybook-6-minor-performance-milestone" => check_prefer_storybook_6_minor_performance_milestone(workflow, context),
         "prefer-storybook-7-minor-performance-milestone" => check_prefer_storybook_7_minor_performance_milestone(workflow, context),
-        "deep-checkout-without-need" => check_deep_checkout_without_need(workflow, context),
+        "deep-checkout-without-need" => check_deep_checkout_without_need_cached(workflow, context),
         "go-test-repeats-vet-after-go-vet" => check_go_test_repeats_vet_after_go_vet_with_context(workflow, context),
         "go-build-before-race-test" => check_go_build_before_race_test(workflow),
         "go-test-broad-package-serial-p-one" => check_go_test_broad_package_serial_p_one(workflow),
@@ -649,10 +649,11 @@ fn registry_max_findings_refiner(
 /// TS evaluateRules() first phase for one workflow: non-precheck rules only
 /// (unless repositoryOnly, which evaluates the two repository-scoped workflow
 /// rules and skips coarse-to-fine).
-pub fn evaluate_workflow_non_precheck_rules(
+fn registry_non_precheck_rules(
     mut workflow: WorkflowDocument,
     mut context: RuleContext,
     repository_only: bool,
+    checkout_results: Option<Vec<Diagnostic>>,
 ) -> Vec<Diagnostic> {
     fill_workflow_fact_caches(mut workflow)
     let workflow_path = workflow.relative_path.clone()
@@ -708,7 +709,14 @@ pub fn evaluate_workflow_non_precheck_rules(
                 }
                 evaluated_any = true
                 let _ = evaluated_ids.insert(id.clone())
-                let diagnostics = evaluate_workflow_rule(id, workflow, mut context)
+                let diagnostics = if id == "deep-checkout-without-need" {
+                    match checkout_results {
+                        .Some(results) => results.clone(),
+                        .None => check_deep_checkout_without_need_cached(workflow, context)
+                    }
+                } else {
+                    evaluate_workflow_rule(id, workflow, mut context)
+                }
                 let raw_len = diagnostics.len()
                 if raw_len > 0 {
                     let _ = fired_ids.insert(id.clone())
@@ -739,6 +747,19 @@ pub fn evaluate_workflow_non_precheck_rules(
         .Some(workflow_path.clone()),
     )
     registry_max_findings_refiner(raw_results, workflow_path, mut context)
+}
+
+/// Workflow rule evaluation for repository scans. Runs the Cargo build-script
+/// history check with filesystem evidence before falling back to cached text.
+pub fn evaluate_workflow_non_precheck_rules(
+    mut workflow: WorkflowDocument,
+    mut context: RuleContext,
+    repository_only: bool,
+) -> Vec<Diagnostic> needs { std.sys.Fs } {
+    let checkout_results: Option<Vec<Diagnostic>> = if repository_only { .None } else {
+        .Some(check_deep_checkout_without_need(workflow, context))
+    }
+    registry_non_precheck_rules(mut workflow, mut context, repository_only, checkout_results)
 }
 
 fn registry_precheck_source_has_ci(source: str, needle: str) -> bool {
@@ -1051,10 +1072,11 @@ pub fn evaluate_all_workflow_rules_with_context(
     mut workflow: WorkflowDocument,
     mut context: RuleContext,
 ) -> Vec<Diagnostic> {
-    let findings = evaluate_workflow_non_precheck_rules(
+    let findings = registry_non_precheck_rules(
         mut workflow,
         mut context,
         false,
+        .None,
     )
     let wf_copy = workflow.clone()
     let pre: Vec<WorkflowDocument> = Vec.new()

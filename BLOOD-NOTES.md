@@ -1,6 +1,14 @@
 # Blood 言語メモ (port 中に学んだこと / 不具合 / 要望)
 
-actions-performance-lint の Blood port で実際に踏んだものだけ。現在の toolchain は 0.0.25 (移行前は 0.0.19)。
+actions-performance-lint の Blood port で実際に踏んだものだけ。現在の toolchain は 0.0.26 (移行前は 0.0.19)。
+
+### 0.0.26 への更新
+
+- [リリースノート](https://github.com/anomalyco/blood/releases/tag/v0.0.26)。`package.blood` で版を固定し、`blood pkg update` で `git`、`walk` と推移依存を同期する。
+- UTF-8 の探索起点は `walk.Options.from_strs`。`Walk.next()` は UTF-8 名だけを返す。生の OS パスを扱う場合だけ `next_raw()` を使う。
+- `entry.rel`、`entry.name`、`entry.path` は `OsPath`。文字列として扱う箇所では `.to_str()` の失敗を処理する。直下だけを列挙する指定は `opts.max_depth = .Some(1)`。
+- 借用した文字列を含む `Option` を所有値に変える箇所では `.cloned()` を使う。
+- パターンの `{ CONST }` はローカル束縛になる。定数との照合には `{ CONST: CONST }` と書く。
 
 ## 学んだこと: 言語仕様の罠
 

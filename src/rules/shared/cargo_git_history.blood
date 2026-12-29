@@ -1,0 +1,402 @@
+namespace actions_performance_lint
+
+// Port of src/rules/shared/cargo-git-history.ts.
+
+fn cgh_skip_ws(text: str, start: u64) -> u64 {
+    let i = start
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12 {
+            i += 1
+        } else {
+            break
+        }
+    }
+    i
+}
+
+fn cgh_trim_end_ws(text: str) -> str {
+    let end = text.len()
+    while end > 0 {
+        let b = text.byte(end - 1)
+        if b == 32 || b == 9 || b == 13 || b == 11 || b == 12 {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    text[..end].clone()
+}
+
+fn cgh_package_section(manifest: str) -> Option<str> {
+    let out = ""
+    let found = false
+    let in_package = false
+    for raw in manifest.split("\n") {
+        if in_package {
+            if raw.starts_with("[") {
+                break
+            }
+            out.push(raw)
+            out.push("\n")
+            continue
+        }
+        if cgh_trim_end_ws(raw) == "[package]" {
+            in_package = true
+            found = true
+        }
+    }
+    if !found {
+        return .None
+    }
+    .Some(out)
+}
+
+fn cgh_build_is_false(section: str) -> bool {
+    for raw in section.split("\n") {
+        let line = raw.trim_start().clone()
+        if !line.starts_with("build") {
+            continue
+        }
+        if line.len() > 5 {
+            let b = line.byte(5)
+            if b != 32 && b != 9 && b != 61 {
+                continue
+            }
+        }
+        let i = cgh_skip_ws(line, 5)
+        if i >= line.len() || line.byte(i) != 61 {
+            continue
+        }
+        let j = cgh_skip_ws(line, i + 1)
+        if !starts_with_at(line, j, "false") {
+            continue
+        }
+        let after = j + 5
+        if after >= line.len() {
+            return true
+        }
+        let b = line.byte(after)
+        let word = (b >= 48 && b <= 57) || (b >= 65 && b <= 90)
+            || (b >= 97 && b <= 122) || b == 95
+        if !word {
+            return true
+        }
+    }
+    false
+}
+
+fn cgh_build_file(section: str) -> Option<str> {
+    for raw in section.split("\n") {
+        let line = raw.trim_start().clone()
+        if !line.starts_with("build") {
+            continue
+        }
+        if line.len() > 5 {
+            let b = line.byte(5)
+            if b != 32 && b != 9 && b != 61 {
+                continue
+            }
+        }
+        let i = cgh_skip_ws(line, 5)
+        if i >= line.len() || line.byte(i) != 61 {
+            continue
+        }
+        let j = cgh_skip_ws(line, i + 1)
+        if j >= line.len() {
+            continue
+        }
+        let q = line.byte(j)
+        if q != 34 && q != 39 {
+            continue
+        }
+        let start = j + 1
+        let mut_end = start
+        while mut_end < line.len() && line.byte(mut_end) != q {
+            mut_end += 1
+        }
+        if mut_end > start && mut_end < line.len() {
+            return .Some(line[start..mut_end].clone())
+        }
+    }
+    .Some("build.rs")
+}
+
+fn cgh_strip_comments(source: str) -> str {
+    let no_block = ""
+    let i: u64 = 0
+    while i < source.len() {
+        if i + 1 < source.len() && source.byte(i) == 47 && source.byte(i + 1) == 42 {
+            let close_rel = source[i + 2..].find("*/") ?? source.len()
+            if i + 2 + close_rel >= source.len() {
+                break
+            }
+            i = i + 2 + close_rel + 2
+            continue
+        }
+        push_char_at(mut no_block, source, i)
+        i += 1
+    }
+    let out = ""
+    for raw in no_block.split("\n") {
+        if raw.trim_start().starts_with("//") {
+            continue
+        }
+        out.push(raw)
+        out.push("\n")
+    }
+    out
+}
+
+fn cgh_word_at(text: str, start: u64, word: str) -> bool {
+    if !starts_with_at(text, start, word) {
+        return false
+    }
+    let after = start + word.len()
+    if after >= text.len() {
+        return true
+    }
+    let b = text.byte(after)
+    !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
+}
+
+fn cgh_literal_command_pair(source: str) -> bool {
+    let i: u64 = 0
+    while i < source.len() {
+        let b = source.byte(i)
+        if b != 34 && b != 39 {
+            i += 1
+            continue
+        }
+        let quote = b
+        let start = i + 1
+        let mut_end = start
+        while mut_end < source.len() && source.byte(mut_end) != quote {
+            mut_end += 1
+        }
+        if mut_end >= source.len() {
+            break
+        }
+        if source[start..mut_end] == "git" {
+            let j = cgh_skip_ws(source, mut_end + 1)
+            if j < source.len() && source.byte(j) == 44 {
+                j = cgh_skip_ws(source, j + 1)
+                if j < source.len() && (source.byte(j) == 34 || source.byte(j) == 39) {
+                    let next = j + 1
+                    for verb in ["describe", "log", "rev-list"] {
+                        if cgh_word_at(source, next, verb) {
+                            let after = next + verb.len()
+                            if after < source.len() && (source.byte(after) == 34 || source.byte(after) == 39) {
+                                return true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i = mut_end + 1
+    }
+    false
+}
+
+fn cgh_command_new_git_args(source: str) -> bool {
+    let needle = "Command::new(\"git\")"
+    let pos = 0
+    while pos < source.len() {
+        let rel = source[pos..].find(needle) ?? source.len()
+        if pos + rel >= source.len() {
+            return false
+        }
+        let i = cgh_skip_ws(source, pos + rel + needle.len())
+        if i >= source.len() || source.byte(i) != 46 {
+            pos = pos + rel + 1
+            continue
+        }
+        i = cgh_skip_ws(source, i + 1)
+        let method_end: u64 = 0
+        if starts_with_at(source, i, "args(") {
+            method_end = i + 5
+        } else if starts_with_at(source, i, "arg(") {
+            method_end = i + 4
+        } else {
+            pos = pos + rel + 1
+            continue
+        }
+        let j = method_end
+        while j < source.len() && source.byte(j) != 59 {
+            if source.byte(j) == 34 {
+                let start = j + 1
+                let k = start
+                while k < source.len() && source.byte(k) != 34 {
+                    k += 1
+                }
+                if k <= source.len() {
+                    let word = source[start..k]
+                    if word == "describe" || word == "log" || word == "rev-list" {
+                        return true
+                    }
+                    j = k + 1
+                    continue
+                }
+            }
+            j += 1
+        }
+        pos = pos + rel + 1
+    }
+    false
+}
+
+fn cgh_source_reads_history(source: str) -> bool {
+    let cleaned = cgh_strip_comments(source)
+    cgh_literal_command_pair(cleaned) || cgh_command_new_git_args(cleaned)
+}
+
+fn cgh_within(root: str, target: str) -> bool {
+    if root == "/" {
+        return target.starts_with("/")
+    }
+    target == root || target.starts_with("${root}/")
+}
+
+fn cgh_child_of(root: str, target: str) -> bool {
+    if root == "/" {
+        return target.starts_with("/") && target.len() > 1
+    }
+    if root == "." || root.len() == 0 {
+        return target != "." && target != ".." && !target.starts_with("../")
+            && !target.starts_with("/")
+    }
+    target.starts_with("${root}/")
+}
+
+fn cgh_relative_dir(directory: str) -> Option<str> {
+    let trimmed = directory.trim().replace("\\", "/").clone()
+    if trimmed.starts_with("/") {
+        return .None
+    }
+    let normalized = mbc_posix_normalize(trimmed)
+    if normalized == ".." || normalized.starts_with("../") || normalized.starts_with("/") {
+        return .None
+    }
+    .Some(normalized)
+}
+
+fn cgh_manifest_build_path(
+    directory: str,
+    manifest_text: str,
+    relative_only: bool,
+) -> Option<str> {
+    let .Some(section) = cgh_package_section(manifest_text) else { return .None }
+    if cgh_build_is_false(section) {
+        return .None
+    }
+    let .Some(build_file) = cgh_build_file(section) else { return .None }
+    if build_file.starts_with("/") {
+        return .None
+    }
+    let base = if relative_only {
+        match cgh_relative_dir(directory) {
+            .Some(rel) => rel,
+            .None => return .None
+        }
+    } else {
+        mbc_posix_normalize(directory)
+    }
+    let build_path = mbc_posix_join(base, build_file)
+    if relative_only {
+        if build_path == ".." || build_path.starts_with("../") || build_path.starts_with("/") {
+            return .None
+        }
+    }
+    if !cgh_child_of(base, build_path) {
+        return .None
+    }
+    .Some(build_path)
+}
+
+fn cgh_manifest_file_path(directory: str) -> Option<str> {
+    let base = match cgh_relative_dir(directory) {
+        .Some(rel) => rel,
+        .None => return .None
+    }
+    .Some(mbc_posix_join(base, "Cargo.toml"))
+}
+
+pub fn cargo_build_script_reads_history(
+    scan: RepositoryScanContext,
+    directory: str,
+) -> bool needs { std.sys.Fs } {
+    let root = std.sys.Fs.resolve(scan.repo_root) ?? mbc_posix_normalize(scan.repo_root)
+    let requested = scan.resolve(directory)
+    let dir_stat = try std.sys.Fs.stat(requested)
+    match dir_stat {
+        .Ok(st) => {
+            if st.kind != .Dir {
+                return false
+            }
+        }
+        .Err(_) => return false
+    }
+    let canonical_dir = std.sys.Fs.resolve(requested) ?? ""
+    if canonical_dir.len() == 0 {
+        return false
+    }
+    if !cgh_within(root, canonical_dir) {
+        return false
+    }
+    let manifest_abs = mbc_posix_join(canonical_dir, "Cargo.toml")
+    let manifest_stat = try std.sys.Fs.stat(manifest_abs)
+    match manifest_stat {
+        .Ok(st) => {
+            if st.kind == .Dir {
+                return false
+            }
+        }
+        .Err(_) => return false
+    }
+    let manifest_real = std.sys.Fs.resolve(manifest_abs) ?? ""
+    if manifest_real.len() == 0 {
+        return false
+    }
+    if !cgh_within(root, manifest_real) || !cgh_child_of(canonical_dir, manifest_real) {
+        return false
+    }
+    let manifest = std.sys.Fs.read_text(manifest_real) ?? { return false }
+    let .Some(build_abs) = cgh_manifest_build_path(canonical_dir, manifest, false) else {
+        return false
+    }
+    if !cgh_child_of(canonical_dir, build_abs) {
+        return false
+    }
+    let build_stat = try std.sys.Fs.stat(build_abs)
+    match build_stat {
+        .Ok(st) => {
+            if st.kind == .Dir {
+                return false
+            }
+        }
+        .Err(_) => return false
+    }
+    let build_real = std.sys.Fs.resolve(build_abs) ?? ""
+    if build_real.len() == 0 {
+        return false
+    }
+    if !cgh_within(root, build_real) || !cgh_child_of(canonical_dir, build_real) {
+        return false
+    }
+    let source = std.sys.Fs.read_text(build_real) ?? { return false }
+    cgh_source_reads_history(source)
+}
+
+pub fn cargo_build_script_reads_history_cached(
+    scan: RepositoryScanContext,
+    directory: str,
+) -> bool {
+    let .Some(manifest_path) = cgh_manifest_file_path(directory) else { return false }
+    let .Some(manifest) = scan.cached_text(manifest_path) else { return false }
+    let .Some(build_path) = cgh_manifest_build_path(directory, manifest, true) else {
+        return false
+    }
+    let .Some(source) = scan.cached_text(build_path) else { return false }
+    cgh_source_reads_history(source)
+}

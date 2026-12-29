@@ -78,6 +78,27 @@ priv fn parse_plain_multiline(
         }
         p.line_start = next_ls
         let seg_raw: u64 = scan_plain_fast(src, next_nonws, in_flow)
+        if !in_flow && seg_raw < n && src[seg_raw] == ':'
+            && is_ws_or_eof_at(src, seg_raw + 1u64)
+        {
+            let top: u64 = p.frames.len() - 1u64
+            let fr: Frame = p.frames.get(top)
+            let fk: u16 = fr.kind_flags & FK_MASK
+            if fk == FK_BMAP_VAL {
+                fail make_err(
+                    src,
+                    .Syntax,
+                    first_start,
+                    "Nested mappings are not allowed in compact mappings",
+                )
+            }
+            fail make_err(
+                src,
+                .Syntax,
+                first_start,
+                "Implicit keys need to be on a single line",
+            )
+        }
         let seg_end: u64 = trim_hws_end(src, next_nonws, seg_raw)
         arena_push_bytes(src, mut p, src[next_nonws..seg_end], next_nonws)?
         cur = seg_raw

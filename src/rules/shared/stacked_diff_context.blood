@@ -1,0 +1,50 @@
+namespace actions_performance_lint
+
+// Port of the stacked-diff context transforms in
+// src/rules/shared/stacked-diffs.ts and
+// src/rules/shared/repository-enrichers.ts.
+
+fn sdc_evidence_text(context: RuleContext) -> str {
+    let provider = match context.repository.stacked_diffs.provider {
+        .Some(p) => {
+            if p == "graphite" {
+                "Graphite/stacked diff"
+            } else if p == "github" {
+                "GitHub gh-stack"
+            } else if p == "ghstack" {
+                "ghstack"
+            } else {
+                "stacked diff"
+            }
+        }
+        .None => "stacked diff"
+    }
+    let evidence = if context.repository.stacked_diffs.evidence.len() > 0 {
+        context.repository.stacked_diffs.evidence[0].clone()
+    } else {
+        ""
+    }
+    if evidence.len() > 0 {
+        "${provider} evidence: ${evidence}."
+    } else {
+        "${provider} evidence was found."
+    }
+}
+
+pub fn with_stacked_diff_context(
+    diagnostic: Diagnostic,
+    context: RuleContext,
+    score_bonus: u64,
+    adjustment_why: str,
+    adjustment_ai_handoff: str,
+) -> Diagnostic {
+    if !context.repository.stacked_diffs.likely_used {
+        return diagnostic.clone()
+    }
+    let out = diagnostic.clone()
+    let evidence = sdc_evidence_text(context)
+    out.why = "${out.why} In a repository that appears to use stacked diffs, restacks can update several PR branches and rerun CI even when an upstack diff did not logically change. $adjustment_why $evidence"
+    out.ai_handoff = "${out.ai_handoff} $adjustment_ai_handoff Because stacked diff usage is likely here, preserve required-check semantics while prioritizing changes that reduce restack-triggered duplicate CI."
+    out.score += score_bonus
+    out
+}

@@ -1,0 +1,183 @@
+namespace actions_performance_lint
+
+// JS tooling port parity tests: ESLint warning config parsing, Node --run
+// compatibility ranges, and JS lint migration evidence.
+
+fn jspt_scan(files: Vec<(str, str)>) -> RepositoryScanContext {
+    let scan = RepositoryScanContext.new(".")
+    for pair in files {
+        let _ = scan.known_paths.insert(pair.0.clone())
+        let _ = scan.text_cache.insert(pair.0.clone(), pair.1.clone())
+    }
+    scan
+}
+
+fn jspt_ctx(files: Vec<(str, str)>) -> RuleContext {
+    let ctx = RuleContext.new()
+    ctx.primary_workflow_path = .Some(".github/workflows/ci.yml")
+    ctx.scan_context = .Some(jspt_scan(files).clone())
+    ctx
+}
+
+fn jspt_lint_workflow(run: str) -> WorkflowDocument fails { WorkflowParseError } {
+    let yaml = "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${run}\n"
+    parse_workflow(".github/workflows/ci.yml", "", yaml)?
+}
+
+test "eslint literal flat config parser matches oxc-based literal rules" {
+    assert erwj_flat_warning_names(
+        "export default [{rules: {\"no-debugger\": \"warn\"}}];",
+    ).len() == 1
+    assert erwj_flat_warning_names(
+        "export default [{rules: {\"no-debugger\": \"warn\"}}, {files: [\"**/*.test.js\"], rules: {\"no-debugger\": \"off\"}}];",
+    ).len() == 1
+    assert erwj_flat_warning_names(
+        "export default [{files: [\"**/*.js\"], rules: {\"no-debugger\": \"warn\"}}, {rules: {\"no-debugger\": \"off\"}}];",
+    ).len() == 0
+    assert erwj_flat_warning_names(
+        "export default [{name: 'rules: {\"no-debugger\": \"warn\"}'}];",
+    ).len() == 0
+    assert erwj_flat_warning_names(
+        "export default [{rules: {\"no-debugger\": \"warn\"}, extends: [other]}];",
+    ).len() == 0
+    assert erwj_flat_warning_names(
+        "export default [{rules: {\"no-debugger\": \"warn\"}}, ...other];",
+    ).len() == 0
+    assert erwj_flat_warning_names(
+        "export default [{rules: {\"no-debugger\": \"warn\", ...other}}];",
+    ).len() == 0
+    assert erwj_flat_warning_names(
+        "throw new Error(\"must not execute\"); export default [{rules: {\"no-debugger\": \"warn\"}}];",
+    ).len() == 0
+    assert erwj_flat_warning_names("export default broken syntax").len() == 0
+    assert erwj_flat_warning_names(
+        "export default [{rules: {...base.rules, \"no-debugger\": \"warn\"}}, {files: [\"**/*.js\"]}];",
+    ).len() == 1
+    assert erwj_flat_warning_names(
+        "import tseslint from \"typescript-eslint\"; export default tseslint.config({rules: {\"no-debugger\": \"warn\"}});",
+    ).len() == 1
+    assert erwj_flat_warning_names(
+        "const config = [{rules: {\"no-debugger\": \"warn\"}}]; export default config;",
+    ).len() == 1
+    assert erwj_flat_warning_names(
+        "module.exports = [{rules: {\"no-debugger\": \"warn\"}}];",
+    ).len() == 1
+}
+
+test "eslint legacy config parser accepts JSON env and rejects executed CJS" {
+    let json_cfg = parse_package_json_object_text(
+        "{\"root\":true,\"env\":{\"node\":true},\"rules\":{\"no-debugger\":\"warn\"}}",
+    ) ?? .Null
+    assert erwj_legacy_json_warning_names(json_cfg).len() == 1
+    let extends_cfg = parse_package_json_object_text(
+        "{\"extends\":\"eslint:recommended\",\"rules\":{\"no-debugger\":\"warn\"}}",
+    ) ?? .Null
+    assert erwj_legacy_json_warning_names(extends_cfg).len() == 0
+    assert erwj_legacy_js_warning_names(
+        "module.exports = {root: true, rules: {\"no-debugger\": [1, {}]}};",
+    ).len() == 1
+    assert erwj_legacy_js_warning_names(
+        "throw new Error(\"must not execute\"); module.exports = {rules: {\"no-debugger\": \"warn\"}};",
+    ).len() == 0
+}
+
+test "eslint warning diagnostic uses literal flat and legacy parsing" {
+    let ctx = jspt_ctx([
+        ("package.json", "{\"scripts\":{\"lint\":\"eslint src\",\"check\":\"bun run lint\"}}"),
+        ("eslint.config.js", "export default [{name: 'rules: {\"no-debugger\": \"warn\"}'}];"),
+    ])
+    ctx.eslint.eslint_major = .Some(10)
+    let wf = jspt_lint_workflow("bun run lint")?
+    let wfs = Vec.new()
+    wfs.push(wf)
+    assert collect_consider_eslint_warning_rules_off_in_ci_repository(ctx, wfs).len() == 0
+
+    let legacy = jspt_ctx([
+        ("package.json", "{\"scripts\":{\"lint\":\"eslint --quiet src\",\"check\":\"bun run lint\"}}"),
+        (".eslintrc.json", "{\"root\":true,\"env\":{\"node\":true},\"rules\":{\"no-debugger\":\"warn\"}}"),
+    ])
+    legacy.eslint.eslint_major = .Some(8)
+    let wf_legacy = jspt_lint_workflow("bun run lint")?
+    let wfs_legacy = Vec.new()
+    wfs_legacy.push(wf_legacy)
+    let findings = collect_consider_eslint_warning_rules_off_in_ci_repository(legacy, wfs_legacy)
+    assert findings.len() == 1
+    assert findings[0].rule_id == "consider-eslint-warning-rules-off-in-ci"
+    assert findings[0].message.contains("ESLint 8")
+}
+
+test "node run compatibility proves compound lower bounds" {
+    assert pnr_requires_node22(">=18 >=22")
+    assert pnr_requires_node22("~24.1.0")
+    assert pnr_requires_node22("22")
+    assert pnr_requires_node22(">21")
+    assert pnr_requires_node22("^22 || >=24")
+    assert !pnr_requires_node22(">=18")
+    assert !pnr_requires_node22("<22")
+    assert !pnr_requires_node22("*")
+    assert !pnr_requires_node22("^20 || ^22")
+    assert !pnr_requires_node22(">=20.19.0 || >=22.12.0")
+    assert !pnr_requires_node22(">=22.0.0-rc.1")
+}
+
+test "node run compatibility diagnostic handles compound engine ranges" {
+    let ctx = jspt_ctx([
+        ("package.json", "{\"scripts\":{\"a\":\"npm run b\",\"b\":\"echo b\"},\"engines\":{\"node\":\">=18 >=22\"}}"),
+    ])
+    let findings = collect_package_json_node_run_repository(ctx, Vec.new())
+    assert findings.len() == 1
+    assert findings[0].rule_id == "prefer-node-run-over-npm-run"
+    assert findings[0].ai_handoff.contains("node --run b")
+
+    let old = jspt_ctx([
+        ("package.json", "{\"scripts\":{\"a\":\"npm run b\",\"b\":\"echo b\"},\"engines\":{\"node\":\">=18\"}}"),
+    ])
+    assert collect_package_json_node_run_repository(old, Vec.new()).len() == 0
+}
+
+test "root lockfile helper resolves direct CDK library rather than nested copy" {
+    let scan = jspt_scan([
+        ("package.json", "{\"devDependencies\":{\"aws-cdk-lib\":\"^2.0.0\"}}"),
+        ("package-lock.json", "{\"lockfileVersion\":3,\"packages\":{\"\":{\"devDependencies\":{\"aws-cdk-lib\":\"^2.0.0\"}},\"node_modules/aws-cdk-lib\":{\"version\":\"2.263.0\"},\"node_modules/other/node_modules/aws-cdk-lib\":{\"version\":\"2.267.0\"}}}"),
+    ])
+    assert rlf_read_locked_root_version(scan, "aws-cdk-lib") == .Some("2.263.0")
+    let no_lock = jspt_scan([
+        ("package.json", "{\"devDependencies\":{\"aws-cdk-lib\":\"2.263.0\"}}"),
+    ])
+    assert rlf_read_locked_root_version(no_lock, "aws-cdk-lib").is_none()
+}
+
+test "prefer oxlint repository diagnostic requires explicit eslint evidence" {
+    let scan = jspt_scan([
+        ("package.json", "{\"devDependencies\":{\"lint-staged\":\"16.0.0\"},\"lint-staged\":{\"*.ts\":[\"eslint --fix\"]}}"),
+    ])
+    assert !jsl_has_eslint_evidence(scan)
+    let ctx = jspt_ctx([
+        ("package.json", "{\"devDependencies\":{\"lint-staged\":\"16.0.0\"},\"lint-staged\":{\"*.ts\":[\"eslint --fix\"]}}"),
+    ])
+    ctx.eslint.uses_eslint = true
+    assert collect_prefer_oxlint_over_eslint_repository(ctx).len() == 0
+
+    let dep_scan = jspt_scan([
+        ("package.json", "{\"devDependencies\":{\"eslint\":\"^9.0.0\"}}"),
+    ])
+    assert jsl_has_eslint_evidence(dep_scan)
+    let dep_ctx = jspt_ctx([
+        ("package.json", "{\"devDependencies\":{\"eslint\":\"^9.0.0\"}}"),
+    ])
+    dep_ctx.eslint.uses_eslint = true
+    assert collect_prefer_oxlint_over_eslint_repository(dep_ctx).len() == 1
+
+    let script_ctx = jspt_ctx([
+        ("package.json", "{\"scripts\":{\"lint\":\"eslint src\"}}"),
+    ])
+    script_ctx.eslint.uses_eslint = true
+    assert collect_prefer_oxlint_over_eslint_repository(script_ctx).len() == 1
+
+    let config_ctx = jspt_ctx([
+        ("package.json", "{}"),
+        ("eslint.config.js", "export default [];"),
+    ])
+    config_ctx.eslint.uses_eslint = true
+    assert collect_prefer_oxlint_over_eslint_repository(config_ctx).len() == 1
+}

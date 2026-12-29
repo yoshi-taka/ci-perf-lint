@@ -180,7 +180,7 @@ tag push との差分:
 
 ## 補足
 
-- **CI 上の実行環境**: Node 24 / Bun 1.5 / Blood 0.0.25。
+- **CI 上の実行環境**: Node 24 / Bun 1.5 / Blood 0.0.26。
 - **npm publish 認証**: `.github/workflows/publish.yml` は `environment: npm` と OIDC (`id-token: write`) を使う。
 - **publish 失敗時**: tag workflow は同じ version のまま再実行できる。公開済みなら publish をスキップする。registry の通信・認証エラーは「未公開」とみなさず停止する。dispatch で再実行する場合は意図せず再 bump しないよう入力を確認する。
 - **publish → docs deploy**: stable tag の publish 成功後、同じ `.github/workflows/publish.yml` の `docs` job がその commit を `docs-main` に非 force push する。緊急時のみ `.github/workflows/docs-main.yml` を workflow_dispatch で手動実行できる。初期設定・Pages 移行は [Docs Site Publishing](docs-site-publishing.md) を参照。

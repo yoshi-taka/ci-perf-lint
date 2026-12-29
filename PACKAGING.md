@@ -4,6 +4,10 @@ The Blood package produces standalone native executables. Release archives and
 the `ci-perf-lint` npm package are built from the same binaries.
 The release build is self-contained (`ci-perf-lint --version`).
 
+Stable tag builds use `scripts/archive-npm-binaries.sh` to attach all five
+platform archives and `SHA256SUMS` to GitHub Releases. The standalone build
+below also supports signing and per-archive metadata.
+
 ## Build an archive
 
 ```sh
@@ -107,9 +111,9 @@ generated `dist/` artifacts.
 ## CI build verification
 
 `.github/workflows/ci.yml` has a `blood` matrix job that installs the pinned
-Blood `0.0.25` toolchain and runs native checks on Linux x86_64
+Blood `0.0.26` toolchain and runs native checks on Linux x86_64
 (`ubuntu-24.04`) and Linux arm64 (`ubuntu-24.04-arm`), plus a Windows x86_64
-job on `windows-2025` (pinned LLVM 21.1.8, PowerShell installer). All jobs run
+job on `windows-2025` (pinned LLVM 21.1.8, PowerShell installer). These native jobs run
 `blood pkg fetch` (to verify and materialize locked dependencies into the
 compiler cache), then `blood check`, `blood test` (Linux/Windows),
 `blood build --release --lto full --strip-blame`, and a `--version` + workflow-only self-audit smoke run. `--strip-blame` removes the `__blood_loc` and `__blood_blame` sections (source paths/line metadata), trimming the release binary by about 0.82 MB on macOS arm64.

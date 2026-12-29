@@ -158,17 +158,28 @@ pub fn rd_gate_uses_babel(scan: RepositoryScanContext) -> bool needs { std.sys.F
     false
 }
 
-pub fn rd_gate_uses_playwright(scan: RepositoryScanContext) -> bool needs { std.sys.Fs } {
-    let pkg = rdg_root_pkg(scan)
-    let pkg_text = ascii_lower(scan.cached_text("package.json") ?? "")
-    if rdg_pkg_dep_has(pkg, "@playwright/test")
-        || rdg_pkg_dep_has(pkg, "playwright")
-        || rdg_pkg_dep_has(pkg, "playwright-core")
-        || pkg_text.contains("@playwright/test")
-        || pkg_text.contains("playwright-core")
-        || wa_has_word(pkg_text, "playwright")
-    {
-        return true
+pub fn rd_gate_uses_playwright(
+    scan: RepositoryScanContext,
+    has_framework_evidence: bool,
+) -> bool needs { std.sys.Fs } {
+    if !has_framework_evidence {
+        return false
+    }
+    let pkg_opt = scan.load_package_json("package.json").value
+    if pkg_opt is .Some(pkg) {
+        if rdg_pkg_dep_has(pkg, "@playwright/test")
+            || rdg_pkg_dep_has(pkg, "playwright")
+            || rdg_pkg_dep_has(pkg, "playwright-core")
+        {
+            return true
+        }
+        let pkg_text = ascii_lower(scan.cached_text("package.json") ?? "")
+        if pkg_text.contains("@playwright/test")
+            || pkg_text.contains("playwright-core")
+            || wa_has_word(pkg_text, "playwright")
+        {
+            return true
+        }
     }
     let configs = "playwright.config.js|playwright.config.ts|playwright.config.mjs|playwright.config.mts"
         .split("|")
@@ -192,30 +203,6 @@ pub fn rd_gate_uses_playwright(scan: RepositoryScanContext) -> bool needs { std.
     false
 }
 
-pub fn rd_gate_uses_jvm(context: RuleContext, workflows: Vec<WorkflowDocument>) -> bool {
-    let _ = workflows;
-    let .Some(scan) = context.scan_context else { return false }
-    let _ = context
-    for name in [
-        "pom.xml", "mvnw", "mvnw.cmd", "gradlew", "gradlew.bat",
-        "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
-        "build.sbt",
-    ] {
-        if scan.cached_has(name) {
-            return true
-        }
-    }
-    for dir in [
-        "src/main/java", "src/test/java", "src/main/kotlin", "src/test/kotlin",
-        "src/main/scala", "src/main/groovy",
-    ] {
-        if scan.cached_has(dir) {
-            return true
-        }
-    }
-    false
-}
-
 struct RdGatePresence {
     tool_presence: Map<str, bool>
     ecosystems: Map<str, bool>
@@ -223,6 +210,27 @@ struct RdGatePresence {
 
 fn rdg_presence_put(mut presence: Map<str, bool>, key: str) {
     let _ = presence.insert(key.clone(), true)
+}
+
+fn rdg_runs_rye_sync(text: str) -> bool {
+    if !text.contains("rye") {
+        return false
+    }
+    for invocation in shell_invocations(text, false) {
+        if invocation.len() >= 2 && invocation[0] == "rye" && invocation[1] == "sync" {
+            return true
+        }
+    }
+    false
+}
+
+fn rdg_lines_run_rye_sync(lines: Vec<str>) -> bool {
+    for line in lines {
+        if rdg_runs_rye_sync(line) {
+            return true
+        }
+    }
+    false
 }
 
 fn rdg_join_nl(items: Vec<str>) -> str {
@@ -266,6 +274,9 @@ fn rdg_collect_presence(
         detect_tool_presence(gl_blob).presence.for_each { key, present =>
             if present { let _ = tool_presence.insert(key.clone(), true) }
         }
+        if rdg_lines_run_rye_sync(gl_lines) {
+            let _ = tool_presence.insert("hasPython", true)
+        }
         let bk_lines: Vec<str> = Vec.new()
         for doc in scan.buildkite_docs.clone() {
             for step in doc.steps.clone() {
@@ -281,6 +292,9 @@ fn rdg_collect_presence(
         detect_tool_presence(bk_blob).presence.for_each { key, present =>
             if present { let _ = tool_presence.insert(key.clone(), true) }
         }
+        if rdg_lines_run_rye_sync(bk_lines) {
+            let _ = tool_presence.insert("hasPython", true)
+        }
         let cc_lines: Vec<str> = Vec.new()
         for doc in scan.circleci_docs.clone() {
             for job in doc.jobs.clone() {
@@ -292,6 +306,9 @@ fn rdg_collect_presence(
         let cc_blob = ascii_lower(rdg_join_nl(cc_lines))
         detect_tool_presence(cc_blob).presence.for_each { key, present =>
             if present { let _ = tool_presence.insert(key.clone(), true) }
+        }
+        if rdg_lines_run_rye_sync(cc_lines) {
+            let _ = tool_presence.insert("hasPython", true)
         }
     }
     let ecosystem_map = "javascript:hasNpmEcosystem|docker:hasDockerBuild|terraform:hasTerraform|python:hasPython|datadog:hasDatadog|elixir:hasElixir"
@@ -468,6 +485,450 @@ fn rdg_looks_like_js_frameworks(scan: RepositoryScanContext) -> bool needs { std
     false
 }
 
+pub fn rd_repository_has_python_ecosystem(
+    context: RuleContext,
+    workflows: Vec<WorkflowDocument>,
+) -> bool {
+    let presence = rdg_collect_presence(context, workflows)
+    rdg_eco(presence, "python")
+}
+
+fn rdg_is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn rdg_text_has_word_ci(lower_in: str, word: str) -> bool {
+    let lower = ascii_lower(lower_in)
+    let needle = ascii_lower(word)
+    if needle.len() == 0 || lower.len() < needle.len() {
+        return false
+    }
+    let mut_pos: u64 = 0
+    while mut_pos + needle.len() <= lower.len() {
+        let slice = lower[mut_pos..]
+        let rel = slice.find(needle) ?? slice.len()
+        if rel >= slice.len() {
+            return false
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || !rdg_is_word_byte(lower.byte(idx - 1))
+        let after = idx + needle.len()
+        let after_ok = after >= lower.len() || !rdg_is_word_byte(lower.byte(after))
+        if before_ok && after_ok {
+            return true
+        }
+        mut_pos = idx + 1
+    }
+    false
+}
+
+fn rdg_text_has_word_then_char(lower_in: str, word: str, ch: u8) -> bool {
+    let lower = ascii_lower(lower_in)
+    let needle = ascii_lower(word)
+    if needle.len() == 0 || lower.len() < needle.len() {
+        return false
+    }
+    let mut_pos: u64 = 0
+    while mut_pos + needle.len() <= lower.len() {
+        let slice = lower[mut_pos..]
+        let rel = slice.find(needle) ?? slice.len()
+        if rel >= slice.len() {
+            return false
+        }
+        let idx = mut_pos + rel
+        let before_ok = idx == 0 || !rdg_is_word_byte(lower.byte(idx - 1))
+        let mut_after = idx + needle.len()
+        let after_ok = mut_after >= lower.len() || !rdg_is_word_byte(lower.byte(mut_after))
+        if before_ok && after_ok {
+            while mut_after < lower.len() {
+                let b = lower.byte(mut_after)
+                if b == 32 || b == 9 || b == 10 || b == 13 {
+                    mut_after += 1
+                } else {
+                    break
+                }
+            }
+            if mut_after < lower.len() && lower.byte(mut_after) == ch {
+                return true
+            }
+        }
+        mut_pos = idx + 1
+    }
+    false
+}
+
+fn rdg_has_root_any(scan: RepositoryScanContext, names: Vec<str>) -> bool needs { std.sys.Fs } {
+    for name in names {
+        if rdg_has_root_file(scan, name) {
+            return true
+        }
+    }
+    false
+}
+
+fn rdg_pkg_quoted_value_has_word_ci(text_in: str, word: str) -> bool {
+    let lower = ascii_lower(text_in)
+    let n = lower.len()
+    let mut_i: u64 = 0
+    while mut_i < n {
+        let q = lower.byte(mut_i)
+        if q == 34 || q == 39 || q == 96 {
+            let mut_j = mut_i + 1
+            while mut_j < n && lower.byte(mut_j) != q {
+                mut_j += 1
+            }
+            if mut_j < n {
+                let mut_k = mut_j + 1
+                while mut_k < n {
+                    let b = lower.byte(mut_k)
+                    if b == 32 || b == 9 || b == 10 || b == 13 {
+                        mut_k += 1
+                    } else {
+                        break
+                    }
+                }
+                if mut_k < n && lower.byte(mut_k) == 58 {
+                    mut_k += 1
+                    while mut_k < n {
+                        let b = lower.byte(mut_k)
+                        if b == 32 || b == 9 || b == 10 || b == 13 {
+                            mut_k += 1
+                        } else {
+                            break
+                        }
+                    }
+                    if mut_k < n {
+                        let q2 = lower.byte(mut_k)
+                        if q2 == 34 || q2 == 39 || q2 == 96 {
+                            let mut_e = mut_k + 1
+                            while mut_e < n && lower.byte(mut_e) != q2 {
+                                mut_e += 1
+                            }
+                            if mut_e < n
+                                && rdg_text_has_word_ci(lower[mut_k + 1..mut_e].clone(), word)
+                            {
+                                return true
+                            }
+                        }
+                    }
+                }
+                mut_i = mut_j + 1
+                continue
+            }
+        }
+        mut_i += 1
+    }
+    false
+}
+
+fn rdg_prettier_uses(scan: RepositoryScanContext) -> bool needs { std.sys.Fs } {
+    let configs = ".prettierrc|.prettierrc.json|.prettierrc.json5|.prettierrc.yaml|.prettierrc.yml|.prettierrc.js|.prettierrc.cjs|.prettierrc.mjs|.prettierrc.toml|prettier.config.js|prettier.config.cjs|prettier.config.mjs|prettier.config.ts|prettier.config.cts|prettier.config.mts"
+        .split("|")
+    for name in configs {
+        if rdg_has_root_file(scan, name) {
+            return true
+        }
+    }
+    let entry = scan.load_package_json("package.json")
+    let .Some(pkg) = entry.value else { return false }
+    let text_opt: Option<str> = match entry.text {
+        .Some(text) => .Some(text),
+        .None => match scan.cached_text("package.json") {
+            .Some(text) => .Some(text),
+            .None => scan.read_text_file_or_warn(scan.resolve("package.json"))
+        }
+    }
+    let .Some(text) = text_opt else { return false }
+    if rdg_pkg_dep_has(pkg, "prettier") {
+        return true
+    }
+    match pkg.get("prettier") {
+        .Some(.Null) => {}
+        .Some(.Bool(b)) => { if b { return true } }
+        .Some(.Str(s)) => { if s.len() > 0 { return true } }
+        .Some(.Int(i)) => { if i != 0 { return true } }
+        .Some(_) => { return true }
+        .None => {}
+    }
+    rdg_pkg_quoted_value_has_word_ci(text, "prettier")
+}
+
+fn rdg_has_framework_evidence(scan: RepositoryScanContext, presence: RdGatePresence) -> bool needs { std.sys.Fs } {
+    if rdg_tool(presence, "hasFrameworkSignal") {
+        return true
+    }
+    let pkg_text = ascii_lower(scan.cached_text("package.json") ?? "")
+    if pkg_text.len() > 0 {
+        for word in "next|storybook|playwright|vite|astro|sveltekit|solid-start|turbo|nx|lerna|gradle|angular".split("|") {
+            if rdg_text_has_word_ci(pkg_text, word) {
+                return true
+            }
+        }
+    }
+    if rdg_has_root_any(scan, "Gemfile|pyproject.toml|pytest.ini|setup.cfg|tox.ini".split("|")) {
+        return true
+    }
+    if rdg_has_root_any(scan, "build.gradle|build.gradle.kts|settings.gradle|settings.gradle.kts|gradle.properties|gradlew|gradlew.bat".split("|")) {
+        return true
+    }
+    rdg_has_root_file(scan, "package.json")
+}
+
+fn rdg_circleci_has_elixir_orb(scan: RepositoryScanContext, doc: CircleCiDocument) -> bool needs { std.sys.Fs } {
+    let found = false
+    doc.orbs.for_each { key, value =>
+        let _ = key
+        if !found {
+            let low = ascii_lower(value)
+            if low.contains("erlef/") || low.contains("elixir") || low.contains("beam") {
+                found = true
+            }
+        }
+    }
+    if found {
+        return true
+    }
+    let source = match scan.cached_text(doc.relative_path) {
+        .Some(text) => text,
+        .None => scan.read_text_file_or_warn(scan.resolve(doc.relative_path)) ?? ""
+    }
+    let lower = ascii_lower(source)
+    let idx = lower.find("orbs:") ?? lower.len()
+    if idx >= lower.len() {
+        return false
+    }
+    let after = lower[idx..].clone()
+    after.contains("erlef/") || after.contains("elixir") || after.contains("beam")
+}
+
+fn rdg_elixir_heavy(
+    scan: RepositoryScanContext,
+    presence: RdGatePresence,
+) -> bool needs { std.sys.Fs } {
+    if rdg_eco(presence, "elixir") {
+        return true
+    }
+    if rdg_has_root_file(scan, "mix.exs") && rdg_has_root_file(scan, ".tool-versions") {
+        return true
+    }
+    for doc in scan.circleci_docs.clone() {
+        if rdg_circleci_has_elixir_orb(scan, doc) {
+            return true
+        }
+    }
+    false
+}
+
+fn rdg_workflows_step_text_has_word(workflows: Vec<WorkflowDocument>, word: str) -> bool {
+    for workflow in workflows {
+        let facts = get_workflow_facts_gha_pub(workflow)
+        let blob = ascii_lower(facts.lowered_step_text_blob)
+        if rdg_text_has_word_ci(blob, word) {
+            return true
+        }
+    }
+    false
+}
+
+fn rdg_posix_normalize(raw: str) -> str {
+    let text = raw.replace("\\", "/")
+    let absolute = text.starts_with("/")
+    let stack: Vec<str> = Vec.new()
+    for part in text.split("/") {
+        if part.len() == 0 || part == "." {
+            continue
+        }
+        if part == ".." {
+            if stack.len() > 0 && stack[stack.len() - 1] != ".." {
+                let _ = stack.pop() ?? { "" }
+            } else if !absolute {
+                stack.push("..")
+            }
+        } else {
+            stack.push(part.clone())
+        }
+    }
+    let out = if absolute { "/" } else { "" }
+    let i: u64 = 0
+    while i < stack.len() {
+        if i > 0 {
+            out.push("/")
+        }
+        out.push(stack[i].clone())
+        i += 1
+    }
+    if out.len() == 0 {
+        if absolute { "/" } else { "." }
+    } else {
+        out
+    }
+}
+
+fn rdg_posix_join(base: str, value: str) -> str {
+    rdg_posix_normalize("$base/$value")
+}
+
+fn rdg_path_basename(word: str) -> str {
+    let normalized = word.replace("\\", "/")
+    let slash = normalized.rfind("/") ?? normalized.len()
+    if slash < normalized.len() {
+        normalized[slash + 1..].clone()
+    } else {
+        normalized
+    }
+}
+
+fn rdg_path_dirname(word: str) -> str {
+    let normalized = word.replace("\\", "/")
+    let slash = normalized.rfind("/") ?? normalized.len()
+    if slash >= normalized.len() {
+        return "."
+    }
+    if slash == 0 {
+        return "/"
+    }
+    normalized[..slash].clone()
+}
+
+fn rdg_workflows_use_gradle_commands(
+    scan: RepositoryScanContext,
+    workflows: Vec<WorkflowDocument>,
+) -> bool {
+    let empty_env: Map<str, YamlValue> = Map.new()
+    for workflow in workflows {
+        for job in workflow.jobs {
+            for step in job.steps {
+                let cwd = workflow_working_directory(workflow, job, step)
+                for command in collect_gradle_commands(step.run ?? "", empty_env, .Some(cwd)) {
+                    match find_gradle_build_root(scan, command.directory) {
+                        .Some(_) => return true,
+                        .None => {}
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn rdg_workflows_use_maven_commands(
+    scan: RepositoryScanContext,
+    workflows: Vec<WorkflowDocument>,
+) -> bool {
+    for workflow in workflows {
+        for job in workflow.jobs {
+            for step in job.steps {
+                let mut_cwd = workflow_working_directory(workflow, job, step)
+                for segment in shell_command_segments(step.run ?? "") {
+                    let .Some(words) = static_shell_words(segment) else { continue }
+                    if words.len() == 0 {
+                        continue
+                    }
+                    if words[0] == "cd" && words.len() > 1 {
+                        mut_cwd = rdg_posix_join(mut_cwd, words[1].clone())
+                        continue
+                    }
+                    let tool = words[0]
+                    let base = rdg_path_basename(tool)
+                    if base != "mvn" && base != "mvnw" {
+                        continue
+                    }
+                    let relative_root = rdg_posix_normalize(
+                        rdg_posix_join(mut_cwd, rdg_path_dirname(tool)),
+                    )
+                    if relative_root.starts_with("/") || relative_root == ".."
+                        || relative_root.starts_with("../")
+                    {
+                        continue
+                    }
+                    let pom = rdg_posix_join(relative_root, "pom.xml")
+                    let mvnw = rdg_posix_join(relative_root, "mvnw")
+                    if scan.cached_has(pom) || scan.cached_has(mvnw) {
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn rdg_workflows_have_jvm_evidence(workflows: Vec<WorkflowDocument>) -> bool {
+    for workflow in workflows {
+        let source = workflow.source()
+        for word in "gradle|gradlew|mvn|mvnw|setup-java".split("|") {
+            if rdg_text_has_word_ci(source, word) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+@derive(Copy)
+struct RdgJvmGate {
+    uses_jvm: bool
+    uses_gradle: bool
+}
+
+fn rdg_jvm_gate(
+    scan: RepositoryScanContext,
+    presence: RdGatePresence,
+    workflows: Vec<WorkflowDocument>,
+) -> RdgJvmGate needs { std.sys.Fs } {
+    let evidence = rdg_tool(presence, "hasFrameworkSignal")
+        || rdg_workflows_have_jvm_evidence(workflows)
+        || rdg_has_root_any(
+            scan,
+            "pom.xml|mvnw|mvnw.cmd|build.gradle|build.gradle.kts|gradlew|gradlew.bat|settings.gradle|settings.gradle.kts|build.sbt"
+                .split("|"),
+        )
+        || rdg_has_root_any(
+            scan,
+            "src/main/java|src/test/java|src/main/kotlin|src/test/kotlin".split("|"),
+        )
+    if !evidence {
+        return RdgJvmGate { uses_jvm: false, uses_gradle: false }
+    }
+    let has_java = rdg_has_root_any(scan, "src/main/java|src/test/java".split("|"))
+    let has_kotlin = rdg_has_root_any(scan, "src/main/kotlin|src/test/kotlin".split("|"))
+    let has_scala = rdg_has_root_any(scan, "src/main/scala|src/test/scala".split("|"))
+    let has_groovy = rdg_has_root_any(scan, "src/main/groovy|src/test/groovy".split("|"))
+    let has_pom = rdg_has_root_file(scan, "pom.xml")
+    let has_mvnw = rdg_has_root_any(scan, "mvnw|mvnw.cmd".split("|"))
+    let has_gradlew = rdg_has_root_any(scan, "gradlew|gradlew.bat".split("|"))
+    let has_build_gradle = rdg_has_root_any(scan, "build.gradle|build.gradle.kts".split("|"))
+    let has_settings_gradle = rdg_has_root_any(scan, "settings.gradle|settings.gradle.kts".split("|"))
+    let uses_gradle = has_gradlew || has_build_gradle || has_settings_gradle
+        || rdg_workflows_use_gradle_commands(scan, workflows)
+    let uses_maven = has_pom || has_mvnw || rdg_workflows_use_maven_commands(scan, workflows)
+    let uses_scala = has_scala || rdg_has_root_file(scan, "build.sbt")
+    let mut_uses_kotlin = has_kotlin
+    if !mut_uses_kotlin && uses_gradle && rdg_has_root_file(scan, "build.gradle.kts") {
+        match rdg_read_root(scan, "build.gradle.kts") {
+            .Some(text) => {
+                if rdg_text_has_word_then_char(text, "kotlin", 40) {
+                    mut_uses_kotlin = true
+                }
+            }
+            .None => {}
+        }
+    }
+    if !mut_uses_kotlin && uses_maven && has_pom {
+        match rdg_read_root(scan, "pom.xml") {
+            .Some(text) => {
+                if ascii_lower(text).contains("kotlin") {
+                    mut_uses_kotlin = true
+                }
+            }
+            .None => {}
+        }
+    }
+    let uses_jvm = has_java || mut_uses_kotlin || uses_scala || has_groovy || uses_gradle
+        || uses_maven
+    RdgJvmGate { uses_jvm, uses_gradle }
+}
+
 pub fn rd_compute_gate_results(
     context: RuleContext,
     workflows: Vec<WorkflowDocument>,
@@ -484,7 +945,7 @@ pub fn rd_compute_gate_results(
     let mut_python = rdg_eco(presence, "python")
     let mut_datadog = rdg_eco(presence, "datadog")
     let mut_elixir = rdg_eco(presence, "elixir")
-    if !mut_elixir && rd_elixir_diagnostics_gate(context, workflows) {
+    if !mut_elixir && rdg_elixir_heavy(scan, presence) {
         mut_elixir = true
     }
     if !mut_docker {
@@ -519,6 +980,7 @@ pub fn rd_compute_gate_results(
 
     let large_files = rdg_has_large_file_candidate(scan)
     let pytest = rdt_pytest_gate(scan, workflows)
+        || rdg_workflows_step_text_has_word(workflows, "pytest")
     let renovate = {
         let found = for path in ["renovate.json", ".github/renovate.json", ".renovaterc.json", ".renovaterc"] {
             if rdg_has_root_file(scan, path) {
@@ -542,9 +1004,11 @@ pub fn rd_compute_gate_results(
     let _ = flags.insert("hasCdkManifest", cdk_manifest)
 
     let has_husky = context.husky.hook_file_count > 0
-    let has_playwright = rd_gate_uses_playwright(scan)
-    let has_gradle = context.frameworks.uses_gradle
-    let has_jvm = rd_gate_uses_jvm(context, workflows)
+    let has_framework_evidence = rdg_has_framework_evidence(scan, presence)
+    let has_playwright = rd_gate_uses_playwright(scan, has_framework_evidence)
+    let jvm_gate = rdg_jvm_gate(scan, presence, workflows)
+    let has_gradle = context.frameworks.uses_gradle || jvm_gate.uses_gradle
+    let has_jvm = jvm_gate.uses_jvm
     let _ = flags.insert("hasHusky", has_husky)
     let _ = flags.insert("hasPlaywright", has_playwright)
     let _ = flags.insert("hasGradle", has_gradle)
@@ -555,6 +1019,9 @@ pub fn rd_compute_gate_results(
     let workflow_has_eslint = rdg_tool(presence, "hasEslintSignal")
     let workflow_has_webpack = rdg_tool(presence, "hasWebpackOrRspackOrBabel")
     let workflow_has_package_manager = rdg_tool(presence, "hasNpmOrPnpmOrYarnOrBun")
+    let prettier_uses = rdg_prettier_uses(scan)
+    let workflow_env_references = context.npm.workflow_env_references.len() > 0
+    let package_script_env_references = context.npm.package_script_env_references.len() > 0
     let obs_tooling = context.typescript.version_spec.is_some()
         || context.jest.version_spec.is_some()
         || context.jest.jsdom_version_spec.is_some()
@@ -569,12 +1036,12 @@ pub fn rd_compute_gate_results(
         || context.husky.uses_husky
         || context.husky.uses_lint_staged
         || babel
-        || context.prettier.uses_prettier
+        || prettier_uses
         || context.npm.lifecycle_hook_scripts.len() > 0
         || context.npm.npmrc_files.len() > 0
         || context.npm.npmrc_relevant_settings.len() > 0
-        || context.npm.package_script_env_references.len() > 0
-        || context.npm.workflow_env_references.len() > 0
+        || package_script_env_references
+        || workflow_env_references
         || context.native_packages.node.len() > 0
         || workflow_has_eslint
         || workflow_has_webpack
@@ -596,13 +1063,13 @@ pub fn rd_compute_gate_results(
         || context.typescript.version_spec.is_some()
         || context.jest.version_spec.is_some()
         || context.eslint.uses_eslint
-        || context.prettier.uses_prettier
+        || prettier_uses
         || workflow_has_webpack
     let obs_package_scripts = context.npm.lifecycle_hook_scripts.len() > 0
         || context.npm.npmrc_files.len() > 0
         || context.npm.npmrc_relevant_settings.len() > 0
-        || context.npm.package_script_env_references.len() > 0
-        || context.npm.workflow_env_references.len() > 0
+        || package_script_env_references
+        || workflow_env_references
         || context.native_packages.node.len() > 0
         || workflow_has_package_manager
     let obs_frameworks = context.frameworks.uses_nextjs

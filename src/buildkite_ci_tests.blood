@@ -126,34 +126,36 @@ test "Buildkite missing dependency cache diagnostic" {
 }
 
 test "Buildkite docker-compose run without prebuild diagnostic" {
-    let source = "steps:\n  - label: Test 1\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n  - label: Test 2\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n"
-    let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
-    assert doc.steps[0].plugins.len() == 1
-    assert doc.steps[0].plugins[0].base_name == "docker-compose"
-    assert doc.steps[0].plugins[0].run_services[0] == "app"
-    let docs = Vec.new()
-    docs.push(doc)
-    let scan = RepositoryScanContext.new(".")
-    let _ = scan.text_cache.insert(
-        "docker-compose.yml",
-        "services:\n  app:\n    build: .\n",
-    )
-    let findings = collect_buildkite_docker_compose_run_without_prebuild(docs, .Some(scan))
-    assert findings.len() == 1
-    assert findings[0].rule_id == "buildkite-docker-compose-run-without-prebuild"
-    assert findings[0].severity == .Warning
-    assert findings[0].confidence == .Medium
-    assert findings[0].score == 50
-    assert findings[0].location.line == 2
-    assert findings[0].location.column == 12
-    assert findings[0].message == "Service \"app\" is built by docker-compose run in 2 step executions (Test 1, Test 2) and no step prebuilds and pushes it."
-    assert findings[0].docs_path == "docs/rules/buildkite-docker-compose-run-without-prebuild.md"
+    provide { std.sys.SystemFs } {
+        let source = "steps:\n  - label: Test 1\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n  - label: Test 2\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n"
+        let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
+        assert doc.steps[0].plugins.len() == 1
+        assert doc.steps[0].plugins[0].base_name == "docker-compose"
+        assert doc.steps[0].plugins[0].run_services[0] == "app"
+        let docs = Vec.new()
+        docs.push(doc)
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.text_cache.insert(
+            "docker-compose.yml",
+            "services:\n  app:\n    build: .\n",
+        )
+        let findings = collect_buildkite_docker_compose_run_without_prebuild(docs, .Some(scan))
+        assert findings.len() == 1
+        assert findings[0].rule_id == "buildkite-docker-compose-run-without-prebuild"
+        assert findings[0].severity == .Warning
+        assert findings[0].confidence == .Medium
+        assert findings[0].score == 50
+        assert findings[0].location.line == 2
+        assert findings[0].location.column == 12
+        assert findings[0].message == "Service \"app\" is built by docker-compose run in 2 step executions (Test 1, Test 2) and no step prebuilds and pushes it."
+        assert findings[0].docs_path == "docs/rules/buildkite-docker-compose-run-without-prebuild.md"
 
-    let prebuilt = "steps:\n  - label: Build\n    plugins:\n      - docker-compose#v5.0.0:\n          build: app\n          push: app\n  - label: Test\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n  - label: Test 2\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n"
-    let dp = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", prebuilt)?
-    let dps = Vec.new()
-    dps.push(dp)
-    assert collect_buildkite_docker_compose_run_without_prebuild(dps, .None).len() == 0
+        let prebuilt = "steps:\n  - label: Build\n    plugins:\n      - docker-compose#v5.0.0:\n          build: app\n          push: app\n  - label: Test\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n  - label: Test 2\n    plugins:\n      - docker-compose#v5.0.0:\n          run: app\n"
+        let dp = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", prebuilt)?
+        let dps = Vec.new()
+        dps.push(dp)
+        assert collect_buildkite_docker_compose_run_without_prebuild(dps, .None).len() == 0
+    }
 }
 
 test "Buildkite skip checkout on annotation steps diagnostic" {
@@ -199,91 +201,245 @@ test "Buildkite skip checkout on annotation steps diagnostic" {
 }
 
 test "Buildkite missing cancel on build failing diagnostic" {
-    let source = "steps:\n  - label: Lint\n    command: make lint\n  - label: Tests\n    command: npm test\n"
-    let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
-    let docs = Vec.new()
-    docs.push(doc)
-    let findings = collect_buildkite_missing_cancel_on_build_failing(docs, .None)
-    assert findings.len() == 1
-    assert findings[0].rule_id == "missing-cancel-on-build-failing"
-    assert findings[0].severity == .Suggestion
-    assert findings[0].confidence == .Medium
-    assert findings[0].score == 40
-    assert findings[0].message == "Pipeline runs steps concurrently but no step sets cancel_on_build_failing."
-    assert findings[0].ai_handoff.contains("step \"Lint\"")
-    assert findings[0].docs_path == "docs/rules/missing-cancel-on-build-failing.md"
+    provide { std.sys.SystemFs } {
+        let source = "steps:\n  - label: Lint\n    command: make lint\n  - label: Tests\n    command: npm test\n"
+        let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
+        let docs = Vec.new()
+        docs.push(doc)
+        let findings = collect_buildkite_missing_cancel_on_build_failing(docs, .None)
+        assert findings.len() == 1
+        assert findings[0].rule_id == "missing-cancel-on-build-failing"
+        assert findings[0].severity == .Suggestion
+        assert findings[0].confidence == .Medium
+        assert findings[0].score == 40
+        assert findings[0].message == "Pipeline runs steps concurrently but no step sets cancel_on_build_failing."
+        assert findings[0].ai_handoff.contains("step \"Lint\"")
+        assert findings[0].docs_path == "docs/rules/missing-cancel-on-build-failing.md"
 
-    let set_flag = "steps:\n  - label: Lint\n    command: make lint\n  - label: Tests\n    command: npm test\n    cancel_on_build_failing: true\n"
-    let df = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", set_flag)?
-    let dfs = Vec.new()
-    dfs.push(df)
-    assert collect_buildkite_missing_cancel_on_build_failing(dfs, .None).len() == 0
+        let set_flag = "steps:\n  - label: Lint\n    command: make lint\n  - label: Tests\n    command: npm test\n    cancel_on_build_failing: true\n"
+        let df = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", set_flag)?
+        let dfs = Vec.new()
+        dfs.push(df)
+        assert collect_buildkite_missing_cancel_on_build_failing(dfs, .None).len() == 0
 
-    let sequential = "steps:\n  - label: Build\n    command: make build\n  - wait\n  - label: Test\n    command: npm test\n"
-    let ds = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", sequential)?
-    let dss = Vec.new()
-    dss.push(ds)
-    assert collect_buildkite_missing_cancel_on_build_failing(dss, .None).len() == 0
+        let sequential = "steps:\n  - label: Build\n    command: make build\n  - wait\n  - label: Test\n    command: npm test\n"
+        let ds = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", sequential)?
+        let dss = Vec.new()
+        dss.push(ds)
+        assert collect_buildkite_missing_cancel_on_build_failing(dss, .None).len() == 0
 
-    let deploy = "steps:\n  - label: Deploy\n    command: ./rollout.sh\n  - label: Tests\n    command: npm test\n"
-    let dd = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", deploy)?
-    let dds = Vec.new()
-    dds.push(dd)
-    let f2 = collect_buildkite_missing_cancel_on_build_failing(dds, .None)
-    assert f2.len() == 1
-    assert f2[0].ai_handoff.contains("step \"Tests\"")
+        let deploy = "steps:\n  - label: Deploy\n    command: ./rollout.sh\n  - label: Tests\n    command: npm test\n"
+        let dd = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", deploy)?
+        let dds = Vec.new()
+        dds.push(dd)
+        let f2 = collect_buildkite_missing_cancel_on_build_failing(dds, .None)
+        assert f2.len() == 1
+        assert f2[0].ai_handoff.contains("step \"Tests\"")
+    }
 }
 
 test "Buildkite missing if_changed diagnostic" {
-    let source = "steps:\n  - label: ':golang: Tests'\n    command: go test ./...\n"
+    provide { std.sys.SystemFs } {
+        let source = "steps:\n  - label: ':golang: Tests'\n    command: go test ./...\n"
+        let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
+        let docs = Vec.new()
+        docs.push(doc)
+        let findings = collect_buildkite_missing_if_changed(docs, .None)
+        assert findings.len() == 1
+        assert findings[0].rule_id == "missing-if-changed"
+        assert findings[0].severity == .Warning
+        assert findings[0].confidence == .Medium
+        assert findings[0].score == 50
+        assert findings[0].message == "Step \":golang: Tests\" runs heavy work on every build and has no if_changed."
+        assert findings[0].ai_handoff.contains("add if_changed globs for its input files.")
+        assert findings[0].docs_path == "docs/rules/missing-if-changed.md"
+
+        let commands_source = "steps:\n  - label: Tests\n    commands:\n      - go test ./...\n"
+        let dc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", commands_source)?
+        let dcs = Vec.new()
+        dcs.push(dc)
+        let command_findings = collect_buildkite_missing_if_changed(dcs, .None)
+        assert command_findings.len() == 1
+        assert command_findings[0].location.line == 2
+
+        let set = "steps:\n  - label: ':golang: Tests'\n    command: go test ./...\n    if_changed: \"{**.go,go.mod,go.sum}\"\n"
+        let ds = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", set)?
+        let dss = Vec.new()
+        dss.push(ds)
+        assert collect_buildkite_missing_if_changed(dss, .None).len() == 0
+
+        let pinned = "steps:\n  - label: ':golang: Tests'\n    command: go test ./...\n    branches: \"!main\"\n"
+        let dp = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", pinned)?
+        let dps = Vec.new()
+        dps.push(dp)
+        assert collect_buildkite_missing_if_changed(dps, .None).len() == 1
+
+        let main_only = "steps:\n  - label: ':golang: Tests'\n    command: go test ./...\n    if: 'build.branch == \"main\"'\n"
+        let dm = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", main_only)?
+        let dms = Vec.new()
+        dms.push(dm)
+        assert collect_buildkite_missing_if_changed(dms, .None).len() == 0
+
+        let deploy = "steps:\n  - command: npm test\n  - command: npm publish\n"
+        let dd = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", deploy)?
+        let dds = Vec.new()
+        dds.push(dd)
+        assert collect_buildkite_missing_if_changed(dds, .None).len() == 0
+
+        let light = "steps:\n  - label: ':memo: Note'\n    command: echo done\n"
+        let dl = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", light)?
+        let dls = Vec.new()
+        dls.push(dl)
+        assert collect_buildkite_missing_if_changed(dls, .None).len() == 0
+    }
+}
+
+test "Buildkite publication boundaries and fastlane lane semantics" {
+    provide { std.sys.SystemFs } {
+        let publishing = [
+            "custom-builder build --push .",
+            "depot build --push=true .",
+            "drivah build --push .",
+            "npm run upload_to_app_store",
+            "timeout 30 drivah build --push .",
+            "xargs -I{} depot build --push '{}'",
+            "docker push registry.example/app:latest",
+            "aws s3 cp public/index.html --content-type text/html s3://site/index.html",
+        ]
+        for command in publishing {
+            let source = "steps:\n  - label: Build\n    command: \"${command}\"\n  - label: Tests\n    command: npm test\n"
+            let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
+            let docs = Vec.new()
+            docs.push(doc.clone())
+            assert collect_buildkite_missing_if_changed(docs, .None).len() == 0
+            let cancel_docs = Vec.new()
+            cancel_docs.push(doc)
+            let cancel = collect_buildkite_missing_cancel_on_build_failing(cancel_docs, .None)
+            assert cancel.len() == 1
+            assert cancel[0].ai_handoff.contains("step \"Tests\"")
+        }
+        let non_publishing = [
+            "fastlane --env beta scan",
+            "fastlane action upload_to_testflight",
+            "fastlane pilot list",
+            "drivah build --push=false .",
+            "depot build --help --push .",
+            "aws s3 sync --unknown-option public s3://site",
+        ]
+        for command in non_publishing {
+            let source = "steps:\n  - label: Build\n    command: \"${command}\"\n  - label: Tests\n    command: npm test\n"
+            let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
+            let docs = Vec.new()
+            docs.push(doc)
+            assert collect_buildkite_missing_if_changed(docs, .None).len() > 0
+        }
+    }
+}
+
+test "Buildkite script deployment uncertainty suppresses if_changed with shared budgets" {
+    provide { std.sys.SystemFs } {
+        let uncertain = [
+            "$${nix} build",
+            "$$SCRIPT",
+            "env -i bash scripts/build.sh",
+            "xargs -n1 $$COMMAND",
+            "cat <<'EOF'\\nbun install\\nEOF",
+        ]
+        for command in uncertain {
+            let source = "steps:\n  - label: Build\n    command: \"${command}\"\n  - label: Tests\n    command: npm test\n"
+            let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
+            let docs = Vec.new()
+            docs.push(doc)
+            assert collect_buildkite_missing_if_changed(docs, .None).len() == 0
+        }
+
+        let scan = RepositoryScanContext.new(".")
+        let _ = scan.text_cache.insert("scripts/build.sh", "pytest\n$$BUILDX push image\n")
+        let script_source = "steps:\n  - label: Build\n    command: ./scripts/build.sh\n  - label: Tests\n    command: npm test\n"
+        let script_doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", script_source)?
+        let script_docs = Vec.new()
+        script_docs.push(script_doc)
+        assert collect_buildkite_missing_if_changed(script_docs, .Some(scan)).len() == 0
+
+        let blocked_plugin = "steps:\n  - label: Build\n    command: sh scripts/build.sh\n    plugins:\n      - docker#v5.13.0:\n          image: builder\n          workdir: /app\n          mount-checkout: false\n  - label: Tests\n    command: npm test\n"
+        let plugin_scan = RepositoryScanContext.new(".")
+        let _ = plugin_scan.text_cache.insert("scripts/build.sh", "pytest\n")
+        let plugin_doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", blocked_plugin)?
+        let plugin_docs = Vec.new()
+        plugin_docs.push(plugin_doc)
+        assert collect_buildkite_missing_if_changed(plugin_docs, .Some(plugin_scan)).len() == 0
+
+        let allowed_plugin = "steps:\n  - label: Build\n    command: sh scripts/build.sh\n    plugins:\n      - docker#v5.13.0:\n          image: builder\n          workdir: /app\n  - label: Tests\n    command: npm test\n"
+        let allowed_scan = RepositoryScanContext.new(".")
+        let _ = allowed_scan.text_cache.insert("scripts/build.sh", "pytest\n")
+        let allowed_doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", allowed_plugin)?
+        let allowed_docs = Vec.new()
+        allowed_docs.push(allowed_doc)
+        assert collect_buildkite_missing_if_changed(allowed_docs, .Some(allowed_scan)).len() == 2
+
+        let long_command = ""
+        let n: u64 = 0
+        while n < 513 {
+            if n > 0 { long_command.push("\\n") }
+            long_command.push("true")
+            n += 1
+        }
+        let budget_scan = RepositoryScanContext.new(".")
+        let i: u64 = 0
+        while i < 6 {
+            long_command.push("\\nsh scripts/${i}.sh")
+            let _ = budget_scan.text_cache.insert("scripts/${i}.sh", "echo okay\n")
+            i += 1
+        }
+        let budget_source = "steps:\n  - label: Build\n    command: \"${long_command}\"\n  - label: Tests\n    command: npm test\n"
+        let budget_doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", budget_source)?
+        let budget_docs = Vec.new()
+        budget_docs.push(budget_doc.clone())
+        assert collect_buildkite_missing_if_changed(budget_docs, .Some(budget_scan.clone())).len() == 0
+        let cancel_docs = Vec.new()
+        cancel_docs.push(budget_doc)
+        assert collect_buildkite_missing_cancel_on_build_failing(cancel_docs, .Some(budget_scan)).len() == 0
+
+        let many_command = ""
+        let many_scan = RepositoryScanContext.new(".")
+        let j: u64 = 0
+        while j < 17 {
+            if j > 0 { many_command.push("\\n") }
+            many_command.push("sh scripts/${j}.sh")
+            let _ = many_scan.text_cache.insert("scripts/${j}.sh", "echo okay\n")
+            j += 1
+        }
+        let many_source = "steps:\n  - label: Build\n    command: \"${many_command}\"\n  - label: Tests\n    command: npm test\n"
+        let many_doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", many_source)?
+        let many_docs = Vec.new()
+        many_docs.push(many_doc)
+        assert collect_buildkite_missing_if_changed(many_docs, .Some(many_scan)).len() == 0
+    }
+}
+
+test "Buildkite missing timeout treats deploy labels as heavy" {
+    let source = "steps:\n  - label: Deploy region one\n    command: ./rollout.sh\n  - label: Deploy region two\n    command: ./rollout.sh\n    parallelism: 2\n"
     let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
     let docs = Vec.new()
     docs.push(doc)
-    let findings = collect_buildkite_missing_if_changed(docs, .None)
+    let findings = collect_missing_timeout_buildkite(docs)
     assert findings.len() == 1
-    assert findings[0].rule_id == "missing-if-changed"
-    assert findings[0].severity == .Warning
-    assert findings[0].confidence == .Medium
-    assert findings[0].score == 50
-    assert findings[0].message == "Step \":golang: Tests\" runs heavy work on every build and has no if_changed."
-    assert findings[0].ai_handoff.contains("add if_changed globs for its input files.")
-    assert findings[0].docs_path == "docs/rules/missing-if-changed.md"
+    assert findings[0].message.contains("2 steps")
+}
 
-    let commands_source = "steps:\n  - label: Tests\n    commands:\n      - go test ./...\n"
-    let dc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", commands_source)?
-    let dcs = Vec.new()
-    dcs.push(dc)
-    let command_findings = collect_buildkite_missing_if_changed(dcs, .None)
-    assert command_findings.len() == 1
-    assert command_findings[0].location.line == 2
-
-    let set = "steps:\n  - label: ':golang: Tests'\n    command: go test ./...\n    if_changed: \"{**.go,go.mod,go.sum}\"\n"
-    let ds = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", set)?
-    let dss = Vec.new()
-    dss.push(ds)
-    assert collect_buildkite_missing_if_changed(dss, .None).len() == 0
-
-    let pinned = "steps:\n  - label: ':golang: Tests'\n    command: go test ./...\n    branches: \"!main\"\n"
-    let dp = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", pinned)?
-    let dps = Vec.new()
-    dps.push(dp)
-    assert collect_buildkite_missing_if_changed(dps, .None).len() == 1
-
-    let main_only = "steps:\n  - label: ':golang: Tests'\n    command: go test ./...\n    if: 'build.branch == \"main\"'\n"
-    let dm = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", main_only)?
-    let dms = Vec.new()
-    dms.push(dm)
-    assert collect_buildkite_missing_if_changed(dms, .None).len() == 0
-
-    let deploy = "steps:\n  - command: npm test\n  - command: npm publish\n"
-    let dd = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", deploy)?
-    let dds = Vec.new()
-    dds.push(dd)
-    assert collect_buildkite_missing_if_changed(dds, .None).len() == 0
-
-    let light = "steps:\n  - label: ':memo: Note'\n    command: echo done\n"
-    let dl = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", light)?
-    let dls = Vec.new()
-    dls.push(dl)
-    assert collect_buildkite_missing_if_changed(dls, .None).len() == 0
+test "Buildkite docker-compose prebuild reads custom compose file and matrix count" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("apl-bk-compose")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.write_text("$root/docker-compose.ci.yml", "services:\n  app:\n    build: .\n")?
+        let source = "steps:\n  - label: test app\n    command: go test ./...\n    env:\n      COMPOSE_FILE: docker-compose.ci.yml\n    plugins:\n      - docker-compose#v5.12.1:\n          run: app\n    matrix:\n      setup:\n        os: [linux, darwin]\n        arch: [amd64, arm64]\n  - label: vet app\n    command: go vet ./...\n    plugins:\n      - docker-compose#v5.12.1:\n          run: app\n"
+        let doc = parse_buildkite_pipeline("/repo/.buildkite/pipeline.yml", "/repo", source)?
+        let docs = Vec.new()
+        docs.push(doc)
+        let scan = RepositoryScanContext.new(root)
+        let findings = collect_buildkite_docker_compose_run_without_prebuild(docs, .Some(scan))
+        assert findings.len() == 1
+        assert findings[0].message.contains("5 step executions")
+    }
 }
