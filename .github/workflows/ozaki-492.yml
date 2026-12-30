@@ -1,0 +1,23 @@
+name: Linux CPU probe
+on:
+  push:
+    branches: [bench/ozaki-492]
+    paths: ['.github/workflows/ozaki-492.yml']
+permissions: {}
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: CPU topology and instruction sets
+        run: |
+          lscpu
+          lscpu -e
+          grep '^Cpus_allowed_list:' /proc/self/status
+          for flag in avx512_vnni avx512_vpopcntdq avx512bw avx512vl; do
+            if grep -qw "$flag" /proc/cpuinfo; then
+              echo "$flag: yes"
+            else
+              echo "$flag: no"
+            fi
+          done
